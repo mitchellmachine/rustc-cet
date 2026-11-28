@@ -13,6 +13,7 @@
 #include "llvm/CodeGen/CommandFlags.h"
 #include "llvm/IR/AssemblyAnnotationWriter.h"
 #include "llvm/IR/AutoUpgrade.h"
+#include "llvm/IR/InlineAsm.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/LegacyPassManager.h"
@@ -505,10 +506,19 @@ static bool hasHandwrittenAssembly(const Module &M) {
   if (!M.getModuleInlineAsm().empty())
     return true;
 
-  for (const Function &F : M)
-    for (const Instruction &I : instructions(F))
-      if (const auto *Call = dyn_cast<CallBase>(&I); Call && Call->isInlineAsm())
+  for (const Function &F : M) {
+    for (const Instruction &I : instructions(F)) {
+      if (const auto *Call = dyn_cast<CallBase>(&I); Call && Call->isInlineAsm()) {
+        const auto *Asm = cast<InlineAsm>(Call->getCalledOperand());
+        // LLVM represents black_box(()) as an empty memory barrier. A
+        // regular call with this exact constraint cannot assemble instructions.
+        if (isa<CallInst>(Call) && Asm->getAsmString().empty() &&
+            Asm->getConstraintString() == "~{memory}")
+          continue;
         return true;
+      }
+    }
+  }
   return false;
 }
 

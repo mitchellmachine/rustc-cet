@@ -11,6 +11,8 @@ pub extern "C" fn handwritten() {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn rust_entry() -> u32 {
+    #[cfg(memory_barrier)]
+    core::hint::black_box(());
     #[cfg(inline_assembly)]
     unsafe {
         core::arch::asm!("nop", options(nomem, nostack, preserves_flags));
