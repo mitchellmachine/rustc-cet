@@ -13,6 +13,8 @@
 #include "llvm/CodeGen/CommandFlags.h"
 #include "llvm/IR/AssemblyAnnotationWriter.h"
 #include "llvm/IR/AutoUpgrade.h"
+#include "llvm/IR/InstIterator.h"
+#include "llvm/IR/Instructions.h"
 #include "llvm/IR/LegacyPassManager.h"
 #include "llvm/IR/PassManager.h"
 #include "llvm/IR/Verifier.h"
@@ -499,10 +501,22 @@ struct LLVMRustTpdeOptions {
   LLVMGetPassPluginInfo plugin;
 };
 
+static bool hasHandwrittenAssembly(const Module &M) {
+  if (!M.getModuleInlineAsm().empty())
+    return true;
+
+  for (const Function &F : M)
+    for (const Instruction &I : instructions(F))
+      if (const auto *Call = dyn_cast<CallBase>(&I); Call && Call->isInlineAsm())
+        return true;
+  return false;
+}
+
 extern "C" LLVMRustResult LLVMRustWriteOutputFile(
     LLVMTargetMachineRef Target, LLVMModuleRef M, const char *Path,
     const char *DwoPath, LLVMRustFileType RustFileType, bool VerifyIR,
-    bool DisableSimplifyLibCalls, LLVMRustTpdeOptions TpdeOptions) {
+    bool DisableSimplifyLibCalls, LLVMRustTpdeOptions TpdeOptions,
+    bool DefaultBranchProtection, bool DefaultReturnProtection) {
   auto FileType = fromRust(RustFileType);
 
   std::string ErrorInfo;
@@ -552,6 +566,15 @@ extern "C" LLVMRustResult LLVMRustWriteOutputFile(
       LLVMRustSetLastError(error.c_str());
       return LLVMRustResult::Failure;
     }
+  }
+
+  // ELF CET properties describe the whole object. Check assembly after LTO.
+  Module &Mod = *unwrap(M);
+  if (!DefaultReturnProtection || !hasHandwrittenAssembly(Mod)) {
+    if (DefaultBranchProtection && !Mod.getModuleFlag("cf-protection-branch"))
+      Mod.addModuleFlag(Module::Override, "cf-protection-branch", 1);
+    if (DefaultReturnProtection && !Mod.getModuleFlag("cf-protection-return"))
+      Mod.addModuleFlag(Module::Override, "cf-protection-return", 1);
   }
 
 #if LLVM_VERSION_GE(24, 0)

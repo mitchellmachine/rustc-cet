@@ -19,7 +19,7 @@ use rustc_errors::{DiagCtxt, DiagCtxtHandle, Level};
 use rustc_fs_util::{link_or_copy, path_to_c_string};
 use rustc_middle::ty::TyCtxt;
 use rustc_session::Session;
-use rustc_session::config::{self, Lto, Passes, SplitDwarfKind, SwitchWithOptPath};
+use rustc_session::config::{self, CFProtection, Lto, Passes, SplitDwarfKind, SwitchWithOptPath};
 use rustc_session::output::OutputType;
 use rustc_span::{BytePos, DUMMY_SP, InnerSpan, Pos, RemapPathScopeComponents};
 use rustc_target::spec::{CodeModel, FloatAbi, RelocModel, SanitizerSet, SplitDebuginfo, TlsModel};
@@ -53,7 +53,7 @@ pub(crate) fn llvm_err<'a>(dcx: DiagCtxtHandle<'_>, err: LlvmError<'a>) -> ! {
 fn write_output_file<'ll>(
     dcx: DiagCtxtHandle<'_>,
     target: &'ll llvm::TargetMachine,
-    no_builtins: bool,
+    config: &ModuleConfig,
     m: llvm::Module<'ll>,
     output: &Path,
     dwo_output: Option<&Path>,
@@ -80,8 +80,10 @@ fn write_output_file<'ll>(
             dwo_output_ptr,
             file_type,
             verify_llvm_ir,
-            no_builtins,
+            config.no_builtins,
             tpde.options().clone(),
+            matches!(config.default_cf_protection, CFProtection::Branch | CFProtection::Full),
+            config.default_cf_protection == CFProtection::Full,
         )
     };
 
@@ -1094,7 +1096,7 @@ pub(crate) fn codegen(
             write_output_file(
                 dcx,
                 tm,
-                config.no_builtins,
+                config,
                 llmod,
                 &path,
                 None,
@@ -1127,7 +1129,7 @@ pub(crate) fn codegen(
                 write_output_file(
                     dcx,
                     tm,
-                    config.no_builtins,
+                    config,
                     llmod,
                     &obj_out,
                     dwo_out,

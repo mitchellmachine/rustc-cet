@@ -39,7 +39,7 @@
 //@ ignore-cross-compile
 //@ ignore-backends: gcc
 
-use run_make_support::{bare_rustc, llvm_readobj};
+use run_make_support::{bare_rustc, llvm_objdump, llvm_readobj};
 
 fn main() {
     // `lib.rs` is `#![no_std]` to not pull in the currently not-compiled-with-IBT precompiled std.
@@ -57,4 +57,35 @@ fn main() {
         .run()
         .assert_stdout_contains(".note.gnu.property")
         .assert_stdout_contains("feature: IBT");
+
+    let default_object = |output, args: &[&str]| {
+        bare_rustc()
+            .input("default.rs")
+            .crate_type("lib")
+            .emit(format!("obj={output}"))
+            .target("x86_64-unknown-linux-gnu")
+            .args(args)
+            .run();
+    };
+
+    default_object("default.o", &[]);
+    llvm_objdump().disassemble().input("default.o").run().assert_stdout_contains("endbr64");
+    llvm_readobj().arg("-nW").input("default.o").run().assert_stdout_contains("IBT, SHSTK");
+
+    for cfg in ["global_assembly", "inline_assembly", "naked_function"] {
+        default_object("assembly.o", &["--cfg", cfg]);
+        llvm_readobj()
+            .arg("-nW")
+            .input("assembly.o")
+            .run()
+            .assert_stdout_not_contains(".note.gnu.property");
+    }
+
+    default_object("disabled.o", &["-Zcf-protection=none"]);
+    llvm_objdump().disassemble().input("disabled.o").run().assert_stdout_not_contains("endbr64");
+    llvm_readobj()
+        .arg("-nW")
+        .input("disabled.o")
+        .run()
+        .assert_stdout_not_contains(".note.gnu.property");
 }

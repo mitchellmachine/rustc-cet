@@ -101,6 +101,7 @@ pub struct ModuleConfig {
 
     // Miscellaneous flags. These are mostly copied from command-line
     // options.
+    pub default_cf_protection: config::CFProtection,
     pub verify_llvm_ir: bool,
     pub lint_llvm_ir: bool,
     pub no_prepopulate_passes: bool,
@@ -173,6 +174,7 @@ impl ModuleConfig {
         };
 
         ModuleConfig {
+            default_cf_protection: sess.default_cf_protection(),
             passes: if_regular!(sess.opts.cg.passes.clone(), vec![]),
 
             opt_level: opt_level_and_size,
