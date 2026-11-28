@@ -79,3 +79,11 @@ an isolated `no_std` binary. It relies on the ordinary Linux C runtime to
 enter the test. KCFI remains outside the application profile and requires
 compatible Rust libraries and indirect call boundaries. The default Linux
 toolchain does not carry a KCFI-instrumented standard library.
+
+Pass the fifth argument `std` to run the KCFI probe with a release build of
+the Linux x86-64 GNU standard library, Rust worker threads, and a strict GNU ld
+CET input audit. It uses a direct syscall path for libc's weak syscall symbols
+and public pthread stack sizing for the opt-in KCFI runtime. It needs matching
+Rust libraries built with KCFI, explicit CET, and abort panics. Rust KCFI checks
+the instrumented indirect calls. Native code and other cross-language call
+boundaries need their own compatibility proof before using this configuration.
