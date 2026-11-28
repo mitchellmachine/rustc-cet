@@ -35,3 +35,47 @@ checker validates its fields and the artifact digest. Trust in the report's
 provenance requires a trusted compiler and build process. Anyone who controls
 both files can construct a matching digest. This profile neither admits an
 application nor grants any capabilities or establishes CET enforcement.
+
+## Independent linked-executable checks
+
+The checker reads the linked file once, hashes those bytes, and uses the same
+bytes to read the executable headers. It rejects malformed or unsupported
+layouts, including executables over 256 MiB. It does not parse instruction
+coverage, transitively inspect the loaded libraries, or predict the loader's
+policy.
+
+On Linux it requires an x86-64 ELF PIE, a non-executable GNU stack, a mapped
+GNU RELRO segment, immediate dynamic binding, and no writable-executable
+load pages. It reports the IBT and SHSTK features from the final mapped
+GNU property note. Add `--require-cet` to reject Linux artifacts missing
+either feature. Usual Linux startup inputs can cause the linker to omit
+these features even when rustc emitted ENDBR64 and CET properties in the
+application object. The checker never adds a property to an executable.
+
+On Windows it requires an AMD64 PE32+ executable with high-entropy ASLR,
+base relocations, NX, no writable-executable sections, and a consistent
+CET compatibility entry in the final PE debug directory. That entry lets
+Windows make a shadow-stack policy decision. Loader activation depends on
+the OS, hardware, and process policy.
+
+The checker prints the observed metadata as JSON. A successful result is
+one input to admission. Authenticate the build and report, inspect the
+actual runtime dependencies and loader policy, and validate stack guard
+and mitigation activation through the intended boot path separately.
+
+## Linux engineering probes
+
+`./x test tests/run-make/mrml-stack-probe` uses a disposable thread with a
+protected guard page on x86-64 Linux. A normal Rust frame fits. A larger
+Rust frame exits through the test's signal handler only when the fault
+address is in the protected page. The test exercises the host's stack
+mapping and the compiler's normal stack probes.
+
+`tests/mrml-kcfi-prototype/check.sh RUSTC CARGO LLVM_OBJDUMP LIBRARY`
+uses the named native Linux toolchain and this revision's `library/` sources.
+It rebuilds `core` and `compiler_builtins` with upstream KCFI, explicit `-Zcf-protection=full`,
+and abort panics, then checks LLVM IR, linked x86-64 instructions, and a valid indirect call in
+an isolated `no_std` binary. It relies on the ordinary Linux C runtime to
+enter the test. KCFI remains outside the application profile and requires
+compatible Rust libraries and indirect call boundaries. The default Linux
+toolchain does not carry a KCFI-instrumented standard library.
