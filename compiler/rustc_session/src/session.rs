@@ -37,7 +37,7 @@ use rustc_target::spec::{
 use crate::code_stats::CodeStats;
 pub use crate::code_stats::{DataTypeKind, FieldInfo, FieldKind, SizeKind, VariantInfo};
 use crate::config::{
-    self, BranchProtection, Cfg, CheckCfg, CoverageLevel, CoverageOptions, DebugInfo,
+    self, BranchProtection, CFProtection, Cfg, CheckCfg, CoverageLevel, CoverageOptions, DebugInfo,
     FunctionReturn, Input, InstrumentCoverage, InstrumentMcount, LtoCli, NATIVE_CPU, OutFileName,
     PAuthKey, PointerAuthOption, SwitchWithOptPath,
 };
@@ -1157,6 +1157,23 @@ impl Session {
         }
 
         bp
+    }
+
+    pub fn default_cf_protection(&self) -> CFProtection {
+        if self.opts.unstable_opts.cf_protection != CFProtection::Default {
+            return CFProtection::None;
+        }
+
+        let TargetTuple::TargetTuple(triple) = &self.opts.target_triple else {
+            return CFProtection::None;
+        };
+        match triple.as_str() {
+            "x86_64-unknown-linux-gnu" | "x86_64-unknown-linux-musl" => CFProtection::Full,
+            "x86_64-pc-windows-msvc" | "x86_64-pc-windows-gnu" | "x86_64-pc-windows-gnullvm" => {
+                CFProtection::Branch
+            }
+            _ => CFProtection::None,
+        }
     }
 
     pub fn must_emit_unwind_tables(&self) -> bool {

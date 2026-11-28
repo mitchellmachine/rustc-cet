@@ -2518,6 +2518,8 @@ unsafe extern "C" {
         VerifyIR: bool,
         DisableSimplifyLibCalls: bool,
         TpdeOptions: LLVMRustTpdeOptions,
+        DefaultBranchProtection: bool,
+        DefaultReturnProtection: bool,
     ) -> LLVMRustResult;
     pub(crate) fn LLVMRustOptimize<'ll>(
         M: Module<'ll>,
