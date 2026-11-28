@@ -6,6 +6,10 @@ set -o errexit
 set -o pipefail
 set -o nounset
 
+if [ -f "SUBMODULES.md" ] && [ ! -e ".gitmodules" ]; then
+    exit 0
+fi
+
 if [ ! -d ".git" ]; then
     echo "Error: This must run in the root of the repository"
     exit 1

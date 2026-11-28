@@ -217,3 +217,8 @@ SPDX-License-Identifier = "GCC-exception-3.1"
      "The Rust Project Developers (see https://thanks.rust-lang.org)",
  ]
  SPDX-License-Identifier = "Apache-2.0 WITH LLVM-exception AND (Apache-2.0 OR MIT)"
+
+# Vendored files retain their upstream licensing information.
+[[annotations]]
+path = ["library/backtrace/**", "src/doc/book/**", "src/doc/edition-guide/**", "src/doc/embedded-book/**", "src/doc/nomicon/**", "src/doc/reference/**", "src/doc/rust-by-example/**", "src/gcc/**", "src/llvm-project/**", "src/tools/cargo/**", "src/tools/enzyme/**", "src/tools/rustc-perf/**", "src/tpde/**"]
+precedence = "closest"
