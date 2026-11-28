@@ -1217,6 +1217,7 @@
 #
 # Setting this to `false` generates slower code, but removes the requirement for a C toolchain in
 # order to run `x check`.
+# x86_64-unknown-uefi defaults to false. A target override can use a COFF toolchain.
 #optimized-compiler-builtins = build.optimized-compiler-builtins (bool or path)
 
 # Link the compiler and LLVM against the specified allocator instead of the default libc allocator.
