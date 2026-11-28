@@ -1,1 +1,2 @@
-* text=false
+# Keep the pinned bytes when checked out under Rust's root Git attributes.
+* -text !eol
