@@ -2608,7 +2608,8 @@ pub fn git_info(exec_ctx: &ExecutionContext, omit_git_hash: bool, dir: &Path) ->
 }
 
 pub fn submodules_(submodules: &Option<bool>, rust_info: &channel::GitInfo, src: &Path) -> bool {
-    src.join(".gitmodules").is_file() && submodules.unwrap_or(rust_info.is_managed_git_subrepository())
+    src.join(".gitmodules").is_file()
+        && submodules.unwrap_or(rust_info.is_managed_git_subrepository())
 }
 
 /// Returns the content of the given file at a specific commit.
