@@ -9,6 +9,7 @@ pub(crate) fn target() -> Target {
     base.add_pre_link_args(LinkerFlavor::Gnu(Cc::No, Lld::No), &["-m", "i386pep"]);
     base.max_atomic_width = Some(128);
     base.linker = Some("x86_64-w64-mingw32-clang".into());
+    base.linker_flavor = LinkerFlavor::Gnu(Cc::Yes, Lld::Yes);
 
     Target {
         llvm_target: "x86_64-pc-windows-gnu".into(),
