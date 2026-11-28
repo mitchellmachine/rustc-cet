@@ -1356,7 +1356,6 @@ fn prepare_source_tarball<'a>(
     // This is the set of root paths which will become part of the source package
     let src_files = [
         // tidy-alphabetical-start
-        ".gitmodules",
         "CONTRIBUTING.md",
         "COPYRIGHT",
         "Cargo.lock",
@@ -1383,6 +1382,13 @@ fn prepare_source_tarball<'a>(
     // Copy the files normally
     for item in &src_files {
         builder.copy_link(&builder.src.join(item), &plain_dst_src.join(item), FileType::Regular);
+    }
+
+    for name in [".gitmodules", "SUBMODULES.md"] {
+        let path = builder.src.join(name);
+        if path.is_file() {
+            builder.copy_link(&path, &plain_dst_src.join(name), FileType::Regular);
+        }
     }
 
     // Create the version file
