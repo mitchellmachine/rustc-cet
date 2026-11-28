@@ -35,9 +35,9 @@ $ RUSTFLAGS="-Z cf-protection=full" cargo +nightly build -Z build-std --target x
 ```
 
 On these Windows targets, rustc passes `/CETCOMPAT` to MSVC-style linkers or
-`--Xlink=/CETCOMPAT` to GNU-style LLD. MRML's gnullvm configuration selects
-GNU-style LLD with `-Clinker=rust-lld`. The `return` and `full` settings request
-the same marker. The `none` and `branch` settings pass the corresponding
+`--Xlink=/CETCOMPAT` to GNU-style LLD. The x86-64 Windows gnullvm target uses
+LLVM MinGW Clang with LLD by default. It also supports direct GNU-style LLD
+with `-Clinker=rust-lld`. The `return` and `full` settings request the same marker. The `none` and `branch` settings pass the corresponding
 `/CETCOMPAT:NO` option. Explicit linker arguments can override the marker.
 If the GNU-style linker flavor does not identify LLD, rustc leaves the image
 marker to the linker or its driver. The PE debug directory flag records
