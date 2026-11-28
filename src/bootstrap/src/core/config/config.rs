@@ -1071,7 +1071,14 @@ impl Config {
             }
         }
 
-        let llvm_ci_mode = parse_download_ci_llvm(llvm_download_ci_llvm);
+        let llvm_ci_mode = if llvm_download_ci_llvm.is_none()
+            && src.join("SUBMODULES.md").is_file()
+            && !src.join(".gitmodules").exists()
+        {
+            LlvmCiMode::BuildLocally
+        } else {
+            parse_download_ci_llvm(llvm_download_ci_llvm)
+        };
 
         // Sanity checks
         match llvm_ci_mode {
@@ -1837,9 +1844,7 @@ NOTE: Please add `--stage 2` to your command line, or if you're sure you want to
 
     /// Returns whether or not submodules should be managed by bootstrap.
     pub fn submodules(&self) -> bool {
-        // If not specified in config, the default is to only manage
-        // submodules if we're currently inside a git repository.
-        self.submodules.unwrap_or(self.rust_info.is_managed_git_subrepository())
+        submodules_(&self.submodules, &self.rust_info, &self.src)
     }
 
     pub fn git_config(&self) -> GitConfig<'_> {
@@ -2496,7 +2501,7 @@ pub(crate) fn update_submodule<'a>(
     relative_path: &str,
 ) {
     let dwn_ctx = dwn_ctx.as_ref();
-    if rust_info.is_from_tarball() || !submodules_(dwn_ctx.submodules, rust_info) {
+    if rust_info.is_from_tarball() || !submodules_(dwn_ctx.submodules, rust_info, dwn_ctx.src) {
         return;
     }
 
@@ -2602,10 +2607,8 @@ pub fn git_info(exec_ctx: &ExecutionContext, omit_git_hash: bool, dir: &Path) ->
     GitInfo::new(omit_git_hash, dir, exec_ctx)
 }
 
-pub fn submodules_(submodules: &Option<bool>, rust_info: &channel::GitInfo) -> bool {
-    // If not specified in config, the default is to only manage
-    // submodules if we're currently inside a git repository.
-    submodules.unwrap_or(rust_info.is_managed_git_subrepository())
+pub fn submodules_(submodules: &Option<bool>, rust_info: &channel::GitInfo, src: &Path) -> bool {
+    src.join(".gitmodules").is_file() && submodules.unwrap_or(rust_info.is_managed_git_subrepository())
 }
 
 /// Returns the content of the given file at a specific commit.
