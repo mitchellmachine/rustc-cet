@@ -87,3 +87,34 @@ and public pthread stack sizing for the opt-in KCFI runtime. It needs matching
 Rust libraries built with KCFI, explicit CET, and abort panics. Rust KCFI checks
 the instrumented indirect calls. Native code and other cross-language call
 boundaries need their own compatibility proof before using this configuration.
+
+### Linux CET runtime distribution
+
+The strict Linux profile takes a matching CET-enabled Rust standard library
+and a compatible native linker, CRT, and dynamic runtime. Build the host
+distribution on a GNU/Linux system whose native startup inputs already carry
+both properties. Use the existing `x dist` settings for the host LLVM and
+select real CET code generation when building the Rust libraries.
+
+```sh
+RUSTFLAGS_NOT_BOOTSTRAP=-Zcf-protection=full ./x dist extended --stage 2 \
+  --config bootstrap.toml \
+  --set target.x86_64-unknown-linux-gnu.optimized-compiler-builtins=false
+```
+
+This uses Rust compiler builtins on the selected host archive, so their
+objects inherit the same codegen policy. Use a fresh installation prefix
+for the resulting library and compiler. Never use linker options that add
+feature bits without compatible input objects. The test below checks both
+final notes independently, uses GNU ld's per-input CET audit, and checks
+that a benign unmarked C object is rejected. On a Linux kernel and CPU with
+`user_shstk`, it compares loader activation for default and opt-out processes.
+
+```sh
+tests/mrml-linux-cet/check.sh /path/to/prefix/bin/rustc \
+  src/etc/verify-mrml-application-profile.py --require-runtime
+```
+
+The runtime check requires a CET-capable Linux loader and userspace shadow
+stack support. Mainline Linux documents its IBT support for the kernel.
+Checking userspace IBT object properties has a separate scope.
