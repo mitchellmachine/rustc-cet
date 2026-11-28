@@ -2,7 +2,7 @@
 
 use std::fs;
 
-use run_make_support::{bare_rustc, env_var, run};
+use run_make_support::{bare_rustc, env_var, python_command, run, source_root};
 
 fn main() {
     let target = env_var("TARGET");
@@ -26,6 +26,11 @@ fn main() {
     let program = if target.contains("windows") { "app.exe" } else { "app" };
     profile("safe.rs", program).run();
     run(program).assert_stdout_contains("profile enabled");
+    python_command()
+        .arg("verify-artifact.py")
+        .arg(source_root().join("src/etc/verify-mrml-application-profile.py"))
+        .arg(program)
+        .run();
     let report = fs::read_to_string(format!("{program}.mrml-profile.json")).unwrap();
     assert!(report.contains("\"profile\":\"mrml-application-v1\""));
     assert!(report.contains("\"versioned_service_imports\":null"));
