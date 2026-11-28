@@ -32,8 +32,8 @@ use rustc_middle::middle::debugger_visualizer::DebuggerVisualizerFile;
 use rustc_middle::middle::dependency_format::Linkage;
 use rustc_middle::middle::exported_symbols::SymbolExportKind;
 use rustc_session::config::{
-    self, CFGuard, DebugInfo, InstrumentMcount, JobsMode, LinkerFeaturesCli, LinkerJobs,
-    OutFileName, OutputFilenames, PrintKind, SplitDwarfKind, Strip,
+    self, CFGuard, CFProtection, DebugInfo, InstrumentMcount, JobsMode, LinkerFeaturesCli,
+    LinkerJobs, OutFileName, OutputFilenames, PrintKind, SplitDwarfKind, Strip,
 };
 use rustc_session::output::{
     OutputType, check_file_is_writeable, invalid_output_for_target, out_filename,
@@ -48,7 +48,7 @@ use rustc_target::spec::crt_objects::CrtObjects;
 use rustc_target::spec::{
     Arch, BinaryFormat, Cc, CfgAbi, Env, LinkOutputKind, LinkSelfContainedComponents,
     LinkSelfContainedDefault, LinkerFeatures, LinkerFlavor, LinkerFlavorCli, Lld, Os, RelocModel,
-    RelroLevel, SanitizerSet, SplitDebuginfo,
+    RelroLevel, SanitizerSet, SplitDebuginfo, TargetTuple,
 };
 use tracing::{debug, info, warn};
 
@@ -2982,6 +2982,34 @@ fn linker_with_args(
     // introduce a target spec option for order-independent linker options and migrate built-in
     // specs to it.
     add_pre_link_args(cmd, sess, flavor);
+
+    if codegen_backend == "llvm"
+        && sess.target.os == Os::Windows
+        && sess.target.arch == Arch::X86_64
+    {
+        let shadow_stack = match sess.opts.unstable_opts.cf_protection {
+            CFProtection::Default => matches!(
+                &sess.opts.target_triple,
+                TargetTuple::TargetTuple(triple) if matches!(
+                    triple.as_str(),
+                    "x86_64-pc-windows-msvc" | "x86_64-pc-windows-gnu" | "x86_64-pc-windows-gnullvm"
+                )
+            )
+            .then_some(true),
+            CFProtection::Return | CFProtection::Full => Some(true),
+            CFProtection::None | CFProtection::Branch => Some(false),
+        };
+        let cet_compat_arg = match (flavor, shadow_stack) {
+            (LinkerFlavor::Msvc(_), Some(true)) => Some("/CETCOMPAT"),
+            (LinkerFlavor::Msvc(_), Some(false)) => Some("/CETCOMPAT:NO"),
+            (LinkerFlavor::Gnu(_, Lld::Yes), Some(true)) => Some("--Xlink=/CETCOMPAT"),
+            (LinkerFlavor::Gnu(_, Lld::Yes), Some(false)) => Some("--Xlink=/CETCOMPAT:NO"),
+            _ => None,
+        };
+        if let Some(arg) = cet_compat_arg {
+            cmd.link_arg(arg);
+        }
+    }
 
     // ------------ Object code and libraries, order-dependent ------------
 

@@ -85,8 +85,10 @@ pub enum CFGuard {
 }
 
 /// The different settings that the `-Z cf-protection` flag can have.
-#[derive(Clone, Copy, PartialEq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Hash, Debug, Encodable, Decodable)]
 pub enum CFProtection {
+    Default,
+
     /// Do not enable control-flow protection
     None,
 
