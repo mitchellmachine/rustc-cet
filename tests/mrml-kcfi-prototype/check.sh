@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [ "$#" -ne 4 ]; then
-    echo "usage: $0 ORACLE_RUSTC ORACLE_CARGO LLVM_OBJDUMP RUST_LIBRARY_SOURCE" >&2
+if [ "$#" -lt 4 ] || [ "$#" -gt 5 ]; then
+    echo "usage: $0 ORACLE_RUSTC ORACLE_CARGO LLVM_OBJDUMP RUST_LIBRARY_SOURCE [std]" >&2
     exit 2
 fi
 
@@ -21,7 +21,26 @@ source=$(dirname "$(realpath "$0")")
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 mkdir "$scratch/src"
-cp "$source/main.rs" "$scratch/src/main.rs"
+case "${5:-no_std}" in
+    no_std)
+        cp "$source/main.rs" "$scratch/src/main.rs"
+        libraries=core,compiler_builtins
+        profile=debug
+        cargo_flags=()
+        link_flags=(-Clink-arg=-lc)
+        ;;
+    std)
+        cp "$source/std.rs" "$scratch/src/main.rs"
+        libraries=std,panic_abort
+        profile=release
+        cargo_flags=(--release)
+        link_flags=(-Clink-arg=-Wl,-z,cet-report=error)
+        ;;
+    *)
+        echo "unsupported KCFI test mode: $5" >&2
+        exit 2
+        ;;
+esac
 cd "$scratch"
 cat > Cargo.toml <<'TOML'
 [package]
@@ -31,9 +50,9 @@ edition = "2024"
 TOML
 
 target=x86_64-unknown-linux-gnu
-"$cargo" rustc -Zbuild-std=core,compiler_builtins --target "$target" \
-    -- --emit=llvm-ir,obj,link -Clink-arg=-lc
-output="target/$target/debug"
+"$cargo" rustc -Zbuild-std="$libraries" --target "$target" "${cargo_flags[@]}" \
+    -- --emit=llvm-ir,obj,link "${link_flags[@]}"
+output="target/$target/$profile"
 mapfile -t ir < <(find "$output" -name 'oracle6_kcfi*.ll' -type f)
 test "${#ir[@]}" -eq 1
 grep -m 1 '!kcfi_type' "${ir[0]}"

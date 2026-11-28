@@ -12,7 +12,11 @@ use crate::mem::{self, DropGuard, ManuallyDrop};
 use crate::num::NonZero;
 use crate::pin::pin;
 use crate::sys::helpers::COpaque;
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[cfg(all(
+    target_os = "linux",
+    target_env = "gnu",
+    not(all(target_arch = "x86_64", sanitize = "kcfi"))
+))]
 use crate::sys::weak::dlsym;
 #[cfg(any(
     target_os = "solaris",
@@ -1062,7 +1066,11 @@ mod cgroups {
 // We need that information to avoid blowing up when a small stack
 // is created in an application with big thread-local storage requirements.
 // See #6233 for rationale and details.
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[cfg(all(
+    target_os = "linux",
+    target_env = "gnu",
+    not(all(target_arch = "x86_64", sanitize = "kcfi"))
+))]
 unsafe fn min_stack_size(attr: *const libc::pthread_attr_t) -> usize {
     // We use dlsym to avoid an ELF version dependency on GLIBC_PRIVATE. (#23628)
     // We shouldn't really be using such an internal symbol, but there's currently
@@ -1075,6 +1083,16 @@ unsafe fn min_stack_size(attr: *const libc::pthread_attr_t) -> usize {
         None => libc::PTHREAD_STACK_MIN,
         Some(f) => unsafe { f(attr) },
     }
+}
+
+// Use the public pthread default for a KCFI build. The private glibc
+// entry point obtained by dlsym has no KCFI type information. The caller
+// keeps the greater of this value and the requested size.
+#[cfg(all(target_arch = "x86_64", target_os = "linux", target_env = "gnu", sanitize = "kcfi"))]
+unsafe fn min_stack_size(attr: *const libc::pthread_attr_t) -> usize {
+    let mut default_stack_size = 0;
+    assert_eq!(unsafe { libc::pthread_attr_getstacksize(attr, &mut default_stack_size) }, 0);
+    cmp::max(default_stack_size, libc::PTHREAD_STACK_MIN)
 }
 
 // No point in looking up __pthread_get_minstack() on non-glibc platforms.
