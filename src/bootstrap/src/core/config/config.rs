@@ -1957,7 +1957,16 @@ NOTE: Please add `--stage 2` to your command line, or if you're sure you want to
         self.target_config
             .get(&target)
             .and_then(|t| t.optimized_compiler_builtins.as_ref())
-            .unwrap_or(&self.optimized_compiler_builtins)
+            .unwrap_or(
+                // A native C compiler may produce ELF instead of COFF for the UEFI build.
+                // The Rust implementation uses rustc's UEFI target. An explicit target
+                // override can still select a COFF cross compiler or prebuilt library.
+                if target.triple == "x86_64-unknown-uefi" {
+                    &CompilerBuiltins::BuildRustOnly
+                } else {
+                    &self.optimized_compiler_builtins
+                },
+            )
     }
 
     pub fn llvm_enabled(&self, target: TargetSelection) -> bool {
