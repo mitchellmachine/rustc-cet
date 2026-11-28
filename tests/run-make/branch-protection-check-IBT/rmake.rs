@@ -72,6 +72,10 @@ fn main() {
     llvm_objdump().disassemble().input("default.o").run().assert_stdout_contains("endbr64");
     llvm_readobj().arg("-nW").input("default.o").run().assert_stdout_contains("IBT, SHSTK");
 
+    default_object("barrier.o", &["--cfg", "memory_barrier"]);
+    llvm_objdump().disassemble().input("barrier.o").run().assert_stdout_contains("endbr64");
+    llvm_readobj().arg("-nW").input("barrier.o").run().assert_stdout_contains("IBT, SHSTK");
+
     for cfg in ["global_assembly", "inline_assembly", "naked_function"] {
         default_object("assembly.o", &["--cfg", cfg]);
         llvm_readobj()
