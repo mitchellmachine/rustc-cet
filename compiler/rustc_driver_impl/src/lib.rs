@@ -84,6 +84,7 @@ use {do_not_use_print as print, do_not_use_print as println};
 
 mod allocator;
 pub mod args;
+mod mrml_application_profile;
 pub mod pretty;
 #[macro_use]
 mod print;
@@ -200,8 +201,16 @@ pub fn compiler_entrypoint(at_args: &[String], callbacks: &mut (dyn Callbacks + 
         HandledOptions::HelpOnly(matches) => (matches, true),
     };
 
-    let sopts =
+    let mut sopts =
         config::build_session_options(&mut default_early_dcx, &matches, warn_unspecified_edition);
+    let profile = if sopts.unstable_opts.mrml_application_profile {
+        let profile = mrml_application_profile::Profile::parse(&args)
+            .unwrap_or_else(|error| default_early_dcx.early_fatal(error));
+        sopts.lint_opts.push(("unsafe_code".into(), rustc_lint_defs::Level::Forbid));
+        Some(profile)
+    } else {
+        None
+    };
     let ice_file = ice_path_with_config(Some(&sopts.unstable_opts)).clone();
     let _ = ICE_COLOR.set(sopts.color);
 
@@ -305,6 +314,10 @@ pub fn compiler_entrypoint(at_args: &[String], callbacks: &mut (dyn Callbacks + 
             // Make sure name resolution and macro expansion is run.
             let _ = tcx.resolver_for_lowering();
 
+            if let Some(profile) = &profile {
+                profile.check_features(tcx);
+            }
+
             if callbacks.after_expansion(compiler, tcx) == Compilation::Stop {
                 return None;
             }
@@ -351,6 +364,12 @@ pub fn compiler_entrypoint(at_args: &[String], callbacks: &mut (dyn Callbacks + 
         // `GlobalCtxt` within `Queries` can be freed as early as possible.
         if let (Some(linker), incr_comp_session) = linker {
             linker.link(sess, incr_comp_session, codegen_backend);
+            if let Some(profile) = profile {
+                sess.dcx().abort_if_errors();
+                if let Err(error) = profile.write_report() {
+                    sess.dcx().fatal(format!("could not write the MRML application profile report: {error}"));
+                }
+            }
         }
     })
 }
