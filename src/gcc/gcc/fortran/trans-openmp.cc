@@ -494,10 +494,11 @@ gfc_is_polymorphic_nonptr (tree type)
   return GFC_CLASS_TYPE_P (type);
 }
 
-/* Return true if TYPE is a class container for a POINTER entity.  */
+/* If TYPE is a class container, return 'p', 'a' or 't' for a POINTER,
+   ALLOCATABLE or other entity (cf. gfc_build_class_symbol), else 0.  */
 
-static bool
-gfc_is_class_pointer_type (tree type)
+static char
+gfc_class_container_kind (tree type)
 {
   tree name;
   const char *s;
@@ -506,16 +507,16 @@ gfc_is_class_pointer_type (tree type)
     type = TREE_TYPE (type);
 
   if (!GFC_CLASS_TYPE_P (type))
-    return false;
+    return 0;
 
   name = TYPE_NAME (type);
   if (name && TREE_CODE (name) == TYPE_DECL)
     name = DECL_NAME (name);
   if (!name)
-    return false;
+    return 0;
 
   s = IDENTIFIER_POINTER (name);
-  return startswith (s, "__class_") && s[strlen (s) - 1] == 'p';
+  return startswith (s, "__class_") ? s[strlen (s) - 1] : 0;
 }
 
 /* Return true if TYPE is unlimited polymorphic but not with pointer attribute;
@@ -556,7 +557,40 @@ gfc_omp_allocatable_p (tree decl)
     type = TREE_TYPE (type);
 
   if (GFC_DESCRIPTOR_TYPE_P (type)
-      && GFC_TYPE_ARRAY_AKIND (type) == GFC_ARRAY_ALLOCATABLE)
+      && (GFC_TYPE_ARRAY_AKIND (type) == GFC_ARRAY_ALLOCATABLE
+	  || GFC_TYPE_ARRAY_AKIND (type) == GFC_ARRAY_ASSUMED_RANK_ALLOCATABLE))
+    return true;
+
+  if (gfc_class_container_kind (type) == 'a')
+    return true;
+
+  return false;
+}
+
+
+/* Return true if the DECL is for a pointer array or scalar.  */
+
+bool
+gfc_omp_pointer_p (tree decl)
+{
+  if (!DECL_P (decl))
+    return false;
+
+  if (GFC_DECL_GET_SCALAR_POINTER (decl))
+    return true;
+
+  tree type = TREE_TYPE (decl);
+  if (gfc_omp_privatize_by_reference (decl))
+    type = TREE_TYPE (type);
+
+  if (GFC_DESCRIPTOR_TYPE_P (type)
+      && (GFC_TYPE_ARRAY_AKIND (type) == GFC_ARRAY_POINTER
+	  || GFC_TYPE_ARRAY_AKIND (type) == GFC_ARRAY_POINTER_CONT
+	  || GFC_TYPE_ARRAY_AKIND (type) == GFC_ARRAY_ASSUMED_RANK_POINTER
+	  || GFC_TYPE_ARRAY_AKIND (type) == GFC_ARRAY_ASSUMED_RANK_POINTER_CONT))
+    return true;
+
+  if (gfc_class_container_kind (type) == 'p')
     return true;
 
   return false;
@@ -584,6 +618,19 @@ gfc_omp_private_outer_ref (tree decl)
     return true;
 
   return false;
+}
+
+/* Return true if CLAUSE privatizes a decl that gfc_omp_private_outer_ref
+   accepts, but without an outer reference: gimplify adds such a clause for
+   an addressable decl local to a SIMD body, which the body itself
+   initializes and finalizes.  */
+
+static bool
+gfc_omp_body_local_private_p (tree clause)
+{
+  return (OMP_CLAUSE_CODE (clause) == OMP_CLAUSE_PRIVATE
+	  && !OMP_CLAUSE_PRIVATE_OUTER_REF (clause)
+	  && gfc_omp_private_outer_ref (OMP_CLAUSE_DECL (clause)));
 }
 
 /* Callback for gfc_omp_unshare_expr.  */
@@ -839,6 +886,9 @@ gfc_omp_clause_default_ctor (tree clause, tree decl, tree outer)
       gcc_unreachable ();
     }
 
+  if (gfc_omp_body_local_private_p (clause))
+    return NULL_TREE;
+
   if ((! GFC_DESCRIPTOR_TYPE_P (type)
        || GFC_TYPE_ARRAY_AKIND (type) != GFC_ARRAY_ALLOCATABLE)
       && (!GFC_DECL_GET_SCALAR_ALLOCATABLE (OMP_CLAUSE_DECL (clause))
@@ -971,7 +1021,7 @@ gfc_omp_clause_copy_ctor (tree clause, tree dest, tree src)
   if (DECL_P (orig_decl)
       && (GFC_DECL_ASSOCIATE_VAR_P (orig_decl)
 	  || GFC_DECL_GET_SCALAR_POINTER (orig_decl)
-	  || gfc_is_class_pointer_type (decl_type)))
+	  || gfc_class_container_kind (decl_type) == 'p'))
     return build2 (MODIFY_EXPR, TREE_TYPE (dest), dest, src);
 
   if (gfc_is_polymorphic_nonptr (decl_type))
@@ -1495,7 +1545,15 @@ gfc_omp_clause_dtor (tree clause, tree decl)
   if (DECL_P (orig_decl)
       && (GFC_DECL_ASSOCIATE_VAR_P (orig_decl)
 	  || GFC_DECL_GET_SCALAR_POINTER (orig_decl)
-	  || gfc_is_class_pointer_type (decl_type)))
+	  || gfc_class_container_kind (decl_type) == 'p'))
+    return NULL_TREE;
+  if (gfc_omp_body_local_private_p (clause))
+    return NULL_TREE;
+  /* Only gfc_omp_clause_copy_ctor gives a nonallocatable CLASS copy data of
+     its own.  */
+  if (gfc_class_container_kind (decl_type) == 't'
+      && OMP_CLAUSE_CODE (clause) != OMP_CLAUSE_FIRSTPRIVATE
+      && OMP_CLAUSE_CODE (clause) != OMP_CLAUSE_LINEAR)
     return NULL_TREE;
   if (gfc_is_polymorphic_nonptr (decl_type))
     {
@@ -1731,7 +1789,7 @@ gfc_omp_finish_clause (tree c, gimple_seq *pre_p, bool openacc)
       bool always_modifier = false;
 
       if (!openacc
-	  && !(TYPE_QUALS (TREE_TYPE (ptr)) & TYPE_QUAL_RESTRICT))
+	  && !TYPE_QUALS (TREE_TYPE (ptr)).has (TYPE_QUAL_RESTRICT))
 	always_modifier = true;
 
       if (present)
@@ -2687,21 +2745,25 @@ bool
 gfc_omp_scalar_p (tree decl, bool ptr_alloc_ok)
 {
   tree type = TREE_TYPE (decl);
-  if (TREE_CODE (type) == REFERENCE_TYPE)
+
+  if (gfc_omp_privatize_by_reference (decl))
     type = TREE_TYPE (type);
-  if (TREE_CODE (type) == POINTER_TYPE)
+
+  if (GFC_DECL_GET_SCALAR_ALLOCATABLE (decl)
+      || GFC_DECL_GET_SCALAR_POINTER (decl))
     {
-      if (GFC_DECL_GET_SCALAR_ALLOCATABLE (decl)
-	  || GFC_DECL_GET_SCALAR_POINTER (decl))
-	{
-	  if (!ptr_alloc_ok)
-	    return false;
-	  type = TREE_TYPE (type);
-	}
-      if (GFC_ARRAY_TYPE_P (type)
-	  || GFC_CLASS_TYPE_P (type))
+      if (!ptr_alloc_ok)
 	return false;
+      if (POINTER_TYPE_P (type) && !VOID_TYPE_P (TREE_TYPE (type)))
+	type = TREE_TYPE (type);
+      /* Special case: pointer/allocatable dummy argument to an ENTRY
+	 function, but only if not optional - as the optional case is
+	 already handled by 'gfc_omp_privatize_by_reference' returning 'true'. */
+      if (POINTER_TYPE_P (type) && !VOID_TYPE_P (TREE_TYPE (type)))
+	type = TREE_TYPE (type);
     }
+  if (GFC_ARRAY_TYPE_P (type) || GFC_CLASS_TYPE_P (type))
+    return false;
   if ((TREE_CODE (type) == ARRAY_TYPE || TREE_CODE (type) == INTEGER_TYPE)
       && TYPE_STRING_FLAG (type))
     return false;
@@ -5760,8 +5822,8 @@ gfc_trans_omp_clauses (stmtblock_t *block, gfc_omp_clauses *clauses,
 	case OMP_FALLBACK_NONE:
 	  break;
 	}
-      c = build_omp_clause (gfc_get_location (&where),
-			    OMP_CLAUSE_DYN_GROUPPRIVATE);
+      location_t loc = gfc_get_location (&clauses->dyn_groupprivate->where);
+      c = build_omp_clause (loc, OMP_CLAUSE_DYN_GROUPPRIVATE);
       OMP_CLAUSE_DYN_GROUPPRIVATE_KIND (c) = kind;
       OMP_CLAUSE_DYN_GROUPPRIVATE_EXPR (c) = expr;
       omp_clauses = gfc_trans_add_clause (c, omp_clauses);
@@ -5985,27 +6047,27 @@ gfc_trans_omp_clauses (stmtblock_t *block, gfc_omp_clauses *clauses,
 
   if (clauses->simdlen_expr)
     {
-      if (declare_simd)
+      c = build_omp_clause (gfc_get_location (&clauses->simdlen_expr->where),
+			    OMP_CLAUSE_SIMDLEN);
+      OMP_CLAUSE_SIMDLEN_EXPR (c)
+	= gfc_conv_constant_to_tree (clauses->simdlen_expr);
+      if (clauses->simdlen_type.type != BT_UNKNOWN)
 	{
-	  c = build_omp_clause (gfc_get_location (&where), OMP_CLAUSE_SIMDLEN);
-	  OMP_CLAUSE_SIMDLEN_EXPR (c)
-	    = gfc_conv_constant_to_tree (clauses->simdlen_expr);
-	  omp_clauses = gfc_trans_add_clause (c, omp_clauses);
+	  gfc_typespec ts = {};
+	  ts.type = clauses->simdlen_type.type;
+	  ts.kind = clauses->simdlen_type.kind;
+	  OMP_CLAUSE_SIMDLEN_TYPE (c)
+		= gfc_typenode_for_spec (&ts, 0);
 	}
-      else
-	{
-	  tree simdlen_var;
+      if (clauses->simdlen_divisor)
+	OMP_CLAUSE_SIMDLEN_DIVISOR (c)
+	  = gfc_conv_constant_to_tree (clauses->simdlen_divisor);
+      omp_clauses = gfc_trans_add_clause (c, omp_clauses);
 
-	  gfc_init_se (&se, NULL);
-	  gfc_conv_expr (&se, clauses->simdlen_expr);
-	  gfc_add_block_to_block (block, &se.pre);
-	  simdlen_var = gfc_evaluate_now (se.expr, block);
-	  gfc_add_block_to_block (block, &se.post);
-
-	  c = build_omp_clause (gfc_get_location (&where), OMP_CLAUSE_SIMDLEN);
-	  OMP_CLAUSE_SIMDLEN_EXPR (c) = simdlen_var;
-	  omp_clauses = gfc_trans_add_clause (c, omp_clauses);
-	}
+      if (declare_simd && OMP_CLAUSE_SIMDLEN_TYPE (c))
+	/* By contrast, for 'simd', the sorry is in the middle end.  */
+	sorry_at (OMP_CLAUSE_LOCATION (c),
+		  "%<simdlen%> clause with %<scaled%> modifier");
     }
 
   if (clauses->num_teams_list)
@@ -6016,9 +6078,19 @@ gfc_trans_omp_clauses (stmtblock_t *block, gfc_omp_clauses *clauses,
 			       gfc_convert_expr_to_tree (block, el->expr),
 			       num_teams);
       c = build_omp_clause (gfc_get_location (&where), OMP_CLAUSE_NUM_TEAMS);
-      OMP_CLAUSE_NUM_TEAMS_LOWER_EXPR (c) = NULL_TREE;
-      OMP_CLAUSE_NUM_TEAMS_UPPER_EXPR (c) = nreverse (num_teams);
-      OMP_CLAUSE_NUM_TEAMS_DIMS (c) = clauses->num_teams_dims;
+      if (clauses->num_teams_dims)
+	{
+	  OMP_CLAUSE_NUM_TEAMS_LOWER_EXPR (c) = NULL_TREE;
+	  OMP_CLAUSE_NUM_TEAMS_UPPER_EXPR (c) = nreverse (num_teams);
+	  OMP_CLAUSE_NUM_TEAMS_DIMS (c) = clauses->num_teams_dims;
+	}
+      else
+	{
+	  OMP_CLAUSE_NUM_TEAMS_UPPER_EXPR (c) = TREE_VALUE (num_teams);
+	  if (TREE_CHAIN(num_teams))
+	    OMP_CLAUSE_NUM_TEAMS_LOWER_EXPR (c)
+	      = TREE_VALUE (TREE_CHAIN (num_teams));
+	}
       omp_clauses = gfc_trans_add_clause (c, omp_clauses);
     }
 
@@ -7580,6 +7652,16 @@ gfc_trans_omp_do (gfc_code *code, gfc_exec_op op, stmtblock_t *pblock,
 	      if (local_dovar != dovar)
 		dovar_found = 3;
 	    }
+	  else if (local_dovar != dovar
+		   && !code->ext.iterator->var->symtree->n.sym->attr.pointer)
+	    {
+	      /* The body sets DOVAR from the counter, so it is no longer the
+		 predetermined lastprivate iteration variable.  */
+	      tmp = build_omp_clause (input_location, OMP_CLAUSE_LASTPRIVATE);
+	      OMP_CLAUSE_DECL (tmp) = dovar_decl;
+	      omp_clauses = gfc_trans_add_clause (tmp, omp_clauses);
+	      dovar_found = 2;
+	    }
 	}
       else if (!dovar_found && local_dovar != dovar)
 	{
@@ -8565,6 +8647,10 @@ gfc_split_omp_clauses (gfc_code *code,
 	    = code->ext.omp_clauses->lists[OMP_LIST_IS_DEVICE_PTR];
 	  clausesa[GFC_OMP_SPLIT_TARGET].lists[OMP_LIST_HAS_DEVICE_ADDR]
 	    = code->ext.omp_clauses->lists[OMP_LIST_HAS_DEVICE_ADDR];
+	  clausesa[GFC_OMP_SPLIT_TARGET].dyn_groupprivate
+	    = code->ext.omp_clauses->dyn_groupprivate;
+	  clausesa[GFC_OMP_SPLIT_TARGET].fallback
+	    = code->ext.omp_clauses->fallback;
 	  clausesa[GFC_OMP_SPLIT_TARGET].device
 	    = code->ext.omp_clauses->device;
 	  clausesa[GFC_OMP_SPLIT_TARGET].thread_limit_list
@@ -8589,8 +8675,6 @@ gfc_split_omp_clauses (gfc_code *code,
 	    = code->ext.omp_clauses->device_type;
 	  clausesa[GFC_OMP_SPLIT_TARGET].message
 	    = code->ext.omp_clauses->message;
-	  clausesa[GFC_OMP_SPLIT_TARGET].severity
-	    = code->ext.omp_clauses->severity;
 	}
       if (mask & GFC_OMP_MASK_TEAMS)
 	{
@@ -8605,6 +8689,10 @@ gfc_split_omp_clauses (gfc_code *code,
 	    = code->ext.omp_clauses->thread_limit_strict;
 	  clausesa[GFC_OMP_SPLIT_TEAMS].thread_limit_dims
 	    = code->ext.omp_clauses->thread_limit_dims;
+	  clausesa[GFC_OMP_SPLIT_TEAMS].dyn_groupprivate
+	    = code->ext.omp_clauses->dyn_groupprivate;
+	  clausesa[GFC_OMP_SPLIT_TEAMS].fallback
+	    = code->ext.omp_clauses->fallback;
 	  /* Shared and default clauses are allowed on parallel, teams
 	     and taskloop.  */
 	  clausesa[GFC_OMP_SPLIT_TEAMS].lists[OMP_LIST_SHARED]
@@ -8614,8 +8702,6 @@ gfc_split_omp_clauses (gfc_code *code,
 	  /* Message is used on target, teams, and parallel.  */
 	  clausesa[GFC_OMP_SPLIT_TEAMS].message
 	    = code->ext.omp_clauses->message;
-	  clausesa[GFC_OMP_SPLIT_TEAMS].severity
-	    = code->ext.omp_clauses->severity;
 	}
       if (mask & GFC_OMP_MASK_DISTRIBUTE)
 	{
@@ -8706,6 +8792,10 @@ gfc_split_omp_clauses (gfc_code *code,
 	    = code->ext.omp_clauses->safelen_expr;
 	  clausesa[GFC_OMP_SPLIT_SIMD].simdlen_expr
 	    = code->ext.omp_clauses->simdlen_expr;
+	  clausesa[GFC_OMP_SPLIT_SIMD].simdlen_type
+	    = code->ext.omp_clauses->simdlen_type;
+	  clausesa[GFC_OMP_SPLIT_SIMD].simdlen_divisor
+	    = code->ext.omp_clauses->simdlen_divisor;
 	  clausesa[GFC_OMP_SPLIT_SIMD].lists[OMP_LIST_ALIGNED]
 	    = code->ext.omp_clauses->lists[OMP_LIST_ALIGNED];
 	  /* Duplicate collapse.  */
@@ -9405,16 +9495,181 @@ gfc_trans_omp_target (gfc_code *code)
   tree stmt, omp_clauses = NULL_TREE;
 
   gfc_start_block (&block);
+
+  /* For target + teams, evaluate some clauses on the host; as for those their
+     expressions must be target consistent, this is also permitted when
+     nested and not only for combined directives.  */
+  bool combined_teams_dir = false;
+  if (flag_openmp)
+    switch (code->op)
+      {
+      case EXEC_OMP_TARGET_TEAMS:
+      case EXEC_OMP_TARGET_TEAMS_DISTRIBUTE:
+      case EXEC_OMP_TARGET_TEAMS_DISTRIBUTE_PARALLEL_DO:
+      case EXEC_OMP_TARGET_TEAMS_DISTRIBUTE_PARALLEL_DO_SIMD:
+      case EXEC_OMP_TARGET_TEAMS_DISTRIBUTE_SIMD:
+      case EXEC_OMP_TARGET_TEAMS_LOOP:
+	combined_teams_dir = true;
+	break;
+      default:
+	combined_teams_dir = false;
+	break;
+      }
+  tree tree_tgt_clauses = NULL_TREE, tree_teams_clauses = NULL_TREE;
+  gfc_omp_clauses *teams_clauses = NULL;
+  if (flag_openmp && code->op == EXEC_OMP_TARGET && code->block->next)
+    {
+      gfc_code *code2 = (code->block->next->op == EXEC_BLOCK
+			 ? code->block->next->ext.block.ns->code
+			 : code->block->next);
+      if (code2)
+	switch (code2->op)
+	  {
+	  case EXEC_OMP_TEAMS:
+	  case EXEC_OMP_TEAMS_DISTRIBUTE:
+	  case EXEC_OMP_TEAMS_DISTRIBUTE_PARALLEL_DO:
+	  case EXEC_OMP_TEAMS_DISTRIBUTE_PARALLEL_DO_SIMD:
+	  case EXEC_OMP_TEAMS_DISTRIBUTE_SIMD:
+	  case EXEC_OMP_TEAMS_LOOP:
+	    teams_clauses = code2->ext.omp_clauses;
+	    break;
+	  default:
+	    break;
+	  }
+     }
+  if ((teams_clauses && teams_clauses->num_teams_list)
+       || (combined_teams_dir && code->ext.omp_clauses->num_teams_list))
+    {
+      gfc_omp_clauses *num_teams_clauses
+	= teams_clauses ? teams_clauses : code->ext.omp_clauses;
+      tree c, t, num_teams = NULL_TREE;
+      for (gfc_expr_list *el = num_teams_clauses->num_teams_list;
+	   el; el = el->next)
+	{
+	  t = gfc_convert_expr_to_tree (&block, el->expr);
+	  if (DECL_P (t))
+	    {
+	      c = build_omp_clause (gfc_get_location (&el->expr->where),
+				    OMP_CLAUSE_FIRSTPRIVATE);
+	      OMP_CLAUSE_DECL (c) = t;
+	      tree_tgt_clauses = gfc_trans_add_clause (c, tree_tgt_clauses);
+	    }
+	  num_teams = tree_cons (NULL_TREE, t, num_teams);
+	}
+      locus *loc = &num_teams_clauses->num_teams_list->expr->where;
+      c = build_omp_clause (gfc_get_location (loc), OMP_CLAUSE_NUM_TEAMS);
+      if (num_teams_clauses->num_teams_dims)
+	{
+	  OMP_CLAUSE_NUM_TEAMS_LOWER_EXPR (c) = NULL_TREE;
+	  OMP_CLAUSE_NUM_TEAMS_UPPER_EXPR (c) = nreverse (num_teams);
+	  OMP_CLAUSE_NUM_TEAMS_DIMS (c) = num_teams_clauses->num_teams_dims;
+	}
+      else
+	{
+	  OMP_CLAUSE_NUM_TEAMS_UPPER_EXPR (c) = TREE_VALUE (num_teams);
+	  if (TREE_CHAIN (num_teams))
+	    OMP_CLAUSE_NUM_TEAMS_LOWER_EXPR (c)
+	      = TREE_VALUE (TREE_CHAIN (num_teams));
+	}
+      tree_tgt_clauses = gfc_trans_add_clause (c, tree_tgt_clauses);
+      tree_teams_clauses = gfc_trans_add_clause (unshare_expr (c),
+						 tree_teams_clauses);
+      gfc_free_expr_list (num_teams_clauses->num_teams_list);
+      num_teams_clauses->num_teams_list = NULL;
+    }
+  if ((teams_clauses && teams_clauses->thread_limit_list)
+      || (combined_teams_dir && code->ext.omp_clauses->thread_limit_list))
+    {
+      /* thread_limit can be put on target and on teams, use the team one as
+	 having higher precedence.  */
+      gfc_omp_clauses *thread_limit_clauses
+	= (teams_clauses && teams_clauses->thread_limit_list
+	   ? teams_clauses : code->ext.omp_clauses);
+      tree c, t, thread_limit = NULL_TREE;
+      for (gfc_expr_list *el = thread_limit_clauses->thread_limit_list;
+	   el; el = el->next)
+	{
+	  t = gfc_convert_expr_to_tree (&block, el->expr);
+	  if (DECL_P (t))
+	    {
+	      c = build_omp_clause (gfc_get_location (&el->expr->where),
+				    OMP_CLAUSE_FIRSTPRIVATE);
+	      OMP_CLAUSE_DECL (c) = t;
+	      tree_tgt_clauses = gfc_trans_add_clause (c, tree_tgt_clauses);
+	    }
+	  thread_limit = tree_cons (NULL_TREE, t, thread_limit);
+	}
+      locus *loc = &thread_limit_clauses->thread_limit_list->expr->where;
+      c = build_omp_clause (gfc_get_location (loc), OMP_CLAUSE_THREAD_LIMIT);
+      OMP_CLAUSE_THREAD_LIMIT_EXPR (c) = nreverse (thread_limit);
+      OMP_CLAUSE_THREAD_LIMIT_STRICT (c)
+	= thread_limit_clauses->thread_limit_strict;
+      OMP_CLAUSE_THREAD_LIMIT_DIMS (c)
+	= thread_limit_clauses->thread_limit_dims;
+      tree_tgt_clauses = gfc_trans_add_clause (c, tree_tgt_clauses);
+      tree_teams_clauses = gfc_trans_add_clause (unshare_expr (c),
+						 tree_teams_clauses);
+      gfc_free_expr_list (thread_limit_clauses->thread_limit_list);
+      thread_limit_clauses->thread_limit_list = NULL;
+      gfc_free_expr_list (code->ext.omp_clauses->thread_limit_list);
+      code->ext.omp_clauses->thread_limit_list = NULL;
+    }
+  if ((teams_clauses && teams_clauses->dyn_groupprivate)
+      || (combined_teams_dir && code->ext.omp_clauses->dyn_groupprivate))
+    {
+      /* dyn_groupprivate can be put on target and on teams, use the team one as
+	 having higher precedence.  */
+      gfc_omp_clauses *dyn_gp_clauses
+	= (teams_clauses && teams_clauses->dyn_groupprivate
+	   ? teams_clauses : code->ext.omp_clauses);
+      gfc_omp_clauses tmp = {};
+      tmp.dyn_groupprivate = dyn_gp_clauses->dyn_groupprivate;
+      tmp.fallback = dyn_gp_clauses->fallback;
+      tree c = gfc_trans_omp_clauses (&block, &tmp, code->loc);
+      if (DECL_P (OMP_CLAUSE_DYN_GROUPPRIVATE_EXPR (c)))
+	{
+	  tree c2;
+	  OMP_CLAUSE_DYN_GROUPPRIVATE_EXPR (c)
+	    = gfc_evaluate_now (OMP_CLAUSE_DYN_GROUPPRIVATE_EXPR (c), &block);
+	  c2 = build_omp_clause (OMP_CLAUSE_LOCATION (c),
+				 OMP_CLAUSE_FIRSTPRIVATE);
+	  OMP_CLAUSE_DECL (c2) = OMP_CLAUSE_DYN_GROUPPRIVATE_EXPR (c);
+	  tree_tgt_clauses = gfc_trans_add_clause (c2, tree_tgt_clauses);
+	}
+      /* There is no need to put the clause also on teams.  */
+      tree_tgt_clauses = gfc_trans_add_clause (c, tree_tgt_clauses);
+      gfc_free_expr (dyn_gp_clauses->dyn_groupprivate);
+      dyn_gp_clauses->dyn_groupprivate = NULL;
+      gfc_free_expr (code->ext.omp_clauses->dyn_groupprivate);
+      code->ext.omp_clauses->dyn_groupprivate = NULL;
+    }
+  /* FIXME: also 'if' and 'allocate' are target consistent.  */
+
   gfc_split_omp_clauses (code, clausesa);
   if (flag_openmp)
     omp_clauses
-      = gfc_trans_omp_clauses (&block, &clausesa[GFC_OMP_SPLIT_TARGET],
-			       code->loc);
+      = chainon (gfc_trans_omp_clauses (&block, &clausesa[GFC_OMP_SPLIT_TARGET],
+					code->loc), tree_tgt_clauses);
   switch (code->op)
     {
     case EXEC_OMP_TARGET:
       pushlevel ();
-      stmt = gfc_trans_omp_code (code->block->next, true);
+      if (tree_teams_clauses)
+	{
+	  gfc_code *code2 = code->block->next;
+	  if (code2->op == EXEC_BLOCK)
+	    {
+	      gcc_checking_assert (!code2->ext.block.ns->sym_root->left
+				   && !code2->ext.block.ns->sym_root->right);
+	      code2 = code2->ext.block.ns->code;
+	    }
+	  gcc_checking_assert (code2->next == NULL);
+	  stmt = gfc_trans_omp_teams (code2,
+				      combined_teams_dir ? clausesa : NULL,
+				      tree_teams_clauses);
+	}
+      else
+	stmt = gfc_trans_omp_code (code->block->next, true);
       stmt = build3_v (BIND_EXPR, NULL, stmt, poplevel (1, 0));
       break;
     case EXEC_OMP_TARGET_PARALLEL:
@@ -9464,38 +9719,8 @@ gfc_trans_omp_target (gfc_code *code)
 	poplevel (0, 0);
       break;
     default:
-      if (flag_openmp
-	  && (clausesa[GFC_OMP_SPLIT_TEAMS].num_teams_list
-	      || clausesa[GFC_OMP_SPLIT_TEAMS].thread_limit_list))
-	{
-	  gfc_omp_clauses clausesb;
-	  tree teams_clauses;
-	  /* For combined !$omp target teams, the num_teams and
-	     thread_limit clauses are evaluated before entering the
-	     target construct.  */
-	  memset (&clausesb, '\0', sizeof (clausesb));
-	  clausesb.num_teams_list
-	    = clausesa[GFC_OMP_SPLIT_TEAMS].num_teams_list;
-	  clausesb.num_teams_dims
-	    = clausesa[GFC_OMP_SPLIT_TEAMS].num_teams_dims;
-	  clausesb.thread_limit_list
-	    = clausesa[GFC_OMP_SPLIT_TEAMS].thread_limit_list;
-	  clausesb.thread_limit_strict
-	    = clausesa[GFC_OMP_SPLIT_TEAMS].thread_limit_strict;
-	  clausesb.thread_limit_dims
-	    = clausesa[GFC_OMP_SPLIT_TEAMS].thread_limit_dims;
-	  clausesa[GFC_OMP_SPLIT_TEAMS].num_teams_list = NULL;
-	  clausesa[GFC_OMP_SPLIT_TEAMS].thread_limit_list = NULL;
-	  teams_clauses
-	    = gfc_trans_omp_clauses (&block, &clausesb, code->loc);
-	  pushlevel ();
-	  stmt = gfc_trans_omp_teams (code, clausesa, teams_clauses);
-	}
-      else
-	{
-	  pushlevel ();
-	  stmt = gfc_trans_omp_teams (code, clausesa, NULL_TREE);
-	}
+      pushlevel ();
+      stmt = gfc_trans_omp_teams (code, clausesa, tree_teams_clauses);
       if (TREE_CODE (stmt) != BIND_EXPR)
 	stmt = build3_v (BIND_EXPR, NULL, stmt, poplevel (1, 0));
       else

@@ -105,6 +105,21 @@ assign_discriminators_to_bb (basic_block bb,
 			     unsigned int multiplicity_factor,
 			     unsigned int copyid)
 {
+  if (current_ir_type () != IR_GIMPLE)
+    {
+      rtx_insn *insn;
+      FOR_BB_INSNS (bb, insn)
+	{
+	  if (!INSN_P (insn) || !insn->has_location ())
+	    continue;
+	  location_t loc = insn->location ();
+	  insn->set_location
+	    (update_location_discriminator (loc, multiplicity_factor,
+						     copyid));
+	}
+      return;
+    }
+
   gimple_stmt_iterator gsi;
   gphi_iterator phi_gsi;
   edge e;
@@ -271,7 +286,7 @@ init_copyid_allocator (struct function *fn)
 	  FOR_BB_INSNS (bb, insn)
 	    {
 	      if (INSN_P (insn))
-		record_existing_copyid (INSN_LOCATION (insn), fn);
+		record_existing_copyid (insn->location (), fn);
 	    }
 	}
     }

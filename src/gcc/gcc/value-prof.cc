@@ -42,6 +42,7 @@ along with GCC; see the file COPYING3.  If not see
 #include "gimple-pretty-print.h"
 #include "dumpfile.h"
 #include "builtins.h"
+#include "hierarchical_discriminator.h"
 
 /* In this file value profile based optimizations are placed.  Currently the
    following optimizations are implemented (for more detailed descriptions
@@ -1344,6 +1345,8 @@ gimple_ic (gcall *icall_stmt, struct cgraph_node *direct_call,
   gimple_set_vuse (icall_stmt, NULL_TREE);
   update_stmt (icall_stmt);
   dcall_stmt = as_a <gcall *> (gimple_copy (icall_stmt));
+  assign_discriminators_to_stmt
+    (dcall_stmt, 0, allocate_copyid_base (gimple_location (dcall_stmt), 1));
   gimple_call_set_fndecl (dcall_stmt, direct_call->decl);
   dflags = flags_from_decl_or_type (direct_call->decl);
   if ((dflags & ECF_NORETURN) != 0
@@ -1572,6 +1575,8 @@ gimple_stringop_fixed_value (gcall *vcall_stmt, tree icall_size, profile_probabi
   gimple_set_vuse (vcall_stmt, NULL);
   update_stmt (vcall_stmt);
   icall_stmt = as_a <gcall *> (gimple_copy (vcall_stmt));
+  assign_discriminators_to_stmt
+    (icall_stmt, 0, allocate_copyid_base (gimple_location (icall_stmt), 1));
   gimple_call_set_arg (icall_stmt, size_arg,
 		       fold_convert (optype, icall_size));
   gsi_insert_before (&gsi, icall_stmt, GSI_SAME_STMT);
@@ -1787,31 +1792,32 @@ gimple_divmod_values_to_profile (gimple *stmt, histogram_values *values)
   tree lhs, divisor, op0, type;
   histogram_value hist;
 
-  if (gimple_code (stmt) != GIMPLE_ASSIGN)
+  auto assign = dyn_cast<gassign *> (stmt);
+  if (!assign)
     return;
 
-  lhs = gimple_assign_lhs (stmt);
+  lhs = gimple_assign_lhs (assign);
   type = TREE_TYPE (lhs);
   if (!INTEGRAL_TYPE_P (type))
     return;
 
-  switch (gimple_assign_rhs_code (stmt))
+  switch (gimple_assign_rhs_code (assign))
     {
     case TRUNC_DIV_EXPR:
     case TRUNC_MOD_EXPR:
-      divisor = gimple_assign_rhs2 (stmt);
-      op0 = gimple_assign_rhs1 (stmt);
+      divisor = gimple_assign_rhs2 (assign);
+      op0 = gimple_assign_rhs1 (assign);
 
       if (TREE_CODE (divisor) == SSA_NAME)
 	/* Check for the case where the divisor is the same value most
 	   of the time.  */
 	values->safe_push (gimple_alloc_histogram_value (cfun,
 							 HIST_TYPE_TOPN_VALUES,
-							 stmt, divisor));
+							 assign, divisor));
 
       /* For mod, check whether it is not often a noop (or replaceable by
 	 a few subtractions).  */
-      if (gimple_assign_rhs_code (stmt) == TRUNC_MOD_EXPR
+      if (gimple_assign_rhs_code (assign) == TRUNC_MOD_EXPR
 	  && TYPE_UNSIGNED (type)
 	  && TREE_CODE (divisor) == SSA_NAME)
 	{
@@ -1819,10 +1825,10 @@ gimple_divmod_values_to_profile (gimple *stmt, histogram_values *values)
           /* Check for a special case where the divisor is power of 2.  */
 	  values->safe_push (gimple_alloc_histogram_value (cfun,
 							   HIST_TYPE_POW2,
-							   stmt, divisor));
+							   assign, divisor));
 	  val = build2 (TRUNC_DIV_EXPR, type, op0, divisor);
 	  hist = gimple_alloc_histogram_value (cfun, HIST_TYPE_INTERVAL,
-					       stmt, val);
+					       assign, val);
 	  hist->hdata.intvl.int_start = 0;
 	  hist->hdata.intvl.steps = 2;
 	  values->safe_push (hist);

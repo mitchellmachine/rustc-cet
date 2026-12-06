@@ -645,6 +645,13 @@ c_cpp_builtins_optimize_pragma (cpp_reader *pfile, tree prev_tree,
   else if (prev->x_flag_rounding_math && !cur->x_flag_rounding_math)
     cpp_undef (pfile, "__ROUNDING_MATH__");
 
+  if (!prev->x_flag_unsafe_math_optimizations
+      && cur->x_flag_unsafe_math_optimizations)
+    cpp_define_unused (pfile, "__UNSAFE_MATH_OPTIMIZATIONS__");
+  else if (prev->x_flag_unsafe_math_optimizations
+	   && !cur->x_flag_unsafe_math_optimizations)
+    cpp_undef (pfile, "__UNSAFE_MATH_OPTIMIZATIONS__");
+
   cpp_stop_forcing_token_locations (parse_in);
 }
 
@@ -1131,6 +1138,7 @@ c_cpp_builtins (cpp_reader *pfile)
 	  /* Set feature test macros for C++29.  */
 	  cpp_define (pfile, "__cpp_pp_embed=202606L");
 	  cpp_define (pfile, "__cpp_designated_initializers=202606L");
+	  cpp_define (pfile, "__cpp_0o_octals=202611L");
 	}
       if (flag_concepts && cxx_dialect > cxx14)
 	{

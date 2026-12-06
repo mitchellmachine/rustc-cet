@@ -580,7 +580,15 @@ force_rvalue (tree expr, tsubst_flags_t complain)
 tree
 force_lvalue (tree expr, tsubst_flags_t complain)
 {
-  if (!lvalue_p (expr))
+  if (lvalue_p (expr))
+    return expr;
+
+  /* If we build up *&TARGET_EXPR, we have an lvalue, but it could be
+     folded back to a prvalue by removing the *&.  */
+  if (TREE_CODE (expr) == TARGET_EXPR)
+    expr = build2 (COMPOUND_EXPR, TREE_TYPE (expr), expr,
+		   TARGET_EXPR_SLOT (expr));
+  else
     {
       expr = cp_build_addr_expr (expr, complain);
       expr = cp_build_indirect_ref (input_location, expr, RO_ARROW, complain);
@@ -2014,6 +2022,8 @@ tree
 type_promotes_to (tree type)
 {
   tree promoted_type;
+  bool no_implicit_truncation = lookup_attribute ("no_implicit_truncation",
+						  TYPE_ATTRIBUTES (type));
 
   if (type == error_mark_node)
     return error_mark_node;
@@ -2089,6 +2099,14 @@ type_promotes_to (tree type)
     }
   else if (type == float_type_node)
     type = double_type_node;
+
+  if (no_implicit_truncation)
+    {
+      tree attrs = tree_cons (get_identifier ("no_implicit_truncation"),
+			      NULL_TREE,
+			      TYPE_ATTRIBUTES (type));
+      type = cp_build_type_attribute_variant (type, attrs);
+    }
 
   return type;
 }

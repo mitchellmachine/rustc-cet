@@ -156,8 +156,17 @@ TypeCheckType::visit (HIR::TypePath &path)
   TyTy::BaseType *path_type = root;
   if (mode == ResolutionMode::REFERENCE)
     {
-      path_type = root->clone ();
-      path_type->set_ref (path.get_mappings ().get_hirid ());
+      // A recursive path must keep referring to the in-progress nominal ADT.
+      // Cloning its currently empty variant list would leave a permanently
+      // incomplete snapshot in the recursive field.
+      auto *root_adt = root->try_as<TyTy::ADTType> ();
+      bool recursive_root
+	= root_adt != nullptr && root_adt->get_variants ().empty ();
+      if (!recursive_root)
+	{
+	  path_type = root->clone ();
+	  path_type->set_ref (path.get_mappings ().get_hirid ());
+	}
       context->insert_implicit_type (path.get_mappings ().get_hirid (),
 				     path_type);
     }
@@ -255,6 +264,11 @@ TypeCheckType::visit (HIR::QualifiedPathInType &path)
 			      false /*unify self*/);
   else
     translated = rebased_item;
+
+  // like a TypePath, give the result its own ref so &T and *T look up the
+  // substituted type and not the one the impl declared
+  translated = translated->clone ();
+  translated->set_ref (path.get_mappings ().get_hirid ());
 
   // turbo-fish segment path::<ty>
   if (item_seg.get_type () == HIR::TypePathSegment::SegmentType::GENERIC)
@@ -378,7 +392,7 @@ TypeCheckType::resolve_root_path (HIR::TypePath &path, size_t *offset,
 	}
       auto ref = hid.value ();
 
-      auto seg_is_module = mappings.lookup_module (ref).has_value ();
+      auto seg_is_module = mappings.hir.modules.lookup (ref).has_value ();
       auto seg_is_crate = mappings.is_local_hirid_crate (ref);
       if (seg_is_module || seg_is_crate)
 	{
@@ -734,9 +748,10 @@ TypeCheckType::visit (HIR::ArrayType &type)
 
 	  const_type = new TyTy::ConstValueType (capacity_expr, expected_ty,
 						 size_id, size_id);
-	  context->insert_type (type.get_size_expr ().get_mappings (),
-				const_type->as_base_type ());
 	}
+
+      context->insert_type (type.get_size_expr ().get_mappings (),
+			    const_type->as_base_type ());
     }
 
   translated
@@ -882,6 +897,7 @@ TypeResolveGenericParam::visit (HIR::TypeParam &param)
 
   resolved = new TyTy::ParamType (param.get_type_representation ().as_string (),
 				  param.get_locus (),
+				  param.get_mappings ().get_hirid (),
 				  param.get_mappings ().get_hirid (), {});
 
   if (resolve_trait_bounds)
@@ -902,6 +918,7 @@ TypeResolveGenericParam::apply_trait_bounds (HIR::TypeParam &param,
       TyTy::ParamType *p
 	= new TyTy::ParamType (param.get_type_representation ().as_string (),
 			       param.get_locus (), implicit_id,
+			       pty->get_decl_id (),
 			       {} /*empty specified bounds*/);
       context->insert_implicit_type (implicit_id, p);
 
@@ -910,8 +927,9 @@ TypeResolveGenericParam::apply_trait_bounds (HIR::TypeParam &param,
 				      param.get_mappings ().get_nodeid (),
 				      implicit_id,
 				      param.get_mappings ().get_local_defid ());
+      RawPath<std::unique_ptr<HIR::TypePathSegment>> path ({}, false);
       implicit_self_bound = std::make_unique<HIR::TypePath> (
-	HIR::TypePath (mappings, {}, BUILTINS_LOCATION, false));
+	HIR::TypePath (mappings, std::move (path), BUILTINS_LOCATION));
     }
 
   std::map<DefId, std::vector<TyTy::TypeBoundPredicate>> predicates;

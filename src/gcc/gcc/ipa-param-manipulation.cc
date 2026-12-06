@@ -50,7 +50,9 @@ along with GCC; see the file COPYING3.  If not see
 #include "sreal.h"
 #include "ipa-cp.h"
 #include "ipa-prop.h"
+#include "data-streamer.h"
 #include "attr-callback.h"
+#include "callback-info.h"
 
 /* Actual prefixes of different newly synthesized parameters.  Keep in sync
    with IPA_PARAM_PREFIX_* defines.  */
@@ -520,7 +522,8 @@ ipa_param_adjustments::build_new_function_type (
 
   /* Check if any params type cares about are modified.  In this case will
      need to drop some type attributes.  */
-  bool modified = false;
+  bool modified = m_adj_params == NULL && TYPE_ARG_TYPES (old_type)
+		  && m_always_copy_start > 0;
   size_t index = 0;
   if (m_adj_params)
     for (tree t = TYPE_ARG_TYPES (old_type);
@@ -655,8 +658,8 @@ purge_all_uses (tree name, hash_set <tree> *killed_ssas)
 	    }
 
 	  tree lhs = NULL_TREE;
-	  if (is_gimple_assign (stmt))
-	    lhs = gimple_assign_lhs (stmt);
+	  if (gassign *a_stmt = dyn_cast<gassign *> (stmt))
+	    lhs = gimple_assign_lhs (a_stmt);
 	  else if (gimple_code (stmt) == GIMPLE_PHI)
 	    lhs = gimple_phi_result (stmt);
 	  gcc_assert (lhs
@@ -718,7 +721,17 @@ ipa_param_adjustments::modify_call (cgraph_edge *cs,
     }
 
   unsigned len = vec_safe_length (m_adj_params);
-  auto_vec<tree, 16> vargs (len);
+  auto_vec<tree, 16> vargs (len + 1);
+  /* Argument remapping has to be used in this function, because it builds the
+     new call statement from the parameter descriptors, rather than the actual
+     arguments, as in ipa_param_adjustments::modify_call_stmt.  */
+  callback_info *ci = callback_info_sum->get (cs);
+
+  /* Callback edges should be here only if they are pointing towards .ASSUME
+     bodies, which always have a complete argument mapping.  */
+  if (ci)
+    gcc_assert (cs->callee->assume_function);
+
   unsigned old_nargs = gimple_call_num_args (stmt);
   unsigned orig_nargs = mod_info ? mod_info->index_map.length () : old_nargs;
   auto_vec<bool, 16> kept (old_nargs);
@@ -728,6 +741,9 @@ ipa_param_adjustments::modify_call (cgraph_edge *cs,
   if (update_references)
     current_node->remove_stmt_references (stmt);
 
+  if (cs->callback && cs->callee->assume_function)
+    vargs.safe_push (build_fold_addr_expr (callee_decl));
+
   gimple_stmt_iterator gsi = gsi_for_stmt (stmt);
   gimple_stmt_iterator prev_gsi = gsi;
   gsi_prev (&prev_gsi);
@@ -736,14 +752,14 @@ ipa_param_adjustments::modify_call (cgraph_edge *cs,
       ipa_adjusted_param *apm = &(*m_adj_params)[i];
       if (apm->op == IPA_PARAM_OP_COPY)
 	{
-	  int index = apm->base_index;
+	  int index = ci ? ci->arg_mapping[apm->base_index] : apm->base_index;
 	  if ((unsigned) index >= orig_nargs)
 	    /* Can happen if the original call has argument mismatch,
 	       ignore.  */
 	    continue;
 	  if (mod_info)
 	    {
-	      index = mod_info->index_map[apm->base_index];
+	      index = mod_info->index_map[index];
 	      gcc_assert (index >= 0);
 	    }
 
@@ -763,12 +779,14 @@ ipa_param_adjustments::modify_call (cgraph_edge *cs,
 	 materialization.  */
       gcc_assert (apm->op == IPA_PARAM_OP_SPLIT);
 
+      int index = ci ? ci->arg_mapping[apm->base_index] : apm->base_index;
+
       /* We have to handle pass-through changes differently using the map
 	 clone materialziation might have left behind.  */
       tree repl = NULL_TREE;
       unsigned ptm_len = mod_info ? mod_info->pass_through_map.length () : 0;
       for (unsigned j = 0; j < ptm_len; j++)
-	if (mod_info->pass_through_map[j].base_index == apm->base_index
+	if (mod_info->pass_through_map[j].base_index == (unsigned) index
 	    && mod_info->pass_through_map[j].unit_offset == apm->unit_offset)
 	  {
 	    int repl_idx = mod_info->pass_through_map[j].new_index;
@@ -788,13 +806,12 @@ ipa_param_adjustments::modify_call (cgraph_edge *cs,
 	  continue;
 	}
 
-      int index = apm->base_index;
       if ((unsigned) index >= orig_nargs)
 	/* Can happen if the original call has argument mismatch, ignore.  */
 	continue;
       if (mod_info)
 	{
-	  index = mod_info->index_map[apm->base_index];
+	  index = mod_info->index_map[index];
 	  gcc_assert (index >= 0);
 	}
       tree base = gimple_call_arg (stmt, index);
@@ -897,7 +914,7 @@ ipa_param_adjustments::modify_call (cgraph_edge *cs,
 	 a load into a temporary.  */
       if (is_gimple_reg_type (TREE_TYPE (expr)))
 	{
-	  gimple *tem = gimple_build_assign (NULL_TREE, expr);
+	  gassign *tem = gimple_build_assign (NULL_TREE, expr);
 	  if (gimple_in_ssa_p (cfun))
 	    {
 	      gimple_set_vuse (tem, gimple_vuse (stmt));
@@ -911,7 +928,7 @@ ipa_param_adjustments::modify_call (cgraph_edge *cs,
       vargs.quick_push (expr);
     }
 
-  if (m_always_copy_start >= 0)
+  if (m_always_copy_start >= 0 && !ci)
     {
       int always_copy_start = m_always_copy_start;
       if (mod_info)
@@ -1005,7 +1022,11 @@ ipa_param_adjustments::modify_call (cgraph_edge *cs,
       print_gimple_stmt (dump_file, gsi_stmt (gsi), 0);
     }
 
-  gcall *new_stmt = gimple_build_call_vec (callee_decl, vargs);
+  gcall *new_stmt;
+  if (cs->callback && cs->callee->assume_function)
+    new_stmt = gimple_build_call_internal_vec (IFN_ASSUME, vargs);
+  else
+    new_stmt = gimple_build_call_vec (callee_decl, vargs);
 
   hash_set <tree> *ssas_to_remove = NULL;
   if (tree lhs = gimple_call_lhs (stmt))
@@ -1240,12 +1261,12 @@ ipa_param_body_adjustments::mark_dead_statements (tree dead_param,
 		    stack.safe_push (res);
 		}
 	    }
-	  else if (is_gimple_assign (stmt))
+	  else if (gassign *a_stmt = dyn_cast<gassign *> (stmt))
 	    {
-	      m_dead_stmts.add (stmt);
-	      if (!gimple_clobber_p (stmt))
+	      m_dead_stmts.add (a_stmt);
+	      if (!gimple_clobber_p (a_stmt))
 		{
-		  tree lhs = gimple_assign_lhs (stmt);
+		  tree lhs = gimple_assign_lhs (a_stmt);
 		  gcc_assert (TREE_CODE (lhs) == SSA_NAME);
 		  if (!m_dead_ssas.add (lhs))
 		    stack.safe_push (lhs);
@@ -1411,20 +1432,20 @@ ipa_param_body_adjustments::prepare_debug_expressions (tree dead_ssa)
       return false;
     }
 
-  if (is_gimple_assign (def))
+  if (gassign *a_def = dyn_cast<gassign *> (def))
     {
-      gcc_assert (!gimple_clobber_p (def));
-      if (gimple_assign_copy_p (def)
-	  && TREE_CODE (gimple_assign_rhs1 (def)) == SSA_NAME)
+      gcc_assert (!gimple_clobber_p (a_def));
+      if (gimple_assign_copy_p (a_def)
+	  && TREE_CODE (gimple_assign_rhs1 (a_def)) == SSA_NAME)
 	{
-	  tree d = *m_dead_ssa_debug_equiv.get (gimple_assign_rhs1 (def));
+	  tree d = *m_dead_ssa_debug_equiv.get (gimple_assign_rhs1 (a_def));
 	  gcc_assert (d);
 	  m_dead_ssa_debug_equiv.put (dead_ssa, d);
 	  return true;
 	}
 
       tree val
-	= unshare_expr_without_location (gimple_assign_rhs_to_tree (def));
+	= unshare_expr_without_location (gimple_assign_rhs_to_tree (a_def));
       remap_with_debug_expressions (&val);
 
       tree vexpr = build_debug_expr_decl (TREE_TYPE (val));
@@ -2379,7 +2400,11 @@ ipa_param_body_adjustments::modify_call_stmt (gcall **stmt_p,
 	}
     }
 
-  gcall *new_stmt = gimple_build_call_vec (gimple_call_fn (stmt), vargs);
+  gcall *new_stmt;
+  if (callback_ifn_assume_call_p (orig_stmt))
+    new_stmt = gimple_build_call_internal_vec (IFN_ASSUME, vargs);
+  else
+    new_stmt = gimple_build_call_vec (gimple_call_fn (stmt), vargs);
   if (gimple_has_location (stmt))
     gimple_set_location (new_stmt, gimple_location (stmt));
   gimple_call_set_chain (new_stmt, gimple_call_chain (stmt));

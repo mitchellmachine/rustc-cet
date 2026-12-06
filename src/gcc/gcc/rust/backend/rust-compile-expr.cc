@@ -1530,6 +1530,19 @@ CompileExpr::visit (HIR::MatchExpr &expr)
       CompilePatternBindings::Compile (*kase_pattern, match_scrutinee_expr,
 				       ctx);
 
+      // The guard is evaluated once the bindings are set up. The arm body
+      // goes into its own block that only runs when the guard holds, and
+      // when it does not the arm falls through to the next one.
+      tree guard_expr = NULL_TREE;
+      tree guarded_block = NULL_TREE;
+      if (kase_arm.has_match_arm_guard ())
+	{
+	  guard_expr = CompileExpr::Compile (kase_arm.get_guard_expr (), ctx);
+	  guarded_block = Backend::block (fndecl, ctx->peek_enclosing_scope (),
+					  {}, start_location, end_location);
+	  ctx->push_block (guarded_block);
+	}
+
       // compile the expr and setup the assignment if required when tmp !=
       // NULL
       location_t arm_locus = kase_arm.get_locus ();
@@ -1555,6 +1568,16 @@ CompileExpr::visit (HIR::MatchExpr &expr)
       tree goto_end_label
 	= build1_loc (arm_locus, GOTO_EXPR, void_type_node, end_label);
       ctx->add_statement (goto_end_label);
+
+      if (guarded_block != NULL_TREE)
+	{
+	  ctx->pop_block ();
+	  tree guard_stmt
+	    = Backend::if_statement (NULL_TREE, guard_expr, guarded_block,
+				     NULL_TREE,
+				     kase_arm.get_guard_expr ().get_locus ());
+	  ctx->add_statement (guard_stmt);
+	}
 
       ctx->pop_block ();
 
@@ -1760,12 +1783,18 @@ CompileExpr::visit (HIR::CallExpr &expr)
     }
 
   std::vector<tree> args;
-  for (size_t i = 0; i < expr.get_arguments ().size (); i++)
+  for (size_t source_argument_index = 0;
+       source_argument_index < expr.get_arguments ().size ();
+       source_argument_index++)
     {
-      auto &argument = expr.get_arguments ().at (i);
+      if (expr.is_const_argument (source_argument_index))
+	continue;
+
+      auto &argument = expr.get_arguments ().at (source_argument_index);
+      size_t runtime_argument_index = args.size ();
       auto rvalue = CompileExpr::Compile (*argument, ctx);
 
-      if (is_variadic && i >= required_num_args)
+      if (is_variadic && runtime_argument_index >= required_num_args)
 	{
 	  args.push_back (rvalue);
 	  continue;
@@ -1775,7 +1804,8 @@ CompileExpr::visit (HIR::CallExpr &expr)
       // necessary
       bool ok;
       TyTy::BaseType *expected = nullptr;
-      ok = get_parameter_tyty_at_index (tyty, i, &expected);
+      ok
+	= get_parameter_tyty_at_index (tyty, runtime_argument_index, &expected);
       rust_assert (ok);
 
       TyTy::BaseType *actual = nullptr;
@@ -2689,7 +2719,8 @@ HIRCompileBase::resolve_unsized_adt_adjustment (
       TyTy::BaseType *cloned_target = target_adt->clone ();
       cloned_target->set_ref (t_tyvar.get_ref ());
       Analysis::NodeMapping pseudo_mapping (
-	ctx->get_mappings ().get_current_crate (), 0, t_tyvar.get_ref (), 0);
+	ctx->get_mappings ().crate.get_current_crate (), 0, t_tyvar.get_ref (),
+	0);
       ctx->get_tyctx ()->insert_type (pseudo_mapping, cloned_target);
 
       const TyTy::ReferenceType r (ctx->get_mappings ().get_next_hir_id (),
@@ -2962,7 +2993,7 @@ CompileExpr::visit (HIR::RangeFullExpr &expr)
 void
 CompileExpr::visit (HIR::ArrayIndexExpr &expr)
 {
-  tree array_reference = CompileExpr::Compile (expr.get_array_expr (), ctx);
+  tree reference = CompileExpr::Compile (expr.get_array_expr (), ctx);
   tree index = CompileExpr::Compile (expr.get_index_expr (), ctx);
 
   // this might be an core::ops::index lang item situation
@@ -2973,8 +3004,8 @@ CompileExpr::visit (HIR::ArrayIndexExpr &expr)
     {
       auto lang_item_type = LangItem::Kind::INDEX;
       tree operator_overload_call
-	= resolve_operator_overload (lang_item_type, expr, array_reference,
-				     index, expr.get_array_expr (),
+	= resolve_operator_overload (lang_item_type, expr, reference, index,
+				     expr.get_array_expr (),
 				     expr.get_index_expr ());
 
       tree actual_type = TREE_TYPE (operator_overload_call);
@@ -2993,29 +3024,52 @@ CompileExpr::visit (HIR::ArrayIndexExpr &expr)
       return;
     }
 
-  // lets check if the array is a reference type then we can add an
+  // lets check if the array/slice is a reference type then we can add an
   // indirection if required
-  TyTy::BaseType *array_expr_ty = nullptr;
+  TyTy::BaseType *base_ty = nullptr;
   bool ok = ctx->get_tyctx ()->lookup_type (
-    expr.get_array_expr ().get_mappings ().get_hirid (), &array_expr_ty);
+    expr.get_array_expr ().get_mappings ().get_hirid (), &base_ty);
   rust_assert (ok);
-
   // do we need to add an indirect reference
-  if (array_expr_ty->get_kind () == TyTy::TypeKind::REF)
+  if (base_ty->get_kind () == TyTy::TypeKind::REF)
     {
-      array_reference
-	= indirect_expression (array_reference, expr.get_locus ());
+      auto ref = static_cast<TyTy::ReferenceType *> (base_ty);
+      base_ty = ref->get_base ();
+
+      if (base_ty->get_kind () == TyTy::TypeKind::ARRAY)
+	{
+	  // only array box is further deferenced to the underlying array
+	  // slice always uses fat ptr, which is handled in
+	  // slice_index_expression
+	  reference = indirect_expression (reference, expr.get_locus ());
+	}
     }
-  else if (TyTy::try_get_box_inner_type (array_expr_ty))
+  else if (auto inner = TyTy::try_get_box_inner_type (base_ty))
     {
-      array_reference
-	= build_box_inner_ptr (array_reference, expr.get_locus ());
-      array_reference
-	= indirect_expression (array_reference, expr.get_locus ());
+      base_ty = *inner;
+      reference = build_box_inner_ptr (reference, expr.get_locus ());
+
+      if (base_ty->get_kind () == TyTy::TypeKind::ARRAY)
+	{
+	  // only array box is further deferenced to the underlying array
+	  // slice always uses fat ptr, which is handled in
+	  // slice_index_expression
+	  reference = indirect_expression (reference, expr.get_locus ());
+	}
     }
 
-  translated = Backend::array_index_expression (array_reference, index,
-						expr.get_locus ());
+  if (base_ty->get_kind () == TyTy::TypeKind::ARRAY)
+    {
+      translated
+	= Backend::array_index_expression (reference, index, expr.get_locus ());
+    }
+  else
+    {
+      // it must be a slice here
+      rust_assert (base_ty->get_kind () == TyTy::TypeKind::SLICE);
+      translated
+	= Backend::slice_index_expression (reference, index, expr.get_locus ());
+    }
 }
 
 void

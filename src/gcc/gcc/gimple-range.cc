@@ -30,7 +30,6 @@ along with GCC; see the file COPYING3.  If not see
 #include "gimple-iterator.h"
 #include "tree-cfg.h"
 #include "fold-const.h"
-#include "tree-cfg.h"
 #include "cfgloop.h"
 #include "tree-scalar-evolution.h"
 #include "gimple-range.h"
@@ -617,7 +616,7 @@ gimple_ranger::reset_range_info (tree name)
 }
 
 // This routine will export whatever global ranges are known to GCC
-// SSA_RANGE_NAME_INFO and SSA_NAME_PTR_INFO fields.
+// SSA_NAME_RANGE_INFO field.
 
 void
 gimple_ranger::export_global_ranges ()

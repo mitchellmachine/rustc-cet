@@ -1485,7 +1485,8 @@ public:
           width, /*atomicAdd*/ AtomicAdd);
       auto &DL = fn->getParent()->getDataLayout();
       if (!forceAnonymousTape) {
-        assert(!aug->tapeType);
+        // A tape kept in heap memory is returned as a pointer, which the
+        // caller-provided tape memory then holds.
         if (aug->returns.find(AugmentedStruct::Tape) != aug->returns.end()) {
           auto tapeIdx = aug->returns.find(AugmentedStruct::Tape)->second;
           tapeType = (tapeIdx == -1)
@@ -1563,7 +1564,8 @@ public:
           options.strongZero, width, /*atomicAdd*/ AtomicAdd);
       auto &DL = fn->getParent()->getDataLayout();
       if (!forceAnonymousTape) {
-        assert(!aug->tapeType);
+        // A tape kept in heap memory is returned as a pointer, which the
+        // caller-provided tape memory then holds.
         if (aug->returns.find(AugmentedStruct::Tape) != aug->returns.end()) {
           auto tapeIdx = aug->returns.find(AugmentedStruct::Tape)->second;
           tapeType = (tapeIdx == -1)
@@ -1611,7 +1613,8 @@ public:
                               .freeMemory = freeMemory,
                               .AtomicAdd = AtomicAdd,
                               .additionalType = tapeType,
-                              .forceAnonymousTape = forceAnonymousTape,
+                              .forceAnonymousTape = forceAnonymousTape ||
+                                                    aug->tapeType != nullptr,
                               .typeInfo = type_args,
                               .runtimeActivity = options.runtimeActivity,
                               .strongZero = options.strongZero},
@@ -2114,7 +2117,6 @@ public:
     SetVector<CallInst *> toExpandValue;
     MapVector<CallInst *, ProbProgMode> toProbProg;
     SetVector<CallInst *> InactiveCalls;
-    SetVector<CallInst *> IterCalls;
     SetVector<Function *> nestedTargets;
   retry:;
     for (BasicBlock &BB : F) {
@@ -2626,7 +2628,11 @@ public:
     lowered.insert(&F);
 
     if (Logic.PostOpt) {
+#if LLVM_VERSION_MAJOR >= 24
+      auto Params = llvm::getInlineParams(F.getContext());
+#else
       auto Params = llvm::getInlineParams();
+#endif
 
       llvm::SetVector<CallInst *> Q;
       for (auto call : calls)
@@ -2700,6 +2706,16 @@ public:
       InformationCache InfoCache(*F.getParent(), AG, Allocator,
                                  /* CGSCC */ nullptr);
 
+#if LLVM_VERSION_MAJOR >= 24
+      static constexpr AAKindSet Allowed =
+          AAKindSet::get<AAHeapToStack, AANoCapture, AAMemoryBehavior,
+                         AAMemoryLocation, AANoUnwind, AANoSync, AANoRecurse,
+                         AAWillReturn, AANoReturn, AANonNull, AANoAlias,
+                         AADereferenceable, AAAlign, AANoFree, AANoUndef>();
+
+      AttributorConfig aconfig(CGUpdater);
+      aconfig.Allowed = Allowed;
+#else
       DenseSet<const char *> Allowed = {
         &AAHeapToStack::ID,
         &AANoCapture::ID,
@@ -2730,6 +2746,7 @@ public:
 
       AttributorConfig aconfig(CGUpdater);
       aconfig.Allowed = &Allowed;
+#endif
       aconfig.DeleteFns = false;
       Attributor A(Functions, InfoCache, aconfig);
       for (Function *F : Functions) {
@@ -3122,10 +3139,17 @@ AnalysisKey EnzymeNewPM::Key;
 #include "llvm/Transforms/Scalar/LoopFlatten.h"
 #include "llvm/Transforms/Scalar/MergedLoadStoreMotion.h"
 
-static InlineParams getInlineParamsFromOptLevel(OptimizationLevel Level) {
-#if LLVM_VERSION_MAJOR >= 23
+static InlineParams getInlineParamsFromOptLevel(const PassBuilder &PB,
+                                                OptimizationLevel Level) {
+#if LLVM_VERSION_MAJOR >= 24
+  // The inliner thresholds are read from the LLVMContext's library options.
+  return llvm::getInlineParamsFromOptLevel(PB.getContext(),
+                                           static_cast<unsigned>(Level));
+#elif LLVM_VERSION_MAJOR >= 23
+  (void)PB;
   return getInlineParamsFromOptLevel(static_cast<unsigned>(Level));
 #else
+  (void)PB;
   return getInlineParams(Level.getSpeedupLevel(), Level.getSizeLevel());
 #endif
 }
@@ -3260,7 +3284,7 @@ void augmentPassBuilder(llvm::PassBuilder &PB) {
   // TODO need for perf reasons to move Enzyme pass to the pre vectorization.
   PB.registerOptimizerEarlyEPCallback(loadPass);
 
-  auto loadNVVM = [](ModulePassManager &MPM, OptimizationLevel) {
+  auto loadNVVM = [](ModulePassManager &MPM, OptimizationLevel, auto...) {
     MPM.addPass(PreserveNVVMNewPM(/*Begin*/ true));
   };
 
@@ -3268,9 +3292,23 @@ void augmentPassBuilder(llvm::PassBuilder &PB) {
   // that requires a functionpass, and we have a modulepass.
   // PB.registerVectorizerStartEPCallback(loadPass);
   PB.registerPipelineStartEPCallback(loadNVVM);
+  PB.registerPipelineEarlySimplificationEPCallback(loadNVVM);
   PB.registerFullLinkTimeOptimizationEarlyEPCallback(loadNVVM);
+#if LLVM_VERSION_MAJOR >= 20
+  // ThinLTO post-link pipelines do not invoke PipelineStart or
+  // FullLinkTimeOptimizationEarly callbacks, so register PreserveNVVM in
+  // PipelineEarlySimplification before IPSCCP/GlobalOpt/GlobalDCE can erase
+  // internalized Enzyme registration globals or inline target functions.
+  PB.registerPipelineEarlySimplificationEPCallback(
+      [](ModulePassManager &MPM, OptimizationLevel, ThinOrFullLTOPhase Phase) {
+        if (Phase == ThinOrFullLTOPhase::ThinLTOPostLink)
+          MPM.addPass(PreserveNVVMNewPM(/*Begin*/ true));
+      });
+#else
+  PB.registerPipelineEarlySimplificationEPCallback(loadNVVM);
+#endif
 
-  auto preLTOPass = [](ModulePassManager &MPM, OptimizationLevel Level) {
+  auto preLTOPass = [&PB](ModulePassManager &MPM, OptimizationLevel Level) {
     // Create a function that performs CFI checks for cross-DSO calls with
     // targets in the current module.
     MPM.addPass(CrossDSOCFIPass());
@@ -3389,12 +3427,12 @@ void augmentPassBuilder(llvm::PassBuilder &PB) {
     // isn't clear this is valuable as the inliner doesn't currently care
     // whether it is inlining an invoke or a call. Run the inliner now.
     if (EnableModuleInliner) {
-      MPM.addPass(ModuleInlinerPass(getInlineParamsFromOptLevel(Level),
+      MPM.addPass(ModuleInlinerPass(getInlineParamsFromOptLevel(PB, Level),
                                     UseInlineAdvisor,
                                     ThinOrFullLTOPhase::FullLTOPostLink));
     } else {
       MPM.addPass(ModuleInlinerWrapperPass(
-          getInlineParamsFromOptLevel(Level),
+          getInlineParamsFromOptLevel(PB, Level),
           /* MandatoryFirst */ true,
           InlineContext{ThinOrFullLTOPhase::FullLTOPostLink,
                         InlinePass::CGSCCInliner}));

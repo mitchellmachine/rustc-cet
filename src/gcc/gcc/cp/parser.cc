@@ -279,8 +279,6 @@ static tree omp_start_variant_function
 static int omp_finish_variant_function
   (cp_parser *, tree, tree, tree, bool, bool);
 static void maybe_start_implicit_template (cp_parser *parser);
-static void missing_template_diag
-  (location_t, diagnostics::kind = diagnostics::kind::warning);
 
 /* Manifest constants.  */
 #define CP_LEXER_BUFFER_SIZE ((256 * 1024) / sizeof (cp_token))
@@ -4435,6 +4433,81 @@ cp_parser_consume_semicolon_at_end_of_statement (cp_parser *parser)
     }
 }
 
+/* Consume the entire balanced token sequence at point.  Returns true
+   if that was successful.  */
+
+static bool
+cp_parser_skip_to_end_of_balanced_tokens (cp_parser *parser)
+{
+  size_t n = cp_parser_skip_balanced_tokens (parser, 1);
+  if (n == 1)
+    return false;
+  while (--n)
+    cp_lexer_consume_token (parser->lexer);
+  return true;
+}
+
+/* Consume the entire function definition at point, including
+   function-try-block and mem-initializers.  */
+
+static void
+cp_parser_skip_function_definition (cp_parser *parser)
+{
+  bool fn_try = cp_lexer_next_token_is_keyword (parser->lexer, RID_TRY);
+  if (fn_try)
+    cp_lexer_consume_token (parser->lexer);
+  if (cp_lexer_next_token_is (parser->lexer, CPP_COLON))
+    do
+      {
+	cp_lexer_consume_token (parser->lexer);
+	cp_parser_mem_initializer_id (parser);
+	cp_parser_skip_to_end_of_balanced_tokens (parser);
+      }
+    while (cp_lexer_next_token_is (parser->lexer, CPP_COMMA));
+  cp_parser_skip_to_end_of_block_or_statement (parser);
+  if (fn_try)
+    while (cp_lexer_next_token_is_keyword (parser->lexer, RID_CATCH))
+      {
+	cp_lexer_consume_token (parser->lexer);
+	cp_parser_skip_to_end_of_balanced_tokens (parser);
+	cp_parser_skip_to_end_of_block_or_statement (parser);
+      }
+  /* Parse error if what we skipped didn't end with }.  */
+  if (cp_token *prev = cp_lexer_safe_previous_token (parser->lexer))
+    if (!prev || prev->type != CPP_CLOSE_BRACE)
+      cp_parser_require (parser, CPP_CLOSE_BRACE, RT_CLOSE_BRACE);
+}
+
+/* Skip past any base clause to the open brace of the class definition.  */
+
+static void
+cp_parser_skip_base_clause (cp_parser *parser)
+{
+  while (true)
+    {
+      cp_token *t = cp_lexer_peek_token (parser->lexer);
+      switch (t->type)
+	{
+	case CPP_EOF:
+	case CPP_OPEN_BRACE:
+	  goto done;
+	case CPP_OPEN_PAREN:
+	case CPP_OPEN_SPLICE:
+	case CPP_OPEN_SQUARE:
+	  if (!cp_parser_skip_to_end_of_balanced_tokens (parser))
+	    goto done;
+	  break;
+	default:
+	  cp_lexer_consume_token (parser->lexer);
+	  break;
+	}
+    }
+ done:
+  /* Parse error if this didn't get us to the {.  */
+  if (cp_lexer_next_token_is_not (parser->lexer, CPP_OPEN_BRACE))
+    cp_parser_require (parser, CPP_OPEN_BRACE, RT_OPEN_BRACE);
+}
+
 /* Skip tokens until we have consumed an entire block, or until we
    have consumed a non-nested `;'.  */
 
@@ -6365,16 +6438,6 @@ cp_parser_splice_expression (cp_parser *parser, bool template_p,
 			  /*complain=*/true))
     return error_mark_node;
 
-  if (!template_p
-      /* No 'template' but there were template arguments?  */
-      && (targs_p
-	  /* No 'template' but the splice-specifier designates a function
-	     template?  */
-	  || reflection_function_template_p (t))
-      && warning_enabled_at (loc, OPT_Wmissing_template_keyword))
-    /* Were 'template' present, this would be valid code, so keep going.  */
-    missing_template_diag (loc, diagnostics::kind::pedwarn);
-
   cp_unevaluated u;
 
   /* When doing foo.[: bar :], cp_parser_postfix_dot_deref_expression wants
@@ -7224,7 +7287,7 @@ cp_parser_primary_expression (cp_parser *parser,
 /* Complain about missing template keyword when naming a dependent
    member template.  */
 
-static void
+void
 missing_template_diag (location_t loc,
 		       diagnostics::kind diag_kind/*=kind::warning*/)
 {
@@ -8665,7 +8728,10 @@ cp_parser_postfix_expression (cp_parser *parser, bool address_p, bool cast_p,
     case RID_BUILTIN_OPERATOR_NEW:
     case RID_BUILTIN_OPERATOR_DELETE:
     case RID_BUILTIN_BSWAPG:
+    case RID_BUILTIN_BITCOMPRESSG:
+    case RID_BUILTIN_BITEXPANDG:
     case RID_BUILTIN_BITREVERSEG:
+    case RID_BUILTIN_CLMULG:
       {
 	vec<tree, va_gc> *vec;
 
@@ -8795,6 +8861,23 @@ cp_parser_postfix_expression (cp_parser *parser, bool address_p, bool cast_p,
 	    postfix_expression
 	      = build_x_bswapg_bitreverseg (loc, IFN_BITREVERSE, vec,
 					    tf_warning_or_error);
+	    break;
+
+	  case RID_BUILTIN_CLMULG:
+	    postfix_expression
+	      = build_x_clmulg (loc, vec, tf_warning_or_error);
+	    break;
+
+	  case RID_BUILTIN_BITCOMPRESSG:
+	    postfix_expression
+	      = build_x_bitcompressg_bitexpandg (loc, IFN_BITCOMPRESS,
+						 vec, tf_warning_or_error);
+	    break;
+
+	  case RID_BUILTIN_BITEXPANDG:
+	    postfix_expression
+	      = build_x_bitcompressg_bitexpandg (loc, IFN_BITEXPAND,
+						 vec, tf_warning_or_error);
 	    break;
 
 	  default:
@@ -16629,12 +16712,12 @@ cp_parser_init_statement (cp_parser *parser, tree *decl)
       bool expect_semicolon_p = true;
       if (cp_lexer_next_token_is_keyword (parser->lexer, RID_USING))
 	{
+	  const location_t loc = cp_lexer_peek_token (parser->lexer)->location;
 	  cp_parser_alias_declaration (parser);
 	  expect_semicolon_p = false;
 	  if (cxx_dialect < cxx23
 	      && !cp_parser_uncommitted_to_tentative_parse_p (parser))
-	    pedwarn (cp_lexer_peek_token (parser->lexer)->location,
-		     OPT_Wc__23_extensions,
+	    pedwarn (loc, OPT_Wc__23_extensions,
 		     "alias-declaration in init-statement only "
 		     "available with %<-std=c++23%> or %<-std=gnu++23%>");
 	}
@@ -16644,7 +16727,8 @@ cp_parser_init_statement (cp_parser *parser, tree *decl)
 				      /*function_definition_allowed_p=*/false,
 				      decl);
       parser->colon_corrects_to_scope_p = saved_colon_corrects_to_scope_p;
-      if (cp_lexer_next_token_is (parser->lexer, CPP_COLON))
+      if (expect_semicolon_p
+	  && cp_lexer_next_token_is (parser->lexer, CPP_COLON))
 	{
 	  /* It is a range-for, consume the ':'.  */
 	  cp_lexer_consume_token (parser->lexer);
@@ -24121,6 +24205,23 @@ cp_parser_enum_specifier (cp_parser* parser)
     type = start_enum (identifier, type, underlying_type,
 		       attributes, scoped_enum_p, &is_new_type);
 
+  if (type != error_mark_node && COMPLETE_TYPE_P (type)
+      && redefinable_import_p (TYPE_NAME (type)))
+    {
+      /* We already have an imported definition of this enum; skip over
+	 the redefinition and push any non-scoped enumerators.  */
+      if (cp_lexer_next_token_is (parser->lexer, CPP_OPEN_BRACE))
+	{
+	  cp_parser_skip_to_end_of_block_or_statement (parser);
+	  if (!SCOPED_ENUM_P (type))
+	    for (tree l = TYPE_VALUES (type); l; l = TREE_CHAIN (l))
+	      pushdecl (TREE_VALUE (l));
+	}
+      if (cp_parser_allow_gnu_extensions_p (parser))
+	cp_parser_gnu_attributes_opt (parser);
+      goto done;
+    }
+
   /* If the next token is not '{' it is an opaque-enum-specifier or an
      elaborated-type-specifier.  */
   if (cp_lexer_next_token_is (parser->lexer, CPP_OPEN_BRACE))
@@ -24269,6 +24370,7 @@ cp_parser_enum_specifier (cp_parser* parser)
 	finish_enum (type);
     }
 
+ done:
   if (nested_name_specifier)
     {
       if (CLASS_TYPE_P (nested_name_specifier))
@@ -24637,7 +24739,15 @@ cp_parser_namespace_alias_definition (cp_parser* parser)
     }
   cp_parser_require (parser, CPP_EQ, RT_EQ);
   if (cp_parser_nth_token_starts_splice_without_nns_p (parser, 1))
-    namespace_specifier = cp_parser_splice_specifier (parser);
+    {
+      cp_expr splice = cp_parser_splice_specifier (parser);
+      /* [namespace.alias]/2: The splice-specifier (if any) shall designate
+	 a namespace that is not the global namespace.  */
+      if (check_namespace_splice (splice))
+	namespace_specifier = splice;
+      else
+	namespace_specifier = error_mark_node;
+    }
   else
     /* Look for the qualified-namespace-specifier.  */
     namespace_specifier = cp_parser_qualified_namespace_specifier (parser);
@@ -25125,8 +25235,18 @@ cp_parser_using_directive (cp_parser* parser)
   cp_parser_require_keyword (parser, RID_USING, RT_USING);
   /* And the `namespace' keyword.  */
   cp_parser_require_keyword (parser, RID_NAMESPACE, RT_NAMESPACE);
+  const location_t loc = cp_lexer_peek_token (parser->lexer)->location;
+  bool dep_error = false;
   if (cp_parser_nth_token_starts_splice_without_nns_p (parser, 1))
-    namespace_decl = cp_parser_splice_specifier (parser);
+    {
+      cp_expr splice = cp_parser_splice_specifier (parser);
+      /* [namespace.udir]/1: The splice-specifier (if any) shall designate
+	 a namespace that is not the global namespace.  */
+      if (check_namespace_splice (splice))
+	namespace_decl = splice;
+      else
+	namespace_decl = error_mark_node;
+    }
   else
     {
       /* Look for the optional `::' operator.  */
@@ -25137,8 +25257,26 @@ cp_parser_using_directive (cp_parser* parser)
 					   /*check_dependency_p=*/true,
 					   /*type_p=*/false,
 					   /*is_declaration=*/true);
-      /* Get the namespace being used.  */
-      namespace_decl = cp_parser_namespace_name (parser);
+      if (parser->scope
+	  && parser->scope != error_mark_node
+	  && (dependent_namespace_p (parser->scope)
+	      || (TYPE_P (parser->scope) && dependent_type_p (parser->scope))))
+	{
+	  /* Don't emit the "not a namespace-name" error.  */
+	  cp_parser_identifier (parser);
+	  dep_error = true;
+	}
+      else
+	/* Get the namespace being used.  */
+	namespace_decl = cp_parser_namespace_name (parser);
+    }
+  /* [namespace.udir]/1: The nested-name-specifier, namespace-name, and
+     splice-specifier shall not be dependent.  */
+  if (dep_error || dependent_namespace_p (namespace_decl))
+    {
+      error_at (loc, "dependent namespaces cannot appear in a using "
+		"directive");
+      namespace_decl = error_mark_node;
     }
   cp_warn_deprecated_use_scopes (namespace_decl);
   /* And any specified GNU attributes.  */
@@ -29854,11 +29992,17 @@ cp_parser_class_specifier (cp_parser* parser)
 			       &nested_name_specifier_p);
   /* If the class-head was a semantic disaster, skip the entire body
      of the class.  */
-  if (!type)
+  if (!type
+      /* Or if the class is already complete from an import, skip the
+	 redefinition.  */
+      || (CLASS_TYPE_P (type) && COMPLETE_TYPE_P (type)))
     {
       cp_parser_skip_to_end_of_block_or_statement (parser);
       pop_deferring_access_checks ();
-      return error_mark_node;
+      /* Consume trailing attributes like below.  */
+      if (cp_parser_allow_gnu_extensions_p (parser))
+	cp_parser_gnu_attributes_opt (parser);
+      return type ? type : error_mark_node;
     }
 
   /* Look for the `{'.  */
@@ -30835,12 +30979,19 @@ cp_parser_class_head (cp_parser* parser,
   if (type != error_mark_node
       && (COMPLETE_TYPE_P (type) || TYPE_BEING_DEFINED (type)))
     {
-      auto_diagnostic_group d;
-      error_at (type_start_token->location, "redefinition of %q#T",
-		type);
-      inform (location_of (type), "previous definition of %q#T",
-	      type);
-      type = NULL_TREE;
+      if (redefinable_import_p (TYPE_NAME (type)))
+	/* Redefinition of an imported type is OK under P1811;
+	   cp_parser_class_specifier will skip the body.  */
+	cp_parser_skip_base_clause (parser);
+      else
+	{
+	  auto_diagnostic_group d;
+	  error_at (type_start_token->location, "redefinition of %q#T",
+		    type);
+	  inform (location_of (type), "previous definition of %q#T",
+		  type);
+	  type = NULL_TREE;
+	}
       goto done;
     }
   else if (type == error_mark_node)
@@ -30925,6 +31076,11 @@ cp_parser_class_head (cp_parser* parser,
   if (type)
     popclass ();
 
+  if (type)
+    DECL_SOURCE_LOCATION (TYPE_NAME (type)) = type_start_token->location;
+  if (type && (virt_specifiers & VIRT_SPEC_FINAL))
+    CLASSTYPE_FINAL (type) = 1;
+
  done:
   /* Leave the scope given by the nested-name-specifier.  We will
      enter the class scope itself while processing the members.  */
@@ -30937,10 +31093,6 @@ cp_parser_class_head (cp_parser* parser,
       --parser->num_template_parameter_lists;
     }
 
-  if (type)
-    DECL_SOURCE_LOCATION (TYPE_NAME (type)) = type_start_token->location;
-  if (type && (virt_specifiers & VIRT_SPEC_FINAL))
-    CLASSTYPE_FINAL (type) = 1;
  out:
   parser->colon_corrects_to_scope_p = saved_colon_corrects_to_scope_p;
   return type;
@@ -36264,13 +36416,13 @@ cp_parser_function_definition_from_specifiers_and_declarator
   if (!success_p)
     {
       /* Skip the entire function.  */
-      cp_parser_skip_to_end_of_block_or_statement (parser);
+      cp_parser_skip_function_definition (parser);
       fn = error_mark_node;
     }
   else if (DECL_INITIAL (current_function_decl) != error_mark_node)
     {
-      /* Seen already, skip it.  An error message has already been output.  */
-      cp_parser_skip_to_end_of_block_or_statement (parser);
+      /* start_preparsed_function exited early, also skip parsing.  */
+      cp_parser_skip_function_definition (parser);
       fn = current_function_decl;
       current_function_decl = NULL_TREE;
       /* If this is a function from a class, pop the nested class.  */
@@ -44844,21 +44996,55 @@ cp_parser_omp_clause_safelen (cp_parser *parser, tree list,
 }
 
 /* OpenMP 4.0:
-   simdlen ( constant-expression )  */
+   simdlen ( constant-expression )
+
+   OpenMP 6.1:
+   simdlen ([scaled(type[, constant-expression]):] constant-expression )  */
 
 static tree
 cp_parser_omp_clause_simdlen (cp_parser *parser, tree list,
 			      location_t location)
 {
-  tree t, c;
+  tree c, t = NULL_TREE, type = NULL_TREE, divisor = NULL_TREE;
 
   matching_parens parens;
   if (!parens.require_open (parser))
     return list;
 
+  unsigned pos = 2;
+  if (cp_lexer_next_token_is (parser->lexer, CPP_NAME)
+      && cp_lexer_nth_token_is (parser->lexer, 2, CPP_OPEN_PAREN)
+      && strcmp (
+	   IDENTIFIER_POINTER (cp_lexer_peek_token (parser->lexer)->u.value),
+	   "scaled") == 0
+      && (pos = cp_parser_skip_balanced_tokens (parser, pos))
+      && cp_lexer_nth_token_is (parser->lexer, pos, CPP_COLON))
+    {
+      cp_lexer_consume_token (parser->lexer);
+      matching_parens parens2;
+      parens2.require_open (parser);
+
+      type = cp_parser_type_id (parser);
+      if (type != error_mark_node
+	  && cp_lexer_next_token_is (parser->lexer, CPP_COMMA))
+	{
+	  cp_lexer_consume_token (parser->lexer);
+	  divisor = cp_parser_constant_expression (parser);
+	}
+      if (type == error_mark_node || divisor == error_mark_node)
+	cp_parser_skip_to_closing_parenthesis (parser, /*recovering=*/true,
+					       /*or_comma=*/false,
+					       /*consume_paren=*/true);
+      else if (!parens2.require_close (parser))
+	type = error_mark_node;
+      if (!cp_parser_require (parser, CPP_COLON, RT_COLON))
+	type = error_mark_node;
+    }
+
   t = cp_parser_constant_expression (parser);
 
-  if (t == error_mark_node
+  if (type == error_mark_node
+      || t == error_mark_node
       || !parens.require_close (parser))
     cp_parser_skip_to_closing_parenthesis (parser, /*recovering=*/true,
 					   /*or_comma=*/false,
@@ -44868,6 +45054,8 @@ cp_parser_omp_clause_simdlen (cp_parser *parser, tree list,
 
   c = build_omp_clause (location, OMP_CLAUSE_SIMDLEN);
   OMP_CLAUSE_SIMDLEN_EXPR (c) = t;
+  OMP_CLAUSE_SIMDLEN_TYPE (c) = type;
+  OMP_CLAUSE_SIMDLEN_DIVISOR (c) = divisor;
   OMP_CLAUSE_CHAIN (c) = list;
 
   return c;
@@ -47552,11 +47740,155 @@ cp_parser_omp_structured_block (cp_parser *parser, bool *if_p)
 static void
 cp_parser_omp_allocate (cp_parser *parser, cp_token *pragma_tok)
 {
-  tree allocator = NULL_TREE;
-  tree alignment = NULL_TREE;
-  location_t loc = pragma_tok->location;
-  tree nl = cp_parser_omp_var_list (parser, OMP_CLAUSE_ALLOCATE, NULL_TREE);
+  tree nl = cp_parser_omp_var_list (parser, OMP_CLAUSE_ERROR, NULL_TREE);
 
+  /* Make diagnostics emit in forward order.  */
+  nl = nreverse (nl);
+
+  const tree directive_ctx = current_scope ();
+  {
+    auto var_is_in_scope = [&] (tree var_decl)
+      {
+	/* (OpenMP 6.0 311:11-12) An allocate directive must appear in the same
+	   scope as the declarations of each of its list items and must follow
+	   all such declarations.
+
+	   Note that it states declarations, not definitions, thus we can rely
+	   on VAR_DECL's CP_DECL_CONTEXT.  This will correctly reject an
+	   allocate directive applied to a definition in a different scope.  */
+	if (!DECL_DECLARES_FUNCTION_P (directive_ctx))
+	  return CP_DECL_CONTEXT (var_decl) == directive_ctx;
+	/* This is O(n^2), caching names during traversal might be better.  */
+	for (tree block_var = current_binding_level->names;
+	     block_var != NULL_TREE;
+	     block_var = DECL_CHAIN (block_var))
+	  if (block_var == var_decl)
+	    return true;
+	return false;
+      };
+    hash_map<tree, location_t> seen_args;
+    /* The head might have an error and need to be removed.  */
+    tree *chain = &nl;
+    for (tree node = nl; node != NULL_TREE; node = TREE_CHAIN (node))
+      {
+	const tree var = TREE_PURPOSE (node);
+	const tree arg_loc_wrapper = TREE_VALUE (node);
+	const location_t arg_loc = EXPR_LOCATION (arg_loc_wrapper);
+
+	gcc_assert (var && var != error_mark_node);
+	/* Diagnose duplicate vars passed to the allocate directive.  */
+	if (location_t const *const orig_loc = seen_args.get (var))
+	  {
+	    auto_diagnostic_group d;
+	    /* If we could just get the location of the comma a fixit
+	       hint would be viable here.  */
+	    error_at (arg_loc,
+		      "%qD already appeared as list item in this directive",
+		      var);
+	    inform (*orig_loc, "appeared first here");
+	    /* Remove the node.  */
+	    *chain = TREE_CHAIN (node);
+	    continue;
+	  }
+	seen_args.put (var, arg_loc);
+
+	/* Diagnose parameters passed to the allocate directive.  */
+	if (TREE_CODE (var) == PARM_DECL)
+	  {
+	    auto_diagnostic_group d;
+	    error_at (arg_loc,
+		      "function parameter %qD may not appear as list item in "
+		      "an %<allocate%> directive", var);
+	    inform (DECL_SOURCE_LOCATION (var),
+		    "parameter %qD declared here", var);
+	    /* Remove the node.  */
+	    *chain = TREE_CHAIN (node);
+	    continue;
+	  }
+
+	/* Do this before checking if the var was used in another allocate
+	   directive, as the latter diagnostic implies that removing the var
+	   from the previous directive would fix the problem.  */
+	if (!var_is_in_scope (var))
+	  {
+	    auto_diagnostic_group d;
+	    error_at (arg_loc,
+		      "%<allocate%> directive must be in the same scope as "
+		      "%qD", var);
+	    inform (DECL_SOURCE_LOCATION (var), "declared here");
+	    /* Remove the node.  */
+	    *chain = TREE_CHAIN (node);
+	    continue;
+	  }
+
+	tree attr = lookup_attribute ("omp allocate",
+				      DECL_ATTRIBUTES (var));
+	if (attr)
+	  {
+	    auto_diagnostic_group d;
+	    error_at (arg_loc,
+		      "%qD already appeared as list item in an "
+		      "%<allocate%> directive", var);
+	    const location_t old_arg_loc = [&] ()
+	      {
+		tree attr_value = TREE_VALUE (attr);
+		if (TREE_CODE (attr_value) == NOP_EXPR)
+		  return EXPR_LOCATION (attr_value);
+		/* If the previous directive that has this var as an arg was
+		   already finished by finish_omp_allocate, attr_value is a
+		   tree_list instead.  */
+		gcc_assert (TREE_CODE (attr_value) == TREE_LIST);
+		/* In this case the location wrapper is stored differently.  */
+		return EXPR_LOCATION (TREE_CHAIN (attr_value));
+	      } (); /* IILE.  */
+	    inform (old_arg_loc,
+		    "%qD previously appeared here", var);
+	    /* Remove the node.  */
+	    *chain = TREE_CHAIN (node);
+	  }
+	else
+	  {
+	    /* Mark the variable as having appeared in an allocate directive.
+	       Do this even if any of the clauses are dependent, we need to
+	       know this variable appeared in a directive before instantiation
+	       to emit correct diagnostics.  Stash the arg's location here for
+	       better diagnostics.
+
+	       There is a lot of subtle complexity here because the directive
+	       syntactically appears after the declarations of its arguments,
+	       so processing this directive only starts after the arguments
+	       have been processed.  This much is obvious, the issue is adding
+	       an attribute to each VAR_DECL after they have been processed is
+	       fairly intrusive, we need to take care to not break invariants
+	       that those processes set up.  In particular, attributes are
+	       ordered by dependency, dependent first, non-dependent after.
+	       There are parts of the compiler that expect this ordering.  If
+	       we naively chain the "omp allocate" attr to the front it will
+	       effectively shadow dependent attributes, and if we chain it to
+	       the end we will overwrite data in non-dependent attributes.
+	       The solution is to chain it after the last dependent attribute,
+	       this is still fairly brittle but that is the consequence of this
+	       feature.  */
+	    {
+	      tree *const attr_chain = [&] ()
+		{
+		  tree *p = &DECL_ATTRIBUTES (var);
+		  while (*p != NULL_TREE && ATTR_IS_DEPENDENT (*p))
+		    p = &TREE_CHAIN (*p);
+		  return p;
+		} (); /* IILE.  */
+	      *attr_chain = tree_cons (get_identifier ("omp allocate"),
+				       arg_loc_wrapper,
+				       *attr_chain);
+	    }
+	    /* Keep the node.  */
+	    chain = &TREE_CHAIN (node);
+	  }
+      }
+  }
+
+  cp_expr allocator = NULL_TREE;
+  cp_expr alignment = NULL_TREE;
   do
     {
       if (cp_lexer_next_token_is (parser->lexer, CPP_COMMA)
@@ -47577,70 +47909,34 @@ cp_parser_omp_allocate (cp_parser *parser, cp_token *pragma_tok)
 	}
       if (!parens.require_open (parser))
 	break;
-      tree expr = cp_parser_assignment_expression (parser);
+      cp_expr expr = cp_parser_assignment_expression (parser);
+      expr.maybe_add_location_wrapper ();
       if (p[2] == 'i' && alignment)
 	{
 	  error_at (cloc, "too many %qs clauses", "align");
 	  break;
 	}
       else if (p[2] == 'i')
-	{
-	  if (expr != error_mark_node)
-	    alignment = expr;
-	  /* FIXME: Remove when adding check to semantics.cc; cf FIXME below. */
-	  if (alignment
-	      && !type_dependent_expression_p (alignment)
-	      && !INTEGRAL_TYPE_P (TREE_TYPE (alignment)))
-	    {
-	      error_at (cloc, "%<align%> clause argument needs to be "
-			      "positive constant power of two integer "
-			      "expression");
-	      alignment = NULL_TREE;
-	    }
-	  else if (alignment)
-	    {
-	      alignment = mark_rvalue_use (alignment);
-	      if (!processing_template_decl)
-		{
-		  alignment = maybe_constant_value (alignment);
-		  if (TREE_CODE (alignment) != INTEGER_CST
-		      || !tree_fits_uhwi_p (alignment)
-		      || !integer_pow2p (alignment))
-		    {
-		      error_at (cloc, "%<align%> clause argument needs to be "
-				      "positive constant power of two integer "
-				      "expression");
-		      alignment = NULL_TREE;
-		    }
-		}
-	    }
-	}
+	alignment = expr;
       else if (allocator)
 	{
 	  error_at (cloc, "too many %qs clauses", "allocator");
 	  break;
 	}
       else
-	{
-	  if (expr != error_mark_node)
-	    allocator = expr;
-	}
+	allocator = expr;
       parens.require_close (parser);
     } while (true);
   cp_parser_require_pragma_eol (parser, pragma_tok);
 
-  if (allocator || alignment)
-    for (tree c = nl; c != NULL_TREE; c = OMP_CLAUSE_CHAIN (c))
-      {
-	OMP_CLAUSE_ALLOCATE_ALLOCATOR (c) = allocator;
-	OMP_CLAUSE_ALLOCATE_ALIGN (c) = alignment;
-      }
+  /* We can still diagnose some things about allocator/alignment even if nl
+     is NULL_TREE.  */
 
-  /* FIXME: When implementing properly, delete the align/allocate expr error
-     check above and add one in semantics.cc (to properly handle templates).
-     Base this on the allocator/align modifiers check for the 'allocate' clause
-     in semantics.cc's finish_omp_clauses.  */
-  sorry_at (loc, "%<#pragma omp allocate%> not yet supported");
+  finish_omp_allocate (pragma_tok->location,
+		       nl,
+		       allocator,
+		       alignment,
+		       directive_ctx);
 }
 
 /* OpenMP 2.5:
@@ -56951,9 +57247,6 @@ cp_parser_omp_construct (cp_parser *parser, cp_token *pragma_tok, bool *if_p)
     case PRAGMA_OACC_WAIT:
       stmt = cp_parser_oacc_wait (parser, pragma_tok);
       break;
-    case PRAGMA_OMP_ALLOCATE:
-      cp_parser_omp_allocate (parser, pragma_tok);
-      return;
     case PRAGMA_OMP_ATOMIC:
       cp_parser_omp_atomic (parser, pragma_tok, false);
       return;
@@ -57663,7 +57956,9 @@ cp_parser_pragma (cp_parser *parser, enum pragma_context context, bool *if_p)
       cp_parser_omp_construct (parser, pragma_tok, if_p);
       return true;
     case PRAGMA_OMP_ALLOCATE:
+      /* The allocate directive is not a construct.  */
       cp_parser_omp_allocate (parser, pragma_tok);
+      /* EOL is handled in cp_parser_omp_allocate, don't break.  */
       return false;
     case PRAGMA_OACC_ATOMIC:
     case PRAGMA_OACC_CACHE:

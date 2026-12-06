@@ -687,7 +687,6 @@ void extract_mat_or_vec(StringRef name, raw_ostream &os) {
 void emit_extract_calls(const TGPattern &pattern, raw_ostream &os) {
   const auto typeMap = pattern.getArgTypeMap();
   const auto nameVec = pattern.getArgNames();
-  const auto argUsers = pattern.getArgUsers();
   const auto activeArgs = pattern.getActiveArgs();
   auto rules = pattern.getRules();
 
@@ -1119,6 +1118,18 @@ void rev_call_arg(bool forward, const DagInit *ruleDag,
         os << ";\n";
       }
 
+      if (op == "FDivOrZero") {
+        if (Dag->getNumArgs() != 2)
+          PrintFatalError(pattern.getLoc(), "FDivOrZero takes two operands");
+        os << "  Value *quot = Builder2.CreateFDiv(subarg_0, subarg_1);\n";
+        os << "  vals.push_back(to_blas_callconv(Builder2, "
+              "CreateSelect(Builder2, Builder2.CreateFCmpOEQ(subarg_1, "
+              "ConstantFP::get(subarg_1->getType(), 0.0)), "
+              "ConstantFP::get(quot->getType(), 0.0), quot), byRef, cublas, "
+              "julia_decl_type, allocationBuilder, \"FDivOrZero\"));\n"
+              " }\n vals; })";
+        return;
+      }
       os << "  vals.push_back(";
       if (op != "Select")
         os << "to_blas_callconv(Builder2, ";
@@ -1346,7 +1357,7 @@ void rev_call_arg(bool forward, const DagInit *ruleDag,
       os << "{mat_" << name << "}";
     } else if (Def->isSubClassOf("Constant")) {
       auto val = Def->getValueAsString("value");
-      os << "{to_blas_fp_callconv(Builder2, ConstantFP::get(fpType, " << val
+      os << "{to_blas_fp_callconv(Builder2, getBlasFPConstant(fpType, " << val
          << "), byRefFloat, blasFPType, allocationBuilder, \"constant.fp."
          << val << "\")}";
     } else if (Def->isSubClassOf("Char")) {
@@ -1795,6 +1806,16 @@ void emit_dag(bool forward, Twine resultVarName, const DagInit *ruleDag,
     else
       os << "blas.suffix;\n";
 
+    if (dfnc_name == "lascl") {
+      os << "    if (cblas && !EnzymeLapackCopy && "
+            "!gutils->oldFunc->getParent()->getFunction("
+            "getRenamedPerCallingConv(called->getName(), str_lascl))) {\n"
+         << "      callLasclHelper(Builder2, *gutils->oldFunc->getParent(), "
+            "blas, "
+         << argPrefix << ", Defs);\n"
+         << "    } else {\n";
+    }
+
     os << "    auto derivcall_" << dfnc_name
        << " = gutils->oldFunc->getParent()->getOrInsertFunction(\n"
        << "  getRenamedPerCallingConv(called->getName(), str_" << dfnc_name
@@ -1815,6 +1836,9 @@ void emit_dag(bool forward, Twine resultVarName, const DagInit *ruleDag,
       os << "         if (cublasv2) " << resultVarName
          << " = Builder2.CreateLoad(fpType, " << argPrefix << "[" << argPrefix
          << ".size()-1]);\n";
+    }
+    if (dfnc_name == "lascl") {
+      os << "    }\n";
     }
 
     if (!forward && !runtimeChecked)
@@ -2036,9 +2060,9 @@ void emit_dag(bool forward, Twine resultVarName, const DagInit *ruleDag,
     return;
   }
   if (Def->isSubClassOf("BFDiv") || Def->getName() == "BFDiv" ||
-      Def->getName() == "FDivOrZero") {
+      Def->getName() == "BFDivOrZero") {
     assert(forward);
-    bool ZeroOnZeroDivisor = Def->getName() == "FDivOrZero";
+    bool ZeroOnZeroDivisor = Def->getName() == "BFDivOrZero";
     os << "        {\n";
     os << "      // BFDiv\n";
     auto subNum = ruleDag->getArg(0);

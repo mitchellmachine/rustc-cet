@@ -43,11 +43,15 @@
 
 #include "llvm/Pass.h"
 
+#include "DesulAtomics.h"
+
 #include "llvm/Transforms/Utils.h"
 #include "llvm/Transforms/Utils/ModuleUtils.h"
 
 #include <map>
 
+#include "CApi.h"
+#include "EnzymeCallMarkers.h"
 #include "PreserveNVVM.h"
 #include "Utils.h"
 
@@ -646,6 +650,17 @@ bool preserveNVVM(bool Begin, Module &M,
               continue;
             }
 
+            if (AS == "enzyme_no_escaping_allocation" && Func) {
+              Func->addAttribute(
+                  AttributeList::FunctionIndex,
+                  Attribute::get(Func->getContext(),
+                                 "enzyme_no_escaping_allocation"));
+              changed = true;
+              preserveLinkage(Begin, *Func);
+              replacements.push_back(Constant::getNullValue(CAOp->getType()));
+              continue;
+            }
+
             if (startsWith(AS, "enzyme_function_like") && Func) {
               auto val = AS.substr(1 + AS.find('='));
               handleFunctionLike(Begin, Func, val);
@@ -692,6 +707,7 @@ bool preserveNVVM(bool Begin, Module &M,
     if (customRule && !PreserveCustomRuleLinkage)
       continue;
     if (customRule || g.getName().contains("__enzyme_nofree") ||
+        g.getName().contains("__enzyme_no_escaping_allocation") ||
         g.getName().contains("__enzyme_inactivefn") ||
         g.getName().contains("__enzyme_sparse_accumulate") ||
         g.getName().contains("__enzyme_function_like") ||
@@ -813,6 +829,40 @@ bool preserveNVVM(bool Begin, Module &M,
                        << g << "\n"
                        << *V << "\n";
           llvm_unreachable("__enzyme_sparse_accumulate");
+        }
+      }
+    }
+    // A function none of whose allocations escape into its arguments or
+    // return value, e.g. an inactive routine that frees its own temporaries.
+    // Calls to it then need no augmented forward pass to free them in the
+    // reverse pass, which -enzyme-global-activity otherwise always creates
+    // for a function without a body.
+    if (g.getName().contains("__enzyme_no_escaping_allocation")) {
+      if (g.hasInitializer()) {
+        Value *V = g.getInitializer();
+        while (1) {
+          if (auto CE = dyn_cast<ConstantExpr>(V)) {
+            V = CE->getOperand(0);
+            continue;
+          }
+          if (auto CA = dyn_cast<ConstantAggregate>(V)) {
+            V = CA->getOperand(0);
+            continue;
+          }
+          break;
+        }
+        if (auto F = dyn_cast<Function>(V)) {
+          F->addAttribute(
+              AttributeList::FunctionIndex,
+              Attribute::get(g.getContext(), "enzyme_no_escaping_allocation"));
+          toErase.push_back(&g);
+          changed = true;
+        } else {
+          llvm::errs() << "Param of __enzyme_no_escaping_allocation must be a "
+                          "constant function"
+                       << g << '\n'
+                       << *V << '\n';
+          llvm_unreachable("__enzyme_no_escaping_allocation");
         }
       }
     }
@@ -1031,6 +1081,25 @@ bool preserveNVVM(bool Begin, Module &M,
     G->eraseFromParent();
   }
 
+  // Keep loads from internalized or static `enzyme_*` call-marker globals from
+  // folding to their zero initializer before Enzyme reads the global name.
+  for (GlobalVariable &Global : M.globals()) {
+    if (!enzyme_markers::isEnzymeCallMarkerGlobalName(Global.getName()))
+      continue;
+    if (Begin) {
+      if (Global.hasInitializer() && !Global.isExternallyInitialized()) {
+        Global.setExternallyInitialized(true);
+        Global.setMetadata("prev_externally_initialized",
+                           MDNode::get(Global.getContext(), {}));
+        changed = true;
+      }
+    } else if (hasMetadata(&Global, "prev_externally_initialized")) {
+      Global.setExternallyInitialized(false);
+      Global.setMetadata("prev_externally_initialized", nullptr);
+      changed = true;
+    }
+  }
+
   StringMap<std::pair<std::string, std::string>> Implements;
   for (std::string T : {"", "f"}) {
     // CUDA
@@ -1046,7 +1115,8 @@ bool preserveNVVM(bool Begin, Module &M,
           "normcdfinv", "normcdf", "lgamma",    "ldexp",  "scalbn", "frexp",
           "modf",       "fmod",    "remainder", "remquo", "powi",   "tgamma",
           "round",      "fdim",    "ilogb",     "logb",   "isinf",  "pow",
-          "sqrt",       "finite",  "fabs",      "fmax"}) {
+          "sqrt",       "rsqrt",   "finite",    "fabs",   "fmax",   "fmin",
+          "copysign"}) {
       std::string nvname = "__nv_" + name;
       std::string llname = "llvm." + name + ".";
       std::string mathname = name;
@@ -1107,8 +1177,8 @@ bool preserveNVVM(bool Begin, Module &M,
 
       Implements[nvname] = std::make_pair(mathname, llname);
     }
-    // Metal AIR (air.<name>.f32 / air.<name>.f64 -- Metal has no long
-    // double, so there is no third T variant here).
+    // Metal AIR (air.<name>.f32 / air.<name>.f64, plus air.<name>.f16 when
+    // T == "f" -- Metal has no long double, so there is no third T variant).
     // tanh/cosh/sinh (and their fast_ forms) are deliberately excluded here:
     // CallPattern matching (see InstructionDerivatives.td) runs against this
     // same enzyme_math-substituted name, so tagging air.tanh.f32 here would
@@ -1116,14 +1186,21 @@ bool preserveNVVM(bool Begin, Module &M,
     // companion is hardcoded to the libm name "coshf", not "air.cosh.f32" --
     // rather than through the dedicated air.tanh.f32 CallPattern that exists
     // specifically to keep the companion AIR-native.
-    for (std::string name : {"sin", "cos", "tan", "asin", "acos", "atan",
-                             "atan2", "exp", "exp2", "log", "log2", "log10",
-                             "log1p", "expm1", "sqrt", "cbrt", "pow", "fma"}) {
+    for (std::string name :
+         {"sin",   "cos",   "tan",   "asin",  "acos",  "atan",
+          "atan2", "asinh", "acosh", "atanh", "sinpi", "cospi",
+          "exp",   "exp2",  "log",   "log2",  "log10", "log1p",
+          "expm1", "sqrt",  "rsqrt", "cbrt",  "pow",   "fma"}) {
       std::string airname = "air." + name + (T == "f" ? ".f32" : ".f64");
       std::string llname = "llvm." + name + "." + (T == "f" ? "f32" : "f64");
       std::string mathname = name + T;
 
       Implements[airname] = std::make_pair(mathname, llname);
+      if (T == "f") {
+        std::string air16 = "air." + name + ".f16";
+        std::string ll16 = "llvm." + name + ".f16";
+        Implements[air16] = std::make_pair(mathname, ll16);
+      }
     }
     // Metal AIR fast-math variants (air.fast_<name>.f32 -- Metal only
     // exposes fast math for float). These map to the same mathname/llname
@@ -1134,8 +1211,9 @@ bool preserveNVVM(bool Begin, Module &M,
     // their non-fast forms above.
     if (T == "f") {
       for (std::string name :
-           {"log", "exp", "sin", "cos", "tan", "sqrt", "asin", "acos", "atan",
-            "atan2", "acosh", "asinh"}) {
+           {"log",  "log2", "log10", "exp",   "exp2",  "pow",   "sin",
+            "cos",  "tan",  "sinpi", "cospi", "sqrt",  "rsqrt", "asin",
+            "acos", "atan", "atan2", "acosh", "asinh", "atanh"}) {
         std::string airname = "air.fast_" + name + ".f32";
         std::string llname = "llvm." + name + ".f32";
         std::string mathname = name + T;
@@ -1160,7 +1238,11 @@ bool preserveNVVM(bool Begin, Module &M,
         // As a side effect, enforces arguments
         // cannot be erased.
         F.addFnAttr("implements", found->second.second);
-        F.addFnAttr("implements2", found->second.first);
+        // Half-precision AIR functions share mathname with f32 for enzyme_math
+        // dispatch; omit implements2 so ReplaceFunctionImplementation never
+        // replaces float libm calls with half-precision AIR functions.
+        if (!endsWith(F.getName(), ".f16"))
+          F.addFnAttr("implements2", found->second.first);
         F.addFnAttr("enzyme_math", found->second.first);
         changed |= preserveLinkage(Begin, F);
       }
@@ -1190,6 +1272,13 @@ bool preserveNVVM(bool Begin, Module &M,
       if (Begin) {
         changed |= preserveLinkage(Begin, F);
       }
+    }
+    // Desul's linear atomic fetch_oper templates are lowered to atomicrmw by
+    // Enzyme (see LowerDesulAtomicFetchOper); keep them out of line until then.
+    if (Begin && !F.empty() &&
+        desul_atomics::classifyLinearFetchOper(F.getName()) !=
+            desul_atomics::LinearFetchOp::None) {
+      changed |= preserveLinkage(Begin, F);
     }
     if (!Begin && F.hasFnAttribute("prev_fixup")) {
       changed = true;

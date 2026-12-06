@@ -13,15 +13,13 @@
 //! # fn main() -> anyhow::Result<()> {
 //! let shell = // ...
 //! # std::sync::Mutex::new(cargo_util_terminal::Shell::new());
-//! let cwd = // ...
+//! let current_dir = // ...
 //! # std::path::PathBuf::from("/nonexistent/project");
 //! let cargo_home = // ...
 //! # std::path::PathBuf::from("/nonexistent/cargo-home");
-//! let search_stop_path = // ...
-//! # Some(cwd.as_path());
 //!
-//! let loader = cargo_util_config::ConfigLoader::new(&shell, &cwd, &cargo_home, search_stop_path);
-//! let layers = loader.load_unmerged_from(&cwd)?;
+//! let loader = cargo_util_config::ConfigLoader::new(&shell, &current_dir, &cargo_home);
+//! let layers = loader.load_layers(&current_dir)?;
 //! let config = cargo_util_config::ConfigStore::from_layers(layers)?;
 //! let env = // ...
 //! # cargo_util_config::Env::new();
@@ -51,7 +49,7 @@ mod value;
 
 pub use config_store::ConfigStore;
 pub use config_value::ConfigValue;
-pub use definition::{Definition, DefinitionKind};
+pub use definition::{Definition, Origin, Scope};
 pub use env::Env;
 pub use error::ConfigError;
 pub use key::ConfigKey;

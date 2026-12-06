@@ -1075,7 +1075,7 @@ verify_ssa (bool check_modified_stmt, bool check_ssa_operands)
       /* Keep track of SSA names present in the IL.  */
       size_t i;
       tree name;
-      hash_map <void *, tree> ssa_info;
+      hash_map <const void *, tree> ssa_info;
 
       FOR_EACH_SSA_NAME (i, name, cfun)
 	{
@@ -1093,11 +1093,24 @@ verify_ssa (bool check_modified_stmt, bool check_ssa_operands)
 		goto err;
 	    }
 
-	  void *info = NULL;
-	  if (POINTER_TYPE_P (TREE_TYPE (name)))
-	    info = SSA_NAME_PTR_INFO (name);
-	  else if (INTEGRAL_TYPE_P (TREE_TYPE (name)))
-	    info = SSA_NAME_RANGE_INFO (name);
+	  const pt_solution *pt_info = ssa_name_pt_solution (name);
+	  if (pt_info)
+	    {
+	      bool existed;
+	      tree &val = ssa_info.get_or_insert (pt_info, &existed);
+	      if (existed)
+		{
+		  error ("shared SSA name pt_solution info");
+		  print_generic_expr (stderr, val);
+		  fprintf (stderr, " and ");
+		  print_generic_expr (stderr, name);
+		  fprintf (stderr, "\n");
+		  goto err;
+		}
+	      else
+		val = name;
+	    }
+	  const void *info = SSA_NAME_RANGE_INFO (name);
 	  if (info)
 	    {
 	      bool existed;
@@ -1382,11 +1395,12 @@ ssa_undefined_value_p (tree t, bool partial)
   _1 = REALPART_EXPR <f>;
 
     we should treat the definition _1 = REALPART_EXPR <f> as undefined.  */
-  if (partial && is_gimple_assign (def_stmt)
-      && (gimple_assign_rhs_code (def_stmt) == REALPART_EXPR
-	  || gimple_assign_rhs_code (def_stmt) == IMAGPART_EXPR))
+  auto assign = dyn_cast<gassign *> (def_stmt);
+  if (assign && partial && is_gimple_assign (assign)
+      && (gimple_assign_rhs_code (assign) == REALPART_EXPR
+	  || gimple_assign_rhs_code (assign) == IMAGPART_EXPR))
     {
-      tree real_imag_part = TREE_OPERAND (gimple_assign_rhs1 (def_stmt), 0);
+      tree real_imag_part = TREE_OPERAND (gimple_assign_rhs1 (assign), 0);
       if (TREE_CODE (real_imag_part) == SSA_NAME
 	 && gimple_call_internal_p (SSA_NAME_DEF_STMT (real_imag_part),
 				    IFN_DEFERRED_INIT))
@@ -1394,13 +1408,13 @@ ssa_undefined_value_p (tree t, bool partial)
     }
 
   /* Check if the complex was not only partially defined.  */
-  if (partial && is_gimple_assign (def_stmt)
-      && gimple_assign_rhs_code (def_stmt) == COMPLEX_EXPR)
+  if (assign && partial && is_gimple_assign (assign)
+      && gimple_assign_rhs_code (assign) == COMPLEX_EXPR)
     {
       tree rhs1, rhs2;
 
-      rhs1 = gimple_assign_rhs1 (def_stmt);
-      rhs2 = gimple_assign_rhs2 (def_stmt);
+      rhs1 = gimple_assign_rhs1 (assign);
+      rhs2 = gimple_assign_rhs2 (assign);
       return (TREE_CODE (rhs1) == SSA_NAME && ssa_undefined_value_p (rhs1))
 	     || (TREE_CODE (rhs2) == SSA_NAME && ssa_undefined_value_p (rhs2));
     }
@@ -1954,6 +1968,20 @@ execute_update_addresses_taken (void)
 	      else if (is_asan_mark_p (stmt)
 		       || gimple_call_internal_p (stmt, IFN_GOMP_SIMT_ENTER))
 		;
+	      else if (gimple_call_internal_p (stmt, IFN_ASSUME))
+		{
+		  /* An address-taken arguments are not relevant for aliasing
+		     and we never expand the call (and need the address).
+		     But we can't use a register.  */
+		  for (unsigned i = 1; i < gimple_call_num_args (stmt); ++i)
+		    {
+		      tree arg = gimple_call_arg (stmt, i);
+		      if (TREE_CODE (arg) == ADDR_EXPR)
+			bitmap_set_bit (not_reg_needs,
+					DECL_UID (get_base_address
+						    (TREE_OPERAND (arg, 0))));
+		    }
+		}
 	      else
 		set_addresses_taken (stmt, addresses_taken);
 	    }

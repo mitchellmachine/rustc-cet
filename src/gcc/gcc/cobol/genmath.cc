@@ -463,6 +463,47 @@ largest_binary_term(size_t nA, const cbl_refer_t *A,
   return properties.widest_type;
   }
 
+// Compute the magnitude of an arithmetic result for an unsigned receiver.
+// Unsigned intermediates also handle the minimum signed source value without
+// overflowing when its magnitude is taken.
+static tree
+unsigned_binary_arith_result(tree target, tree source, bool subtract)
+  {
+  tree source_type = TREE_TYPE(source);
+  tree target_type = TREE_TYPE(target);
+  tree work_type = unsigned_type_for(
+                    TYPE_PRECISION(source_type) > TYPE_PRECISION(target_type)
+                    ? source_type : target_type);
+  tree source_value = gg_define_variable(source_type);
+  gg_assign(source_value, source);
+  source = source_value;
+  tree target_value = gg_define_variable(work_type);
+  gg_assign(target_value, gg_cast(work_type, target));
+  target = target_value;
+  tree magnitude = gg_cast(work_type, source);
+  tree negative = NULL_TREE;
+  if( !TYPE_UNSIGNED(source_type) )
+    {
+    negative = gg_logical_lt(source, build_zero_cst(source_type));
+    tree source_magnitude = gg_define_variable(work_type);
+    gg_assign(source_magnitude,
+                if_condition(negative, gg_negate(magnitude), magnitude,
+                              work_type));
+    magnitude = source_magnitude;
+    }
+  tree sum = gg_add(target, magnitude);
+  tree difference = if_condition(gg_logical_ge(target, magnitude),
+                                  gg_subtract(target, magnitude),
+                                  gg_subtract(magnitude, target), work_type);
+  if( negative )
+    {
+    return if_condition(negative,
+                          subtract ? sum : difference,
+                          subtract ? difference : sum, work_type);
+    }
+  return subtract ? difference : sum;
+  }
+
 static bool
 fast_add( size_t nC, cbl_num_result_t *C,
           size_t nA, const cbl_refer_t *A,
@@ -479,13 +520,35 @@ fast_add( size_t nC, cbl_num_result_t *C,
   if(    all_results_integer(nC, C)
       && all_refers_integer(nA, A)
       && !error
-      && !not_error )
+      && !not_error
+      && !process_this_exception(ec_size_truncation_e) )
     {
     Analyze();
     // All targets are non-PICTURE binaries:
     tree term_type = largest_binary_term(nA, A);
     if( term_type )
       {
+      if( format == corresponding_e )
+        {
+        gcc_assert(nA == nC);
+        for(size_t i=0; i<nC; i++)
+          {
+          tree dest_type = tree_type_from_refer(C[i].refer);
+          tree source_type = TYPE_UNSIGNED(dest_type)
+                              ? tree_type_from_refer(A[i]) : dest_type;
+          tree source_value = get_binary_value(A[i], source_type);
+          tree dest_addr = gg_add(member(C[i].refer.field->var_decl_node,
+                                        "data"),
+                                  refer_offset(C[i].refer));
+          tree dest_value = safe_load(dest_addr, dest_type);
+          tree result = TYPE_UNSIGNED(dest_type)
+                          ? unsigned_binary_arith_result(dest_value,
+                                                          source_value, false)
+                          : gg_add(dest_value, source_value);
+          safe_store(dest_addr, dest_type, result);
+          }
+        return true;
+        }
       tree dest_type = tree_type_from_refer(C[0].refer);
       // All the numbers are integers without rdigits
       if(    nC == 1
@@ -602,7 +665,7 @@ fast_subtract(size_t nC, cbl_num_result_t *C,
       && all_results_integer(nC, C)
       && !error
       && !not_error
-      )
+      && !process_this_exception(ec_size_truncation_e) )
     {
     Analyze();
     // All targets are non-PICTURE binaries:
@@ -637,6 +700,27 @@ fast_subtract(size_t nC, cbl_num_result_t *C,
     if( term_type )
       {
       // All the terms are things we can work with.
+      if( format == corresponding_e )
+        {
+        gcc_assert(nA == nC);
+        for(size_t i=0; i<nC; i++)
+          {
+          tree dest_type = tree_type_from_refer(C[i].refer);
+          tree source_type = TYPE_UNSIGNED(dest_type)
+                              ? tree_type_from_refer(A[i]) : dest_type;
+          tree source_value = get_binary_value(A[i], source_type);
+          tree dest_addr = gg_add(member(C[i].refer.field->var_decl_node,
+                                        "data"),
+                                  refer_offset(C[i].refer));
+          tree dest_value = safe_load(dest_addr, dest_type);
+          tree result = TYPE_UNSIGNED(dest_type)
+                          ? unsigned_binary_arith_result(dest_value,
+                                                          source_value, true)
+                          : gg_subtract(dest_value, source_value);
+          safe_store(dest_addr, dest_type, result);
+          }
+        return true;
+        }
       // All the numbers are integers without rdigits
       if(    nC == 1
           && nA == 1
@@ -1294,7 +1378,6 @@ add_case_1( tree pointer,
     {
     // We have rippled through every digit, meaning we just added
     // 1 to 9999, yielding 0000.
-
     set_exception_code(ec_size_truncation_e);
 
     gg_append_statement(break_goto);
@@ -2201,6 +2284,11 @@ parser_add( size_t nC, cbl_num_result_t *C,
             void        *compute_error_p ) // Cast this to a tree INT *
   {
   Analyze();
+  // With no corresponding fields, there is no arithmetic to generate.
+  if( format == corresponding_e && nC == 0 && nA == 0 )
+    {
+    return;
+    }
   SHOW_PARSE
     {
     SHOW_PARSE_HEADER
@@ -2559,6 +2647,116 @@ parser_divide(  const cbl_refer_t& cref,
                   NULL );
   }
 
+static
+bool parser_as_two(cbl_refer_t *tgt,
+                   const std::deque<rpn_t>& operations,
+                   cbl_round_t rounded,
+                   cbl_label_t *on_error,
+                   cbl_label_t *not_error,
+                   cbl_label_t *compute_error_label)
+  {
+  bool retval = false;
+  if( operations.size() == 3
+      && strchr("+-*/", operations[2].op)
+      && (    (operations[0].term.field->type == FldLiteralN)
+          || !(operations[0].term.field->attr & intermediate_e))
+      && (    (operations[0].term.field->type == FldLiteralN)
+          || !(operations[1].term.field->attr & intermediate_e))  )
+    {
+    set_up_compute_error_label(compute_error_label);
+    gg_assign(var_decl_default_compute_error, integer_zero_node);
+    tree compute_error =    compute_error_label
+                          ? gg_get_address_of( compute_error_label->
+                                               structs.compute_error->
+                                               compute_error_code)
+                          : gg_get_address_of(var_decl_default_compute_error) ;
+    cbl_num_result_t result;
+    result.refer = *tgt;
+    result.rounded = rounded;
+    switch(operations[2].op)
+      {
+      case '+':
+        {
+        cbl_refer_t A[2];
+        A[0] = operations[0].term;
+        A[1] = operations[1].term;
+        parser_add( 1, &result,
+                    2, A,
+                    giving_e,
+                    on_error,
+                    not_error,
+                    compute_error );
+        retval = true;
+        break;
+        }
+
+      case '-':
+        {
+        cbl_refer_t A[1];
+        cbl_refer_t B[1];
+        A[0] = operations[1].term;
+        B[0] = operations[0].term;
+        // Yes, the A-ness and B-ness are not really consistent
+        parser_subtract(1, &result,
+                        1, A,
+                        1, B,
+                        giving_e,
+                        on_error,
+                        not_error,
+                        compute_error );
+        retval = true;
+        break;
+        }
+
+      case '*':
+        {
+        cbl_refer_t A[1];
+        cbl_refer_t B[1];
+        A[0] = operations[1].term;
+        B[0] = operations[0].term;
+        parser_multiply(1, &result,
+                        1, A,
+                        1, B,
+                        on_error,
+                        not_error,
+                        compute_error );
+        retval = true;
+        break;
+        }
+      case '/':
+        {
+        cbl_refer_t A[1];
+        cbl_refer_t B[1];
+        A[0] = operations[0].term;
+        B[0] = operations[1].term;
+        parser_divide(1, &result,
+                      1, A,
+                      1, B,
+                      NULL,
+                      on_error,
+                      not_error,
+                      compute_error );
+        retval = true;
+        break;
+        }
+      }
+
+    if( retval && process_this_exception(ec_size_truncation_e) )
+      {
+      IF( gg_indirect(compute_error), ne_op, integer_zero_node )
+        {
+        set_exception_code(ec_size_truncation_e);
+        }
+      ELSE
+        {
+        }
+      ENDIF
+      }
+    }
+
+  return retval;
+  }
+
 void
 parser_compute( cbl_refer_t *tgt,
                 const std::deque<rpn_t>& operations,
@@ -2567,6 +2765,17 @@ parser_compute( cbl_refer_t *tgt,
   RETURN_IF_PARSE_ONLY;
   CHECK_FIELD(tgt->field);
   gcc_assert(operations.size());
+
+  if( parser_as_two(tgt,
+                    operations,
+                    truncation_e,
+                    NULL,
+                    NULL,
+                    compute_error_label) )
+    {
+    // We were able to handle it as an operation on two variables.
+    return;
+    }
 
   set_up_compute_error_label(compute_error_label);
 
@@ -2646,8 +2855,22 @@ parser_compute( std::vector<cbl_num_result_t>& results,
                 const std::deque<rpn_t>& operations,
                 cbl_label_t *on_error,
                 cbl_label_t *not_error,
-                cbl_label_t *compute_error)
+                cbl_label_t *compute_error_label)
   {
+  if( results.size() == 1 )
+    {
+    if( parser_as_two(&results[0].refer,
+                      operations,
+                      results[0].rounded,
+                      on_error,
+                      not_error,
+                      compute_error_label) )
+      {
+      // We were able to handle it as an operation on two variables.
+      return;
+      }
+    }
+
   bool compute_float = false;
   for(auto op : operations)
     {
@@ -2676,7 +2899,7 @@ parser_compute( std::vector<cbl_num_result_t>& results,
   cbl_refer_t  temp_refer;
   temp_refer.field = temp_field;
 
-  parser_compute( &temp_refer, operations, compute_error );
+  parser_compute( &temp_refer, operations, compute_error_label );
 
   if( !results.empty() )
     {
@@ -2685,7 +2908,7 @@ parser_compute( std::vector<cbl_num_result_t>& results,
                   temp_refer,
                   on_error,
                   not_error,
-                  compute_error);
+                  compute_error_label);
     }
   }
 

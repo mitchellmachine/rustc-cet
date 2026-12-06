@@ -1706,6 +1706,10 @@ fdump-unnumbered-links
 Common Var(flag_dump_unnumbered_links)
 Suppress output of previous and next insn numbers in debugging dumps.
 
+fduplicate-switch-dispatch
+Common Var(flag_duplicate_switch_dispatch) Optimization
+Give eligible predecessors of a loop switch their own copy of the table branch.
+
 fdwarf2-cfi-asm
 Common Var(flag_dwarf2_cfi_asm) Init(HAVE_GAS_CFI_DIRECTIVE)
 Enable CFI tables via GAS assembler directives.
@@ -2401,7 +2405,7 @@ Common Var(flag_malloc_dce,2) Init(2) Optimization
 Allow removal of malloc and free pairs when allocated block is unused.
 
 fmalloc-dce=
-Common Joined RejectNegative UInteger Var(flag_malloc_dse) Optimization IntegerRange(0, 2)
+Common Joined RejectNegative UInteger Var(flag_malloc_dce) Optimization IntegerRange(0, 2)
 
 fmem-report
 Common Var(mem_report)

@@ -25,9 +25,6 @@
 (define_mode_iterator VT
   [V1QI V2QI V4QI V8QI V16QI V1HI V2HI V4HI V8HI V1SI V2SI V4SI V1DI V2DI V1SF
    V2SF V4SF V1DF V2DF V1TF V1TI TI])
-(define_mode_iterator VT_VXE3
-  [V1QI V2QI V4QI V8QI V16QI V1HI V2HI V4HI V8HI V1SI V2SI V4SI V1DI V2DI V1SF
-   V2SF V4SF V1DF V2DF V1TF (V1TI "TARGET_VXE3") (TI "TARGET_VXE3")])
 
 ; All modes directly supported by the hardware having full vector reg size
 (define_mode_iterator V_HW  [V16QI V8HI V4SI V2DI V1TI TI V2DF
@@ -41,7 +38,10 @@
 (define_mode_iterator V_HW3 [V16QI V8HI V4SI V2DI V1TI TI V4SF V2DF V1TF TF])
 
 (define_mode_iterator VT_HW_HSDT [V8HI V4SI V4SF V2DI V2DF V1TI V1TF TI TF])
+(define_mode_iterator VT_HW_SDT [V4SI V4SF V2DI V2DF V1TI V1TF TI TF])
 (define_mode_iterator V_HW_HSD [V8HI V4SI (V4SF "TARGET_VXE") V2DI V2DF])
+(define_mode_iterator V_HW_SD [V4SI (V4SF "TARGET_VXE") V2DI V2DF])
+(define_mode_iterator V_HW_H [V8HI V8HF])
 
 ; Including TI for instructions that support it (va, vn, ...)
 (define_mode_iterator VT_HW [V16QI V8HI V4SI V2DI V2DF V1TI TI (V4SF "TARGET_VXE") (V1TF "TARGET_VXE")])
@@ -67,6 +67,12 @@
 ; All integer vector modes supported in a vector register + TImode
 (define_mode_iterator VIT [V1QI V2QI V4QI V8QI V16QI V1HI V2HI V4HI V8HI V1SI V2SI V4SI V1DI V2DI V1TI TI])
 (define_mode_iterator VIT_VXE3 [V1QI V2QI V4QI V8QI V16QI V1HI V2HI V4HI V8HI V1SI V2SI V4SI V1DI V2DI (V1TI "TARGET_VXE3") (TI "TARGET_VXE3")])
+(define_mode_iterator VIT_VXE3_DT [V1QI V2QI V4QI V8QI V16QI
+				   V1HI V2HI V4HI V8HI
+				   V1SI V2SI V4SI
+				   (V1DI "TARGET_VXE3") (V2DI "TARGET_VXE3")
+				   (V1TI "TARGET_VXE3") (TI   "TARGET_VXE3")])
+(define_mode_iterator VIT_VXE3_NO_TI [V1QI V2QI V4QI V8QI V16QI V1HI V2HI V4HI V8HI V1SI V2SI V4SI V1DI V2DI (V1TI "TARGET_VXE3")])
 (define_mode_iterator VI  [V1QI V2QI V4QI V8QI V16QI V1HI V2HI V4HI V8HI V1SI V2SI V4SI V1DI V2DI])
 (define_mode_iterator VI_VXE3 [V1QI V2QI V4QI V8QI V16QI V1HI V2HI V4HI V8HI V1SI V2SI V4SI V1DI (V2DI "TARGET_VXE3")])
 (define_mode_iterator VI_QHS [V1QI V2QI V4QI V8QI V16QI V1HI V2HI V4HI V8HI V1SI V2SI V4SI])
@@ -219,6 +225,7 @@
 				(V1HI "V2HI") (V2HI "V4HI") (V4HI "V8HI") (V8HI "V16HI")
 				(V1SI "V2SI") (V2SI "V4SI") (V4SI "V8SI")
 				(V1DI "V2DI") (V2DI "V4DI")
+				(V1HF "V2HF") (V2HF "V4HF") (V4HF "V8HF") (V8HF "V16HF")
 				(V1SF "V2SF") (V2SF "V4SF") (V4SF "V8SF")
 				(V1DF "V2DF") (V2DF "V4DF")])
 
@@ -252,7 +259,6 @@
 ; Comparison operators on int and fp compares which are directly
 ; supported by the HW.
 (define_code_iterator VICMP_HW_OP [eq gt gtu])
-(define_code_iterator VICMP_HW_OP2 [gt gtu])
 ; For int insn_cmp_op can be used in the insn name as well as in the asm output.
 (define_code_attr insn_cmp_op [(eq "eq") (gt "h") (gtu "hl") (ge "he")])
 
@@ -431,7 +437,8 @@
    sth\t%1,%0
    sthy\t%1,%0
    sthrl\t%1,%0"
-  [(set_attr "op_type"      "VRR,VRS,VRS,VRX,VRX,VRI,VRI,VRI,VRI,VRI,RR,SIL,SIL,RI,RI,RX,RXY,RIL,RX,RXY,RIL")])
+  [(set_attr "op_type"      "VRR,VRS,VRS,VRX,VRX,VRI,VRI,VRI,VRI,VRI,RR,SIL,SIL,RI,RI,RX,RXY,RIL,RX,RXY,RIL")
+   (set_attr "relative_long" "*,*,*,*,*,*,*,*,*,*,*,*,*,*,*,*,*,yes,*,*,yes")])
 
 (define_insn "mov<mode>"
   [(set (match_operand:V_32 0 "nonimmediate_operand" "=f,f,f,R,T,v,v,d,v,R,  f,  v,  v,  v,  v,  v,  Q,  Q,  d,  d,d,d,d,d,R,T,b")
@@ -466,7 +473,9 @@
    sty\t%1,%0
    strl\t%1,%0"
   [(set_attr "op_type" "RR,RXE,RXY,RX,RXY,VRR,VRS,VRS,VRX,VRX,RRE,VRI,VRI,VRI,VRI,VRI,SIL,SIL,RI,RI,
-                        RIL,RR,RX,RXY,RX,RXY,RIL")])
+                        RIL,RR,RX,RXY,RX,RXY,RIL")
+   (set_attr "relative_long" "*,*,*,*,*,*,*,*,*,*,*,*,*,*,*,*,*,*,*,*,
+                              yes,*,*,*,*,*,yes")])
 
 (define_insn "mov<mode>"
   [(set (match_operand:V_64 0 "nonimmediate_operand"
@@ -502,8 +511,10 @@
    lg\t%0,%1
    stg\t%1,%0
    stgrl\t%1,%0"
-  [(set_attr "op_type" "RRE,RX,RXY,RX,RXY,VRR,VRS,VRS,VRX,VRX,RRE,VRI,VRI,VRI,VRI,VRI,
-                        SIL,SIL,RI,RI,RRE,RRE,RIL,RR,RXY,RXY,RIL")])
+  [(set_attr "op_type" "RR,RX,RXY,RX,RXY,VRR,VRS,VRS,VRX,VRX,RRE,VRI,VRI,VRI,VRI,VRI,
+                        SIL,SIL,RI,RI,RRE,RRE,RIL,RRE,RXY,RXY,RIL")
+   (set_attr "relative_long" "*,*,*,*,*,*,*,*,*,*,*,*,*,*,*,*,*,*,*,*,
+                              *,*,yes,*,*,*,yes")])
 
 
 ; vec_load_lanes?
@@ -809,14 +820,25 @@
    #"
   [(set_attr "op_type" "VRX,VRI,VRI,*")])
 
-; vlbrreph, vlbrrepf, vlbrrepg
+; vlbrrepf, vlbrrepg
 (define_insn "*vec_splats_bswap_vec<mode>"
-  [(set (match_operand:V_HW_HSD                           0 "register_operand"        "=v")
-	(bswap:V_HW_HSD
-	 (vec_duplicate:V_HW_HSD (match_operand:<non_vec> 1 "memory_operand"           "R"))))
-   (use (match_operand:V16QI                              2 "permute_pattern_operand"  "X"))]
+  [(set (match_operand:V_HW_SD                           0 "register_operand"        "=v")
+	(bswap:V_HW_SD
+	 (vec_duplicate:V_HW_SD (match_operand:<non_vec> 1 "memory_operand"           "R"))))
+   (use (match_operand:V16QI                             2 "permute_pattern_operand"  "X"))]
   "TARGET_VXE2"
   "vlbrrep<bhfgq>\t%v0,%1"
+  [(set_attr "op_type" "VRX")])
+
+; bswapv8hi does not emit a permutation vector, so this variant has
+; no (use ...) operand.
+; vlbrreph
+(define_insn "*vec_splats_bswap_vecv8hi"
+  [(set (match_operand:V8HI                    0 "register_operand" "=v")
+	(bswap:V8HI
+	 (vec_duplicate:V8HI (match_operand:HI 1 "memory_operand"    "R"))))]
+  "TARGET_VXE2"
+  "vlbrreph\t%v0,%1"
   [(set_attr "op_type" "VRX")])
 
 ; Why do we need both? Shouldn't there be a canonical form?
@@ -832,16 +854,28 @@
 ; A TFmode operand resides in FPR register pairs while V1TF is in a
 ; single vector register.
 (define_insn "*vec_tf_to_v1tf_fpr"
-  [(set (match_operand:V1TF                   0 "nonimmediate_operand" "=v,v,R,v,v")
+  [(set (match_operand:V1TF                   0 "nonimmediate_operand" "=v,v,o,v,v")
 	(vec_duplicate:V1TF (match_operand:TF 1 "general_operand"       "f,R,f,G,d")))]
   "TARGET_VX && !TARGET_VXE"
   "@
    vmrhg\t%v0,%1,%N1
    vl\t%v0,%1%A1
-   vst\t%v1,%0%A0
+   #
    vzero\t%v0
    vlvgp\t%v0,%1,%N1"
-  [(set_attr "op_type" "VRR,VRX,VRX,VRI,VRR")])
+  [(set_attr "op_type" "VRR,VRX,*,VRI,VRR")])
+
+; TF mode values reside in FPR pairs on z13 which means two stores are
+; required.  Delegate to *movtf_64.
+(define_split
+  [(set (match_operand:V1TF                   0 "memory_operand")
+	(vec_duplicate:V1TF (match_operand:TF 1 "register_operand")))]
+  "reload_completed
+   && TARGET_VX && !TARGET_VXE
+   && offsettable_memref_p (operands[0])
+   && FP_REG_P (operands[1])"
+  [(set (match_dup 2) (match_dup 1))]
+  "operands[2] = adjust_address_nv (operands[0], TFmode, 0);")
 
 ; Both TFmode and V1TFmode operands reside in vector registers.
 (define_insn "*vec_tf_to_v1tf_vr"
@@ -1030,10 +1064,10 @@
   [(set_attr "op_type" "VRR")])
 
 (define_insn "*vmrhh"
-  [(set (match_operand:V8HI                     0 "register_operand" "=v")
-        (vec_select:V8HI
-	  (vec_concat:V16HI (match_operand:V8HI 1 "register_operand"  "v")
-			    (match_operand:V8HI 2 "register_operand"  "v"))
+  [(set (match_operand:V_HW_H                              0 "register_operand" "=v")
+        (vec_select:V_HW_H
+	  (vec_concat:<vec_2x_nelts> (match_operand:V_HW_H 1 "register_operand"  "v")
+				     (match_operand:V_HW_H 2 "register_operand"  "v"))
 	  (parallel [(const_int 0) (const_int 8)
 		     (const_int 1) (const_int 9)
 		     (const_int 2) (const_int 10)
@@ -1043,10 +1077,10 @@
   [(set_attr "op_type" "VRR")])
 
 (define_insn "*vmrlh"
-  [(set (match_operand:V8HI                     0 "register_operand" "=v")
-        (vec_select:V8HI
-	  (vec_concat:V16HI (match_operand:V8HI 1 "register_operand"  "v")
-			    (match_operand:V8HI 2 "register_operand"  "v"))
+  [(set (match_operand:V_HW_H                              0 "register_operand" "=v")
+        (vec_select:V_HW_H
+	  (vec_concat:<vec_2x_nelts> (match_operand:V_HW_H 1 "register_operand"  "v")
+				     (match_operand:V_HW_H 2 "register_operand"  "v"))
 	  (parallel [(const_int 4) (const_int 12)
 		     (const_int 5) (const_int 13)
 		     (const_int 6) (const_int 14)
@@ -1203,12 +1237,12 @@
   [(set_attr "cpu_facility" "*,vxe2,vxe2")
    (set_attr "op_type" "*,VRX,VRX")])
 
-;; VECTOR REVERSE ELEMENTS V8HI
+;; VECTOR REVERSE ELEMENTS V8HI / V8HF
 
-(define_insn_and_split "eltswapv8hi"
-  [(set (match_operand:V8HI  0 "nonimmediate_operand" "=v,R,v")
-	(vec_select:V8HI
-	 (match_operand:V8HI 1 "nonimmediate_operand"  "v,v,R")
+(define_insn_and_split "eltswap<mode>"
+  [(set (match_operand:V_HW_H  0 "nonimmediate_operand" "=v,R,v")
+	(vec_select:V_HW_H
+	 (match_operand:V_HW_H 1 "nonimmediate_operand"  "v,v,R")
 	 (parallel [(const_int 7)
 		    (const_int 6)
 		    (const_int 5)
@@ -1242,7 +1276,7 @@
 	 (match_dup 3)
 	 (const_int 16)))
    (set (match_dup 0)
-	(subreg:V8HI (match_dup 3) 0))]
+	(subreg:<MODE> (match_dup 3) 0))]
   ""
   [(set_attr "cpu_facility" "*,vxe2,vxe2")
    (set_attr "op_type" "*,VRX,VRX")])
@@ -1615,20 +1649,38 @@
 ; Count leading zeros
 ; vclzb, vclzh, vclzf, vclzg, vclzq
 (define_insn "clz<mode>2"
-  [(set (match_operand:VT_VXE3              0 "register_operand" "=v")
-	(clz:VT_VXE3 (match_operand:VT_VXE3 1 "register_operand"  "v")))]
+  [(set (match_operand:VIT_VXE3_NO_TI                     0 "register_operand" "=v")
+	(clz:VIT_VXE3_NO_TI (match_operand:VIT_VXE3_NO_TI 1 "register_operand"  "v")))]
   "TARGET_VX"
   "vclz<bhfgq>\t%v0,%v1"
   [(set_attr "op_type" "VRR")])
 
+(define_expand "clzti2"
+  [(set (match_dup 2)
+	(clz:V1TI (subreg:V1TI (match_operand:TI 1 "register_operand") 0)))
+   (set (match_operand:SI 0 "register_operand")
+	(vec_select:SI (subreg:V4SI (match_dup 2) 0)
+		       (parallel [(const_int 3)])))]
+  "TARGET_VXE3"
+  "operands[2] = gen_reg_rtx (V1TImode);")
+
 ; Count trailing zeros
 ; vctzb, vctzh, vctzf, vctzg, vctzq
 (define_insn "ctz<mode>2"
-  [(set (match_operand:VT_VXE3              0 "register_operand" "=v")
-	(ctz:VT_VXE3 (match_operand:VT_VXE3 1 "register_operand"  "v")))]
+  [(set (match_operand:VIT_VXE3_NO_TI                     0 "register_operand" "=v")
+	(ctz:VIT_VXE3_NO_TI (match_operand:VIT_VXE3_NO_TI 1 "register_operand"  "v")))]
   "TARGET_VX"
   "vctz<bhfgq>\t%v0,%v1"
   [(set_attr "op_type" "VRR")])
+
+(define_expand "ctzti2"
+  [(set (match_dup 2)
+	(ctz:V1TI (subreg:V1TI (match_operand:TI 1 "register_operand") 0)))
+   (set (match_operand:SI 0 "register_operand")
+	(vec_select:SI (subreg:V4SI (match_dup 2) 0)
+		       (parallel [(const_int 3)])))]
+  "TARGET_VXE3"
+  "operands[2] = gen_reg_rtx (V1TImode);")
 
 
 
@@ -2020,6 +2072,17 @@
    operands[5] = s390_expand_merge_perm_const (<vec_double>mode, true);
  })
 
+; vmalb, vmalhw, vmalf, vmalg, vmalq
+(define_insn "*vmal<mode>"
+  [(set (match_operand:VIT_VXE3_DT                    0 "register_operand" "=v")
+	(plus:VIT_VXE3_DT (mult:VIT_VXE3_DT
+			   (match_operand:VIT_VXE3_DT 1 "register_operand"  "v")
+			   (match_operand:VIT_VXE3_DT 2 "general_operand"   "v"))
+			  (match_operand:VIT_VXE3_DT  3 "general_operand"   "v")))]
+  "TARGET_VX"
+  "vmal<bhfgq><w>\t%v0,%v1,%v2,%v3"
+  [(set_attr "op_type" "VRR")])
+
 ; vec_widen_ushiftl_hi
 ; vec_widen_ushiftl_lo
 ; vec_widen_sshiftl_hi
@@ -2205,7 +2268,7 @@
   [(set (match_operand:V2DF            0 "register_operand" "=v")
 	(smax:V2DF (match_operand:V2DF 1 "register_operand"  "v")
 		   (match_operand:V2DF 2 "register_operand"  "v")))]
-  "TARGET_VX && !TARGET_VXE"
+  "TARGET_VX && !TARGET_VXE && can_create_pseudo_p ()"
   "#"
   "&& 1"
   [(set (match_dup 3)
@@ -2241,7 +2304,7 @@
   [(set (match_operand:V2DF            0 "register_operand" "=v")
 	(smin:V2DF (match_operand:V2DF 1 "register_operand"  "v")
 		   (match_operand:V2DF 2 "register_operand"  "v")))]
-  "TARGET_VX && !TARGET_VXE"
+  "TARGET_VX && !TARGET_VXE && can_create_pseudo_p ()"
   "#"
   "&& 1"
   [(set (match_dup 3)
@@ -2309,9 +2372,9 @@
   [(set (match_operand:VI_HW_T             0 "register_operand" "=v")
 	(eq:VI_HW_T (match_operand:VI_HW_T 1 "register_operand"  "v")
 		    (match_operand:VI_HW_T 2 "register_operand"  "v")))]
-  "TARGET_VX && !TARGET_VXE3"
+  "TARGET_VX && !TARGET_VXE3 && can_create_pseudo_p ()"
   "#"
-  "&& can_create_pseudo_p ()"
+  "&& 1"
   [(set (match_dup 3)
 	(eq:V2DI (match_dup 1) (match_dup 2)))
    (set (match_dup 4)
@@ -2331,9 +2394,9 @@
   [(set (match_operand:VI_HW_T             0 "register_operand" "=v")
 	(gt:VI_HW_T (match_operand:VI_HW_T 1 "register_operand"  "v")
 		    (match_operand:VI_HW_T 2 "register_operand"  "v")))]
-  "TARGET_VX && !TARGET_VXE3"
+  "TARGET_VX && !TARGET_VXE3 && can_create_pseudo_p ()"
   "#"
-  "&& can_create_pseudo_p ()"
+  "&& 1"
   [(set (match_dup 3)
 	(gt:V2DI (match_dup 1) (match_dup 2)))
    (set (match_dup 4)
@@ -2365,9 +2428,9 @@
   [(set (match_operand:VI_HW_T              0 "register_operand" "=v")
 	(gtu:VI_HW_T (match_operand:VI_HW_T 1 "register_operand"  "v")
 		     (match_operand:VI_HW_T 2 "register_operand"  "v")))]
-  "TARGET_VX && !TARGET_VXE3"
+  "TARGET_VX && !TARGET_VXE3 && can_create_pseudo_p ()"
   "#"
-  "&& can_create_pseudo_p ()"
+  "&& 1"
   [(set (match_dup 3)
 	(gtu:V2DI (match_dup 1) (match_dup 2)))
    (set (match_dup 4)
@@ -2658,7 +2721,11 @@
     return "vfeez<bhfgq>s\t%v0,%v1,%v2";
   return "vfee<bhfgq>s\t%v0,%v1,%v2";
 }
-  [(set_attr "op_type" "VRR")])
+  [(set_attr "op_type" "VRR")
+   (set (attr "mnemonic")
+	(if_then_else (match_test "UINTVAL (operands[3]) & VSTRING_FLAG_ZS")
+		      (const_string "vfeez<bhfgq>s")
+		      (const_string "vfee<bhfgq>s")))])
 
 ; vfenebs, vfenehs, vfenefs
 ; vfenezbs, vfenezhs, vfenezfs
@@ -2684,7 +2751,11 @@
     return "vfenez<bhfgq>s\t%v0,%v1,%v2";
   return "vfene<bhfgq>s\t%v0,%v1,%v2";
 }
-  [(set_attr "op_type" "VRR")])
+  [(set_attr "op_type" "VRR")
+   (set (attr "mnemonic")
+	(if_then_else (match_test "UINTVAL (operands[3]) & VSTRING_FLAG_ZS")
+		      (const_string "vfenez<bhfgq>s")
+		      (const_string "vfene<bhfgq>s")))])
 
 
 ; Vector select
@@ -3479,9 +3550,25 @@
      (use (match_dup 2))])]
   "TARGET_VX"
 {
-  static const char p[4][16] =
-    { { 1,  0,  3,  2,  5,  4,  7, 6, 9,  8,  11, 10, 13, 12, 15, 14 },   /* H */
-      { 3,  2,  1,  0,  7,  6,  5, 4, 11, 10, 9,  8,  15, 14, 13, 12 },   /* S */
+  /* For halfwords a byte-swap is a rotate by 8 bits.  */
+  if (<MODE>mode == V8HImode)
+    {
+      /* With VXE2, the memory instructions vlbrh and vstbrh are available
+	 (the reg-reg case uses verllh).  */
+      if (TARGET_VXE2)
+	emit_insn (gen_bswapv8hi_vxe2 (operands[0], operands[1]));
+      else
+	{
+	  rtx in = force_reg (V8HImode, operands[1]);
+	  rtx out = gen_reg_rtx (V8HImode);
+	  emit_insn (gen_rotlv8hi3 (out, in, GEN_INT (8)));
+	  emit_move_insn (operands[0], out);
+	}
+      DONE;
+    }
+
+  static const char p[3][16] =
+    { { 3,  2,  1,  0,  7,  6,  5, 4, 11, 10, 9,  8,  15, 14, 13, 12 },   /* S */
       { 7,  6,  5,  4,  3,  2,  1, 0, 15, 14, 13, 12, 11, 10, 9,  8  },   /* D */
       { 15, 14, 13, 12, 11, 10, 9, 8, 7,  6,  5,  4,  3,  2,  1,  0  } }; /* T */
   const char *perm;
@@ -3489,10 +3576,9 @@
 
   switch (GET_MODE_SIZE (GET_MODE_INNER (<MODE>mode)))
     {
-    case 2: perm = p[0]; break;
-    case 4: perm = p[1]; break;
-    case 8: perm = p[2]; break;
-    case 16: perm = p[3]; break;
+    case 4: perm = p[0]; break;
+    case 8: perm = p[1]; break;
+    case 16: perm = p[2]; break;
     default: gcc_unreachable ();
     }
   for (int i = 0; i < 16; i++)
@@ -3516,6 +3602,17 @@
     }
 })
 
+; verllh, vlbrh, vstbrh
+(define_insn "bswapv8hi_vxe2"
+  [(set (match_operand:V8HI             0 "nonimmediate_operand" "=v,v,R")
+	(bswap:V8HI (match_operand:V8HI 1 "nonimmediate_operand"  "v,R,v")))]
+  "TARGET_VXE2"
+  "@
+   verllh\t%v0,%v1,8
+   vlbrh\t%v0,%1
+   vstbrh\t%v1,%0"
+  [(set_attr "op_type" "VRS,VRX,VRX")])
+
 ; Switching late to the reg-reg variant requires the vector permute
 ; pattern to be pushed into literal pool and allocating a vector
 ; register to load it into.  We rely on both being provided by LRA
@@ -3523,16 +3620,16 @@
 
 ; permute_pattern_operand: general_operand would reject the permute
 ; pattern constants since these are not accepted by
-; s390_legimitate_constant_p
+; s390_legitimate_constant_p
 
 ; ^R: Prevent these alternatives from being chosen if it would require
 ; pushing the operand into memory first
 
-; vlbrh, vlbrf, vlbrg, vlbrq, vstbrh, vstbrf, vstbrg, vstbrq
+; vlbrf, vlbrg, vlbrq, vstbrf, vstbrg, vstbrq
 (define_insn_and_split "*bswap<mode>"
-  [(set (match_operand:VT_HW_HSDT                   0 "nonimmediate_operand"    "=v, v,^R")
-	(bswap:VT_HW_HSDT (match_operand:VT_HW_HSDT 1 "nonimmediate_operand"     "v,^R, v")))
-   (use (match_operand:V16QI                        2 "permute_pattern_operand"  "v, X, X"))]
+  [(set (match_operand:VT_HW_SDT                  0 "nonimmediate_operand"    "=v, v,^R")
+	(bswap:VT_HW_SDT (match_operand:VT_HW_SDT 1 "nonimmediate_operand"     "v,^R, v")))
+   (use (match_operand:V16QI                      2 "permute_pattern_operand"  "v, X, X"))]
   "TARGET_VXE2"
   "@
    #
@@ -3542,7 +3639,7 @@
    && !memory_operand (operands[0], <MODE>mode)
    && !memory_operand (operands[1], <MODE>mode)"
   [(set (match_dup 0)
-	(subreg:VT_HW_HSDT
+	(subreg:VT_HW_SDT
 	 (unspec:V16QI [(subreg:V16QI (match_dup 1) 0)
 			(subreg:V16QI (match_dup 1) 0)
 			(match_dup 2)]
@@ -3550,9 +3647,10 @@
   ""
   [(set_attr "op_type"      "*,VRX,VRX")])
 
+; The halfword variant is handled by bswapv8hi_vxe2.
 (define_insn "*vstbr<mode>"
-  [(set (match_operand:VI_HW_HSDT                   0 "memory_operand"  "=R")
-	(bswap:VI_HW_HSDT (match_operand:VI_HW_HSDT 1 "register_operand" "v")))]
+  [(set (match_operand:VI_HW_SDT                  0 "memory_operand"  "=R")
+	(bswap:VI_HW_SDT (match_operand:VI_HW_SDT 1 "register_operand" "v")))]
   "TARGET_VXE2"
   "vstbr<bhfgq>\t%v1,%0"
   [(set_attr "op_type" "VRX")])
@@ -3770,7 +3868,7 @@
 	(unspec:V2DF [(match_dup 1) (match_dup 2) (const_int 4)] REDUC_FMINMAX))
    (set (match_operand:DF 0 "register_operand" "")
 	(vec_select:DF (match_dup 3) (parallel [(const_int 0)])))]
-  "TARGET_VX && !flag_trapping_math"
+  "TARGET_VXE && !flag_trapping_math"
 {
   operands[2] = gen_reg_rtx (V2DFmode);
   operands[3] = gen_reg_rtx (V2DFmode);
