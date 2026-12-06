@@ -4091,8 +4091,9 @@ level_name:     LEVEL ctx_name
                   if( !namcpy(@ctx_name, field.name, $2) ) YYERROR;
 
                   if( 0 == strcasecmp(field.name, "errno") ) {
-                    warn_msg(@ctx_name, "%<errno%> does not refer to the C variable, "
-                             "see posix-errno function");
+                      cbl_message(@ctx_name, ParErrno,
+                                  "%<errno%> does not refer to the C variable, "
+                                  "see posix-errno function");
                   }
 
                   $$ = field_add(@$, &field);
@@ -4499,6 +4500,10 @@ data_descr1:    level_name
 
                   // Set Packed-Decimal capacity
                   if( $field->type == FldPacked ) {
+                    if( ! ($data_clauses & picture_clause_e) ) {
+                      error_msg(@field, "%qs requires PICTURE clause",
+                                cbl_field_type_name($field->type));
+                    }
                     // COMP-6 is like COMP-3 but with no sign nybble.  The
                     // code in type_capacity assumes a sign nybble.
                     auto one_less = $field->has_attr(separate_e) ? 1 : 0;
@@ -6154,9 +6159,26 @@ add_body:       sum TO rnames
                 }
         |       CORRESPONDING sum TO rnames
                 {
+                  bool valid = true;
+                  const auto& src = $sum->refers.front();
+                  const auto& tgt = rhs.front().refer;
+                  if( is_literal(src.field) ) {
+                    error_msg(src.loc, "syntax error, unexpected numeric literal");
+                    valid = false;
+                  } else if( src.field->type != FldGroup ) {
+                    error_msg(src.loc, "%s does not name a group", src.name());
+                    valid = false;
+                  }
+                  if( tgt.field->type != FldGroup ) {
+                    error_msg(tgt.loc, "%s does not name a group", tgt.name());
+                    valid = false;
+                  }
+                  if( !valid ) {
+                    rhs.clear();
+                    YYERROR;
+                  }
                   corresponding_fields_t pairs =
-                    corresponding_arith_fields( $sum->refers.front().field,
-                                                rhs.front().refer.field );
+                    corresponding_arith_fields( src.field, tgt.field );
                     if( pairs.empty() ) {
                       cbl_message( @$, ParNoCorrespondingW,
                                    "%s and %s have no corresponding fields",
@@ -6168,6 +6190,10 @@ add_body:       sum TO rnames
                   $$ = new arith_t(@sum, corresponding_e, *$sum);
                   $$->tgts.push_front(rhs.front());
                   $$->locs.tgts = @rnames;
+                  if( !pairs.empty() ) {
+                    save_subscripts($$->A.front());
+                    save_subscripts($$->tgts.front().refer);
+                  }
                   // use arith_t functor to populate A and tgts
                   *$$ = std::for_each( pairs.begin(), pairs.end(), *$$ );
                   $$->A.pop_front();
@@ -6348,6 +6374,20 @@ compute_expr:   _EQ expr {
                   if( $1[0] == 'E' ) { // lexer found EQUALS keyword
                     dialect_ok(@1, IbmEqualAssignE,
                                "EQUAL as assignment operator" );
+                  }
+                  bool valid = true;
+                  for( const auto& op : $expr->as_deque() ) {
+                    if( op.term.field && !is_numeric(op.term.field) ) {
+                      error_msg(op.term.loc, "%qs (%s) is not numeric",
+                                nice_name_of(op.term.field),
+                                cbl_field_type_name(op.term.field->type));
+                      valid = false;
+                    }
+                  }
+                  if( !valid ) {
+                    $expr->reset();
+                    rhs.clear();
+                    YYERROR;
                   }
                   current.compute_begin();
                   $$ = $expr;
@@ -6847,10 +6887,7 @@ simple_cond:    kind_of_name
                   $$ = new_reference(new_temporary(FldConditional));
                   relop_t op = static_cast<relop_t>($op);
                   cbl_field_t *zero = constant_of(constant_index(ZERO));
-                  if( $1->field->type == FldPointer ) {
-                    error_msg(@cexpr, "cannot compare %qs (%s) to zero",
-                              nice_name_of($1->field),
-                              cbl_field_type_name($1->field->type));
+                  if( !valid_sign_condition(@cexpr, *$cexpr) ) {
                     YYERROR;
                   }
                   ast_relop(@$, $$->cond(), *$1, op, zero);
@@ -6875,7 +6912,12 @@ kind_of_name:   cexpr might_be variable_type
                   enum classify_t type = classify_of($3);
                   assert(type != ClassInvalidType );
 
-                  parser_classify( $$, *$1, type );
+                  auto operand = $1;
+                  if( !valid_class_condition(@1, *operand, type) ) {
+                    YYERROR;
+                  }
+
+                  parser_classify( $$, *operand, type );
                   if( $2 == NOT ) {
                     parser_logop($$, NULL, not_op, $$);
                   }
@@ -7114,7 +7156,10 @@ value:          value POW factor
                   $$ = &$1->push_op('^', *$3);
                 }
         |       '-' value[operand]  %prec NEG { $$ = &$operand->push_op('!'); }
-        |       '+' factor          %prec NEG { $$ = $2;}
+        |       '+' factor          %prec NEG {
+                  $$ = $2;
+                  $$->mark_arithmetic_expression();
+                }
         |       factor
                 ;
 
@@ -7292,6 +7337,9 @@ eval_obj_col:    ANY {
 			     relop_str(op), ev.subject_count());
 		    YYERROR;
 		  }
+                  if( !valid_sign_condition(@1, *ev.subject_reference()) ) {
+                    YYERROR;
+                  }
 		  ev.decide(op, zero, false);
                 }
 	|	bool_expr {
@@ -8044,7 +8092,10 @@ sum:                num_operand     { $$ = new refer_list_t($num_operand); }
                 ;
 
 num_operand:    scalar
-        |       signed_literal { $$ = new_reference($1); }
+        |       signed_literal {
+                  $$ = new_reference($1);
+                  $$->loc = @1;
+                }
         |       function_call
                 ;
 
@@ -8839,9 +8890,26 @@ subtract_body:  sum FROM rnames
                 }
         |       CORRESPONDING sum FROM rnames
                 {
+                  bool valid = true;
+                  const auto& src = $sum->refers.front();
+                  const auto& tgt = rhs.front().refer;
+                  if( is_literal(src.field) ) {
+                    error_msg(src.loc, "syntax error, unexpected numeric literal");
+                    valid = false;
+                  } else if( src.field->type != FldGroup ) {
+                    error_msg(src.loc, "%s does not name a group", src.name());
+                    valid = false;
+                  }
+                  if( tgt.field->type != FldGroup ) {
+                    error_msg(tgt.loc, "%s does not name a group", tgt.name());
+                    valid = false;
+                  }
+                  if( !valid ) {
+                    rhs.clear();
+                    YYERROR;
+                  }
                   corresponding_fields_t pairs =
-                    corresponding_arith_fields( $sum->refers.front().field,
-                                                rhs.front().refer.field );
+                    corresponding_arith_fields( src.field, tgt.field );
                     if( pairs.empty() ) {
                       cbl_message(@$, ParNoCorrespondingW,
                                   "%qs and %qs have no corresponding fields",
@@ -8853,6 +8921,10 @@ subtract_body:  sum FROM rnames
                   $$ = new arith_t(@sum, corresponding_e, *$sum);
                   $$->tgts.push_front(rhs.front());
                   $$->locs.tgts = @rnames;
+                  if( !pairs.empty() ) {
+                    save_subscripts($$->A.front());
+                    save_subscripts($$->tgts.front().refer);
+                  }
                   // use arith_t functor to populate A and tgts
                   *$$ = std::for_each( pairs.begin(), pairs.end(), *$$ );
                   $$->A.pop_front();
@@ -9195,8 +9267,11 @@ write_body:     write_what[field] advance_when[when] advancing
                     YYERROR;
                   }
 		  cbl_refer_t lines;
+                  bool after = false;
                   switch(file->org) {
                   case file_sequential_e:
+                    after = true;
+                    lines.field = literally_zero;
                     break;
                   case file_line_sequential_e:
                     lines.field = literally_one;
@@ -9206,7 +9281,7 @@ write_body:     write_what[field] advance_when[when] advancing
                   case file_relative_e:
                     break;
                   }
-                  $$ = file_write_args.init( file, $field, false, &lines );
+                  $$ = file_write_args.init( file, $field, after, &lines );
                 }
                 ;
 write_what:     file_record FROM alpha_val[input]
@@ -9726,9 +9801,7 @@ set:            SET set_tgts[tgts] TO set_operand[src]
                   statement_begin(@1, SET);
                   list<cbl_num_result_t>& tgts = $tgts->targets;
 
-                  for( auto p = tgts.begin(); p != tgts.end(); p++ ) {
-                    parser_add2( *p, *$src );
-                  }
+                  parser_adjust_indices(tgts, *$src, false);
                   delete $tgts;
                 }
         |       SET set_tgts[tgts] DOWN BY num_operand[src]
@@ -9736,9 +9809,7 @@ set:            SET set_tgts[tgts] TO set_operand[src]
                   statement_begin(@1, SET);
                   list<cbl_num_result_t>& tgts = $tgts->targets;
 
-                  for( auto p = tgts.begin(); p != tgts.end(); p++ ) {
-                    parser_subtract2( *p, *$src );
-                  }
+                  parser_adjust_indices(tgts, *$src, true);
                   delete $tgts;
                 }
         |       SET ENVIRONMENT envar TO alpha_val[scalar]
@@ -9888,7 +9959,18 @@ search_1_body:  name[table] search_varying[varying]
                   cbl_label_t *name = label_add( LblSearch,
                                                  label_name, @1.first_line );
 		  auto varying($varying);
-                  if( index == varying ) varying = NULL;
+                  // An associated VARYING index selects the search index.
+                  // Other VARYING items advance alongside the primary index.
+                  if( varying ) {
+                    const auto& indexes = $table->occurs.indexes;
+                    for( size_t i = 0; i < indexes.nfield; ++i ) {
+                      if( varying == cbl_field_of(symbol_at(indexes.fields[i])) ) {
+                        index = varying;
+                        varying = NULL;
+                        break;
+                      }
+                    }
+                  }
                   parser_lsearch_start( name, $table, index, varying );
                   search_alloc(name);
                 }
@@ -11119,6 +11201,10 @@ end_string:     %empty %prec LITERAL
 string_body:    str_delimiteds[inputs] str_into[into]
                 {
                   statement_begin(@$, STRING_kw);
+                  if( $into.first->is_refmod_reference() ) {
+                    dialect_ok($into.first->loc, IbmRefmod,
+                               "reference-modified target");
+                  }
                   $$.inputs = $inputs;
                   $$.into = $into;
                 }
@@ -11506,6 +11592,11 @@ intrinsic:      function_udf
         |       CHAR  '(' cexpr[r1] ')' {
                   location_set(@1);
                   $$ = new_alphanumeric("CHAR");
+                  if( ! intrinsic_call_1($$, CHAR, $r1, @r1)) YYERROR;
+                }
+        |       CHAR_NATIONAL  '(' cexpr[r1] ')' {
+                  location_set(@1);
+                  $$ = new_alphanumeric("CHAR_NATIONAL", current_encoding('N'));
                   if( ! intrinsic_call_1($$, CHAR, $r1, @r1)) YYERROR;
                 }
                 /* convert formulations:
@@ -12255,7 +12346,7 @@ intrinsic0:     CURRENT_DATE {
 intrinsic_I:    BOOLEAN_OF_INTEGER     { $$ = BOOLEAN_OF_INTEGER;
 		  cbl_unimplemented("BOOLEAN-OF-INTEGER");
 		}
-        |       CHAR_NATIONAL          { $$ = CHAR_NATIONAL; }
+//        |       CHAR_NATIONAL          { $$ = CHAR_NATIONAL; }
         |       DATE_OF_INTEGER        { $$ = DATE_OF_INTEGER; }
         |       DAY_OF_INTEGER         { $$ = DAY_OF_INTEGER; }
         |       FACTORIAL              { $$ = FACTORIAL; }
@@ -13895,7 +13986,8 @@ ast_op_t:: op_ok( const cbl_loc_t& loc, char op, const ast_op_t *rhstack )
       }
     }
 
-    error_msg(loc, "%qs is not numeric", rhs.field->name);
+    error_msg(loc, "%qs (%s) is not numeric",
+              nice_name_of(rhs.field), cbl_field_type_name(rhs.field->type));
     return false;
   }
   return true;
@@ -13929,7 +14021,7 @@ ast_relop( const cbl_loc_t& loc, cbl_field_t *tgt,
 
 static void
 ast_add( arith_t *arith ) {
-  arith->numeric_ok();
+  if( !arith->numeric_ok(true) ) return;
   size_t nC = arith->tgts.size(), nA = arith->A.size();
   std::vector <cbl_num_result_t> C(nC);
   cbl_num_result_t *pC;
@@ -13947,7 +14039,7 @@ ast_add( arith_t *arith ) {
 
 static bool
 ast_subtract( arith_t *arith ) {
-  arith->numeric_ok();
+  if( !arith->numeric_ok(true) ) return false;
   size_t nC = arith->tgts.size(), nA = arith->A.size(), nB = arith->B.size();
   std::vector <cbl_refer_t> A(nA);
   std::vector <cbl_refer_t> B(nB);
@@ -13966,7 +14058,7 @@ ast_subtract( arith_t *arith ) {
 
 static bool
 ast_multiply( arith_t *arith ) {
-  arith->numeric_ok();
+  if( !arith->numeric_ok() ) return false;
   size_t nC = arith->tgts.size(), nA = arith->A.size(), nB = arith->B.size();
   std::vector <cbl_refer_t> A(nA);
   std::vector <cbl_refer_t> B(nB);
@@ -13985,7 +14077,7 @@ ast_multiply( arith_t *arith ) {
 
 static bool
 ast_divide( arith_t *arith ) {
-  arith->numeric_ok();
+  if( !arith->numeric_ok() ) return false;
   size_t nC = arith->tgts.size(), nA = arith->A.size(), nB = arith->B.size();
   std::vector <cbl_refer_t> A(nA);
   std::vector <cbl_refer_t> B(nB);
@@ -13995,7 +14087,6 @@ ast_divide( arith_t *arith ) {
   cbl_refer_t *pB = use_any(arith->B, B);
   cbl_num_result_t *pC = use_any(arith->tgts, C);
 
-  arith->numeric_ok();
   parser_divide( nC, pC, nA, pA, nB, pB, arith->remainder,
                  arith->on_error, arith->not_error );
 

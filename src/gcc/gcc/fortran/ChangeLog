@@ -1,3 +1,1001 @@
+2026-12-01  Harald Anlauf  <anlauf@gmx.de>
+
+	PR fortran/128682
+	* trans-array.cc (gfc_conv_expr_descriptor): For an array-valued
+	function of type character, the scalarizer already resolved the
+	string length.  There is no need to attempt to rederive it.
+
+2026-12-01  Jerry DeLisle  <jvdelisle@gcc.gnu.org>
+
+	PR fortran/128771
+	* class.cc (pdt_len_component): Rename to...
+	(gfc_pdt_len_component): ...this and make it extern.
+	(comp_is_finalizable, generate_finalization_wrapper): Adjust
+	calls.
+	* decl.cc (gfc_get_pdt_instance): Remove the charlens created
+	while building the instance from the undo list once it is
+	committed.
+	* gfortran.h (gfc_pdt_len_component): Declare.
+	* trans-decl.cc (gfc_get_symbol_decl): Give module variables of
+	PDT type a static initializer unless the type has storage that
+	depends on LEN parameters.
+
+2026-12-01  Paul Thomas  <pault@gcc.gnu.org>
+
+	PR fortran/82173
+	* trans-decl.cc (gfc_trans_deferred_vars): The requirements for
+	PDT component allocation is either the symbol having a spec
+	list or the type having PDT components.
+
+2026-12-01  Mikael Morin  <mikael@gcc.gnu.org>
+
+	PR fortran/122521
+	PR fortran/127384
+	* trans-descriptor.cc (gfc_set_descriptor_from_scalar_class): Add an
+	initialization of the element length with the size from the class
+	descriptor, and for CHARACTER dynamic types the string length.
+
+2026-12-01  Mikael Morin  <mikael@gcc.gnu.org>
+
+	PR fortran/122521
+	* trans-descriptor.cc (gfc_set_descriptor_from_scalar): Replace
+	inline code with call to set_descriptor_from_scalar.
+
+2026-12-01  Mikael Morin  <mikael@gcc.gnu.org>
+
+	PR fortran/122521
+	* trans-descriptor.cc (gfc_set_descriptor_from_scalar): Pass element
+	type to gfc_get_dtype_rank_type without redundantly unwrapping any
+	pointer type from it.
+	* trans-types.cc (gfc_get_dtype_rank_type): Also unwrap any
+	REFERENCE_TYPE.
+
+2026-12-01  Mikael Morin  <mikael@gcc.gnu.org>
+
+	PR fortran/122521
+	* trans-descriptor.cc (gfc_set_descriptor_from_scalar_class,
+	gfc_set_descriptor_from_scalar): Factor common code...
+	(set_descriptor_from_scalar): ... to this new function.
+
+2026-12-01  Mikael Morin  <mikael@gcc.gnu.org>
+
+	PR fortran/122521
+	* trans-descriptor.cc (is_polymorphic_ref): Add argument valptr_ref.
+	Set it to the value pointer reference found during the walk, if such
+	a reference was found.  Otherwise set it to a new reference to the
+	_data field of the class container reference.
+	(gfc_set_descriptor_from_scalar_class): Add a valptr_ref variable
+	and pass it to is_polymorphic_ref.  Don't check the input reference
+	type and don't create a new reference to the _data from the input.
+	Directly use the reference returned by is_polymorphic_ref instead.
+
+2026-12-01  Mikael Morin  <mikael@gcc.gnu.org>
+
+	PR fortran/122521
+	* trans-descriptor.cc (is_polymorphic_ref): New helper.
+	(gfc_set_descriptor_from_scalar_class): Find the class descriptor
+	ref and always pass its type to build the dtype value from.
+
+2026-12-01  Mikael Morin  <mikael@gcc.gnu.org>
+
+	PR fortran/122521
+	* trans-descriptor.cc: (gfc_set_descriptor_from_scalar_class): Don't
+	add a reference to the _data component if the base reference hasn't
+	class container type.
+
+2026-12-01  Mikael Morin  <mikael@gcc.gnu.org>
+
+	PR fortran/122521
+	* trans-descriptor.h (gfc_set_descriptor_from_scalar_class,
+	gfc_set_descriptor_from_scalar): Remove expression argument.
+	* trans-descriptor.cc (gfc_set_descriptor_from_scalar_class,
+	gfc_set_descriptor_from_scalar): Ditto.  Explicitly unwrap element
+	type if it's pointer-typed.  Use gfc_get_dtype_rank_type instead of
+	gfc_get_dtype.  Remove scalar descriptor type creation.
+	* trans-expr.cc (gfc_conv_derived_to_class,
+	gfc_conv_class_to_class): Update callers.
+
+2026-12-01  Mikael Morin  <mikael@gcc.gnu.org>
+
+	PR fortran/122521
+	* trans-descriptor.cc (gfc_build_dtype_constructor): Accept NULL
+	size argument.  Don't build any initialization of the elem_len field
+	if size is NULL.
+	* trans-types.cc (get_class_declared_type): New function.
+	(gfc_get_dtype_rank_type): Clear the size by default.  If the type
+	is a class container type, use the data target type to guess the
+	size, and don't set any size if it is void as in the scalar
+	unlimited polymorphic case.
+
+2026-11-30  Jerry DeLisle  <jvdelisle@gcc.gnu.org>
+
+	PR fortran/129176
+	* openmp.cc (gfc_resolve_do_iterator): Warn for a POINTER DO
+	variable privatized in an OpenMP construct.
+	(resolve_omp_do): Warn for a POINTER loop iteration variable,
+	except for TILE, UNROLL and generated loops.
+	* trans-openmp.cc (gfc_trans_omp_do): Make an ALLOCATABLE DO
+	variable of a collapsed SIMD loop lastprivate.
+
+2026-11-29  Jerry DeLisle  <jvdelisle@gcc.gnu.org>
+
+	PR fortran/128791
+	* trans-openmp.cc (gfc_trans_omp_do): Make the DO variable of a
+	collapsed SIMD loop lastprivate when the body sets it from a
+	separate counter.
+
+2026-11-26  Tobias Burnus  <tburnus@baylibre.com>
+
+	PR fortran/129067
+	* f95-lang.cc (LANG_HOOKS_OMP_POINTER_P): Define to
+	point to gfc_omp_pointer_p.
+	* openmp.cc (gfc_match_omp_clauses): For defaultmap clause,
+	fix error diagnostic and parse-and-sorry 'optional' modifier.
+	* trans-openmp.cc (gfc_omp_pointer_p): New.
+	(gfc_omp_scalar_p): Fix bug related to optional arguments.
+	* trans.h (gfc_omp_pointer_p): New prototype.
+
+2026-11-24  Jerry DeLisle  <jvdelisle@gcc.gnu.org>
+
+	PR fortran/45129
+	* gfortran.h (gfc_st_label): Add output_width_checked.
+	* invoke.texi (-Wformat-width): Document.
+	(-Wall): List -Wformat-width.
+	* io.cc (checking_width_only): New.
+	(next_char_not_space): Skip the tab warning when it is set.
+	(format_asterisk): Initialize output_width_checked.
+	(f_min_width, check_real_width): New.
+	(format_check_kind): New enum.
+	(check_format): Add a format_check_kind argument.  Skip the width
+	warnings for FMT_CHECK_DECL and the other warnings for
+	FMT_CHECK_WIDTH.  Warn with -Wformat-width when a D, E, EN, ES, F
+	or G field width on output is too small for its digits.
+	(check_format_string): Add a format_check_kind argument.  For
+	FMT_CHECK_WIDTH, suppress errors and skip the check for trailing
+	characters.
+	(gfc_match_format): Pass FMT_CHECK_DECL.
+	(gfc_resolve_dt): With -Wformat-width, recheck a labeled FORMAT
+	with FMT_CHECK_WIDTH the first time it is used for output.
+	* lang.opt (Wformat-width): New.
+
+2026-11-24  Jerry DeLisle  <jvdelisle@gcc.gnu.org>
+
+	PR fortran/128735
+	* trans-stmt.cc (trans_associate_var): Copy the class container of
+	a class array associate name back to the selector only for SELECT
+	RANK.
+
+2026-11-24  Jerry DeLisle  <jvdelisle@gcc.gnu.org>
+
+	PR fortran/128316
+	* parse.cc (accept_statement): For a labeled END statement after a
+	CONTAINS section, define the label in the host namespace with its
+	source location, for any host program unit.  Likewise for END
+	MODULE and END SUBMODULE.
+
+2026-11-24  Jerry DeLisle  <jvdelisle@gcc.gnu.org>
+
+	PR fortran/128976
+	* expr.cc (gfc_check_vardef_context): For INTENT(IN), test the
+	POINTER attribute of the dummy argument, which for a SELECT TYPE
+	temporary is the selector.
+
+2026-11-23  Jerry DeLisle  <jvdelisle@gcc.gnu.org>
+
+	PR fortran/128936
+	* resolve.cc (reset_array_ref_to_scalar): Clear the end and stride
+	after freeing them.
+	* simplify.cc (gfc_simplify_len): Keep the array references of the
+	base object for a LEN-parameter string component, resolve the
+	result and convert it to the requested kind.
+
+2026-11-22  Jerry DeLisle  <jvdelisle@gcc.gnu.org>
+
+	PR fortran/51284
+	* trans-expr.cc (gfc_maybe_dereference_var): Dereference a VALUE
+	dummy that gfc_value_dummy_passed_byref passes by reference.
+	(value_actual_shares_storage): New function.
+	(conv_class_value_arg): New function.
+	(conv_dummy_value): Pass a derived type with allocatable components
+	by reference to a copy of a variable, or to the temporary.  Pass the
+	copy of a PDT by reference when the dummy is.  Pass a null pointer
+	for an absent argument to a dummy passed by reference.
+	(gfc_conv_procedure_call): Use conv_class_value_arg for a scalar
+	CLASS dummy with VALUE, repackaging an element of a class array as a
+	class container.  Copy an intrinsic actual argument for a CLASS(*)
+	dummy with VALUE.
+	* trans-types.cc (gfc_value_dummy_passed_byref): New function.
+	(gfc_sym_type): Use it.
+	* trans-types.h (gfc_value_dummy_passed_byref): Declare.
+
+2026-11-22  Jerry DeLisle  <jvdelisle@gcc.gnu.org>
+
+	PR fortran/128856
+	* trans-expr.cc (gfc_conv_procedure_call): Increment
+	actual_arg_level while evaluating the arguments.  For a function
+	result not returned by reference, move the finalization of the
+	arguments to the post block.
+	* trans.cc (actual_arg_level): New.
+	(gfc_finalize_tree_expr): Do not skip a type with a
+	defined-assignment component for an actual argument.
+	* trans.h (actual_arg_level): Declare.
+
+2026-11-22  Jerry DeLisle  <jvdelisle@gcc.gnu.org>
+
+	* simplify.cc (gfc_simplify_is_contiguous): Return .false. for an
+	array section with a vector subscript.
+
+2026-11-22  Jerry DeLisle  <jvdelisle@gcc.gnu.org>
+
+	PR fortran/128833
+	* resolve.cc (generate_component_assignments): Do not give a scalar
+	temporary for the lhs the POINTER attribute.
+
+2026-11-21  Jerry DeLisle  <jvdelisle@gcc.gnu.org>
+
+	PR fortran/128478
+	* trans-expr.cc (conv_class_value_copy): New function.
+	(gfc_conv_expr_op): Use it to copy a parenthesized scalar CLASS
+	variable.
+	(gfc_conv_procedure_call): Do not copy or free the allocatable
+	components of the copy of a parenthesized scalar CLASS variable.
+	(gfc_conv_expr_reference): Keep the free of that copy in se->post.
+
+2026-11-21  Paul Thomas  <pault@gcc.gnu.org>
+
+	PR fortran/128886
+	* trans-expr.cc (gfc_trans_class_array_init_assign): The check
+	for a NULL rhs is needed for class PDTs as well as unlimited
+	polymorphis expressions.
+
+2026-11-21  Paul Thomas  <pault@gcc.gnu.org>
+
+	PR fortran/128876
+	* trans-decl.cc (gfc_trans_deferred_vars): Replace CLASS_DATA (
+	sym)->attr.pointer with CLASS_DATA (sym)->attr.class_pointer.
+	Delete CLASS_DATA (sym)->attr.pointer for dummies. The hidden
+	DECL_LANG_SPECIFIC declaration should be used for class objects
+	if it is available.
+
+2026-11-21  Paul Thomas  <pault@gcc.gnu.org>
+
+	PR fortran/128877
+	* decl.cc (gfc_trans_deferred_vars): Defer updating type and
+	simplification of component initalizers to the end of the loop.
+	Only update the typespec of the initializer to that of the
+	component if it is of unknown type or the same type.
+	* resolve.cc (resolve_component): Do not pass real PDT template
+	components with kind=0 through gfc_check_assign_symbol.
+
+2026-11-21  Jerry DeLisle  <jvdelisle@gcc.gnu.org>
+
+	PR fortran/54322
+	* primary.cc (gfc_variable_attr): Clear POINTER and ALLOCATABLE for
+	an associate name, except for SELECT RANK.  Take TARGET from a
+	SELECT TYPE selector rather than from its _data component.
+
+2026-11-19  Steven G. Kargl  <kargl@gcc.gnu.org>
+
+	PR fortran/128682
+	* trans-expr.cc (gfc_get_expr_charlen): Get character length also
+	from functions.
+
+2026-11-18  Jerry DeLisle  <jvdelisle@gcc.gnu.org>
+
+	PR fortran/128691
+	* trans-array.cc (gfc_conv_expr_descriptor): Do not treat an
+	expression with a vector subscript as a subreference array target.
+
+2026-11-18  Jerry Delisle  <jvdelisle@gcc.gnu.org>
+
+	PR fortran/82173
+	* class.cc (finalize_component): Deallocate LEN-dependent PDT
+	components only if fini_coarray is true.
+	(generate_finalization_wrapper): Document fini_coarray.
+	* trans.cc (gfc_add_comp_finalizer_call): Pass true for
+	fini_coarray if the component is allocatable.
+	(gfc_add_finalizer_call): Add argument FINI_COARRAY and pass it to
+	the finalizer.
+	(gfc_deallocate_with_status): Pass true for fini_coarray.
+	(gfc_deallocate_scalar_with_status): Likewise.
+	* trans.h (gfc_add_finalizer_call): Add a bool argument.
+
+2026-11-18  Jerry DeLisle  <jvdelisle@gcc.gnu.org>
+
+	PR fortran/128793
+	* trans-stmt.cc (gfc_trans_forall_1): For an outermost construct,
+	evaluate the start once and use the evaluated start, end and step
+	in the loops.
+
+2026-11-18  Jerry DeLisle  <jvdelisle@gcc.gnu.org>
+
+	PR fortran/128678
+	* trans-openmp.cc (gfc_is_class_pointer_type): Rename to ...
+	(gfc_class_container_kind): ... this.  Return the kind suffix of
+	the class container type name.
+	(gfc_omp_body_local_private_p): New function.
+	(gfc_omp_clause_default_ctor): Return NULL_TREE for a body-local
+	private clause.
+	(gfc_omp_clause_copy_ctor): Use gfc_class_container_kind.
+	(gfc_omp_clause_dtor): Likewise.  Return NULL_TREE for a body-local
+	private clause and for a nonallocatable CLASS copy not made by
+	gfc_omp_clause_copy_ctor.
+
+2026-11-17  Thomas Koenig  <tkoenig@gcc.gnu.org>
+
+	PR fortran/40598
+	PR fortran/128776
+	* expr.cc (gfc_is_simply_contiguous): An extent of one can
+	also be contiguous.
+	* trans-expr.cc (gfc_trans_zero_assign): Modify to also deal with
+	array slices.
+	(copyable_slice_p): Reallocatable expressions can be fine; check
+	is in gfc_trans_assignment. Also return false for expressions
+	which have a corank.
+	(gfc_trans_assignment): Use copyable_slice_p instead of
+	copyable_array_p for gfc_trans_zero_assign.
+
+2026-11-16  Jerry DeLisle  <jvdelisle@gcc.gnu.org>
+
+	PR fortran/107144
+	* trans-decl.cc (gfc_trans_deferred_vars): Do not set up the result
+	length of a CHARACTER dummy function.
+
+2026-11-16  Jerry DeLisle  <jvdelisle@gcc.gnu.org>
+
+	PR fortran/52774
+	* trans-expr.cc (rhs_may_redefine_lhs): New function.
+	(gfc_trans_assignment_1): Evaluate an rhs that may redefine the lhs
+	before the lhs components are saved for deallocation.
+
+2026-11-16  Jerry DeLisle  <jvdelisle@gcc.gnu.org>
+
+	PR fortran/128736
+	* trans-array.cc (gfc_alloc_allocatable_for_assignment): Take the
+	element size of a variable that is not polymorphic from the declared
+	type of a polymorphic expression.
+
+2026-11-16  Harald Anlauf  <anlauf@gmx.de>
+
+	PR fortran/128664
+	* trans-expr.cc (gfc_conv_structure): When a pointer to a temporary
+	structure constructor is requested, get address of the temporary.
+
+2026-11-16  Mikael Morin  <morin-mikael@orange.fr>
+
+	* trans.h (gfc_conv_subref_array_arg): Remove argument formal_ptr.
+	* trans-expr.cc (gfc_conv_subref_array_arg): Likewise.  Remove
+	code depending on the argument being true.
+	(gfc_conv_gfc_desc_to_cfi_desc, gfc_conv_procedure_call): Update
+	callers.
+	* trans-array.cc (gfc_conv_array_parameter): Likewise.
+	* trans-io.cc (set_internal_unit, gfc_trans_transfer): Likewise.
+	* trans-stmt.cc (trans_associate_var,
+	forall_make_variable_temp): Likewise.
+
+2026-11-16  Mikael Morin  <morin-mikael@orange.fr>
+
+	* trans-expr.cc (gfc_conv_gfc_desc_to_cfi_desc,
+	gfc_conv_procedure_call): Explicitly pass false as `formal_ptr'
+	argument to gfc_conv_subref_array_arg.
+	* trans-stmt.cc (trans_associate_var): Likewise.
+
+2026-11-16  Jerry DeLisle  <jvdelisle@gcc.gnu.org>
+
+	PR fortran/82173
+	* class.cc (pdt_len_component, pdt_len_storage_comp): New
+	functions.
+	(comp_is_finalizable): Treat LEN-dependent PDT components as
+	finalizable.
+	(finalize_component): Deallocate them.
+	(generate_finalization_wrapper): Generate the wrapper for a PDT
+	with LEN-dependent components.
+	* trans-expr.cc (gfc_trans_assignment_1): Free the components of
+	a structure constructor temporary after a polymorphic
+	assignment.
+
+2026-11-16  Jerry DeLisle  <jvdelisle@gcc.gnu.org>
+
+	PR fortran/127541
+	PR fortran/53653
+	* array.cc (check_element_type): Without a type-spec, take the
+	declared type of a CLASS value, and require the same declared type
+	of all values.
+
+2026-11-15  Thomas Koenig  <tkoenig@gcc.gnu.org>
+
+	PR fortran/128542
+	PR fortran/40598
+	* trans-expr.cc (gfc_build_compare_string): Correct comment.
+	(gfc_build_memcpy_call): If use_memmove is true, call
+	__builtin_memmove.
+	(gfc_trans_array_copy): Also handle array slices and arrays
+	whose extents are not known at compile-time, including bounds
+	checking.
+	(copyable_slice_p): New function.
+	(gfc_trans_assignment): Use copyable_slice_p and do not check
+	dependency before calling gfc_trans_array_copy.
+	* trans.h (gfc_build_memcpy_call): Add optional argument
+	use_memmove.
+
+2026-11-13  Paul Thomas  <pault@gcc.gnu.org>
+
+	PR fortran/82173
+	* expr.cc (gfc_pdt_requires_hidden_arg): Change attr.pointer to
+	attr->class_pointer to obtain intended result.
+	* trans-expr.cc (gfc_conv_procedure_call): Extend result copying
+	for array transformational functions to include parameterized as
+	well as allocatable components. For function calls that are not
+	direct_byref, deallocate the temporary paramterized components
+	to prevent double frees of the argument components on leaving
+	scope.
+	(gfc_trans_arrayfunc_assign): For array transformational like-
+	wise deallocate paramterized components.
+	* trans-intrinsic.cc (copy_pdt_components): New function to
+	copy the result paramterized componts for the same reason.
+	(gfc_conv_intrinsic_merge, gfc_conv_intrinsic_transfer): Use it.
+
+2026-11-12  Harald Anlauf  <anlauf@gmx.de>
+
+	PR fortran/128656
+	* trans-array.cc (gfc_array_allocate): Push logic handling error
+	status to gfc_allocate_allocatable for allocatable arrays.
+	* trans.cc (gfc_allocate_allocatable): Implement the logic here.
+	* trans.h (gfc_allocate_allocatable): Adjust prototype.
+
+2026-11-10  Arsen Arsenović  <aarsenovic@baylibre.com>
+
+	* trans-openmp.cc (gfc_omp_finish_clause): Update to use new
+	qualifier_set APIs.
+	* trans-types.cc (gfc_nonrestricted_type): Ditto.
+
+2026-11-09  Jerry DeLisle  <jvdelisle@gcc.gnu.org>
+
+	* coarray.cc (split_expr_at_caf_ref): Give the base dummy
+	argument flavor FL_VARIABLE, not FL_PARAMETER.
+	(create_get_callback): Likewise for the dummy arguments made by
+	ADD_ARG.
+	(create_allocated_callback): Likewise.
+	(create_send_callback): Likewise.
+	* trans-decl.cc (gfc_build_qualified_array): Do not create a
+	static token for a decl that already has GFC_DECL_TOKEN.
+
+2026-11-09  Paul Thomas  <pault@gcc.gnu.org>
+
+	PR fortran/124975
+	* trans-expr.cc (gfc_trans_pointer_assignment): Correct logic
+	in conditions for remap start and end resolution.
+
+2026-11-08  Jerry DeLisle  <jvdelisle@gcc.gnu.org>
+
+	PR fortran/128509
+	* trans-array.cc (gfc_conv_expr_descriptor): Copy the temporary for
+	a parenthesized array constructor deeply, as for the constructor.
+	* trans-expr.cc (expr_may_alias_variables): Look through the
+	parentheses around an array constructor.
+
+2026-11-07  Paul Thomas  <pault@gcc.gnu.org>
+
+	PR fortran/82173
+	* simplify.cc (gfc_simplify_len): Return NULL for paramterized
+	string components of nested PDTs.
+
+2026-11-07  Paul Thomas  <pault@gcc.gnu.org>
+
+	PR fortran/82173
+	* expr.cc (gfc_pdt_requires_hidden_arg): New function to
+	determine if a dummy PDT needs an accompanying hidden argument.
+	* gfortran.h : Add prototype for gfc_pdt_requires_hidden_arg.
+	Add new fields 'hidden_pdt_dummy_decl' field to gfc_symbol and
+	'param_list' to gfc_code.
+	* match.cc (gfc_match_allocate): Copy the type_param_spec_list
+	from the typespec parsing and transfer it to the new field in
+	gfc_code.
+	* resolve.cc (gfc_resolve_finalizers): If finalizers clash void
+	an ICE by incrementing the refs for the offending finalizer.
+	* trans-decl.cc (create_function_arglist): A hidden scalar PDT
+	dummy is created for PDTs that return true for the new function
+	gfc_pdt_requires_hidden_arg.
+	(gfc_trans_deferred_vars): Clean up handling of PDT and class
+	PDT dummies, especially where optional.
+	* trans-expr.cc (gfc_conv_procedure_call): Pass a hidden PDT
+	scalar, if gfc_pdt_requires_hidden_arg is true, to pass the
+	callee's parameter values. Handle passing optional dummies if
+	the parameter list is not explicit. Pass NULL_TREE if the arg
+	is not explicit or optional.
+	* trans-stmt.cc (fixup_assumed_PDT_parameters): New function
+	than uses the hidden PDT dummy to supply values for assumed
+	dummy parameters.
+	(check_PDT_parameters): New function to verify that actual and
+	ALLOCATE LEN parameters are consistent. If 'stat' is present it
+	is set if they are inconsistent and 'errmsg' filled as well. If
+	'stat' is not present but 'rtcheck' is set  to any value, a
+	runtime error is emitted. Otherwise, the compilation is allowed
+	to proceed.
+	(gfc_trans_allocate): Put all the error messages at the top.
+	'label_finish' is now referenced unconditionally and so its
+	TREE_USED field should not be set to zero. If the allocate expr
+	is a dummy and gfc_pdt_requires_hidden_arg return true, skip
+	the first branch and proceed to the second.
+	Use the allocate tyespec derived type and parameter list when
+	there is a hidden PDT dummy and use it to fix up assumed PDT
+	parameters in the allocate typespec.
+	Call the new function check_PDT_parameters to ensure that the
+	PDT LEN parameters are consistent between the allocate values
+	and those of the the expression to be allocated. Insert a label
+	to jump to if the fixup of assumed parameters does not work.
+	Handle the new error stat and errmsg by deallocating the object
+	and emitting the values as required.
+	When done, if required, free the typespec parameter list.
+	* trans-types.cc (gfc_get_function_type): Generate the type for
+	hidden PDT dummies.
+
+2026-11-06  Jerry DeLisle  <jvdelisle@gcc.gnu.org>
+
+	PR fortran/128357
+	* trans-array.cc (gfc_conv_expr_descriptor): Finalize the temporary
+	for a CLASS operator expression through the vtable.
+	* trans-expr.cc (parenthesized_variable): New function.
+	(gfc_conv_procedure_call): Use it.  Do not copy or free the
+	allocatable components of the temporary for a parenthesized TYPE
+	variable.
+
+2026-11-05  Harald Anlauf  <anlauf@gmx.de>
+
+	PR fortran/128343
+	* scanner.cc (load_line): Check for optional UTF-8 BOM at beginning
+	of line.  Adjust temporary line buffer length and line truncation.
+	(load_file): Use it when reading the very first line of a source
+	file.
+
+2026-11-05  Tobias Burnus  <tburnus@baylibre.com>
+
+	* openmp.cc (OMP_TEAMS_CLAUSES): Add OMP_CLAUSE_DYN_GROUPPRIVATE.
+	* trans-openmp.cc (gfc_trans_omp_clauses): Use expression and not
+	directive line for the location.
+	(gfc_split_omp_clauses): Handle dyn_groupprivate.
+	(gfc_trans_omp_target): Handle target-consistent clauses.
+
+2026-11-03  Mikael Morin  <mikael@gcc.gnu.org>
+
+	PR fortran/128349
+	* trans-expr.cc (gfc_conv_variable): Set class container
+	expression from the one saved by the scalarizer.
+	(trans_scalar_class_assign): Use previously set class container
+	expression if it's available.
+
+2026-11-03  Mikael Morin  <mikael@gcc.gnu.org>
+
+	* trans-expr.cc (trans_scalar_class_assign): Delay creation of tree
+	nodes after early return.
+
+2026-11-01  Mikael Morin  <mikael@gcc.gnu.org>
+
+	PR fortran/127827
+	* symbol.cc (gfc_dummy_requires_direct_arg): Allow CLASS type.
+	* trans-array.cc (get_main_decl): New function.
+	(gfc_get_array_span): If the array decl is not passed as input
+	directly, get it first before querying the span on it.
+
+2026-10-30  Mikael Morin  <mikael@gcc.gnu.org>
+
+	PR fortran/114024
+	PR fortran/128033
+	* trans-stmt.cc (gfc_trans_allocate): Remove automatic wrapping of
+	array subreferences in a parentheses expression.
+	* trans-array.cc (gfc_array_allocate): Find the single non-element
+	array reference in the source expression instead of getting the last
+	reference in the chain.  Use a gfc_array_ref pointer instead of a
+	gfc_ref pointer and simplify the references using it.
+
+2026-10-30  Mikael Morin  <mikael@gcc.gnu.org>
+
+	PR fortran/127613
+	* expr.cc (gfc_is_simply_contiguous): Track the current type
+	during the data reference walk and only keep component references
+	that are not the _data component of a class container.  Query the
+	array type on the _data component of the class container for
+	polymorphic variables.
+
+2026-10-30  Harald Anlauf  <anlauf@gmx.de>
+
+	PR fortran/128042
+	* target-memory.cc (encode_derived): Handle the case where an array
+	component of a derived type is initialized by a scalar.
+
+2026-10-29  Jerry DeLisle  <jvdelisle@gcc.gnu.org>
+
+	PR fortran/126968
+	* primary.cc (skip_ref_groups): New function.
+	(inferred_type_chain_ok): New function.
+	(gfc_match_varspec): Use it to choose among the candidate types of
+	an inferred-type associate name.
+	* resolve.cc (fixup_inferred_component_array_ref): Turn a substring
+	into an array section when the component is a rank-1 array.
+	* symbol.cc (find_derived_types): Walk the symtree in order.
+
+2026-10-28  Jerry DeLisle  <jvdelisle@gcc.gnu.org>
+
+	PR fortran/128144
+	* resolve.cc (find_array_spec): Handle CLASS array components
+	followed directly by an array reference.
+	(fixup_inferred_compcall_refs): New function.
+	(resolve_typebound_function, resolve_typebound_subroutine)
+	(resolve_ppc_call, resolve_expr_ppc): Use it.
+	* trans-expr.cc (gfc_conv_variable): Do not call
+	gfc_fixup_inferred_type_refs.
+
+2026-10-27  Tobias Burnus  <tburnus@baylibre.com>
+
+	* intrinsic.texi (OpenMP intrinsic modules): Update list of
+	kind value and parameters.
+
+2026-10-27  Kael Andrew Alonzo Franco  <kaelfandrew@gmail.com>
+
+	PR bootstrap/112422
+	* gfortran.h (gfc_char_t): Remove HAVE_LONG_LONG and
+	HOST_BITS_PER_LONGLONG >= 32 since it is at least
+	64 according to C++14 standard.
+
+2026-10-27  Paul Thomas  <pault@gcc.gnu.org>
+
+	PR fortran/82173
+	* decl.cc (get_proc_name): Transfer the interface result parms
+	to the stashed procedure decl 'sym->tlink'...
+	(gfc_match_submod_proc): ... so that they can be copied to the
+	final procedure symbol.
+	* resolve.cc (resolve_pdt): Finally, transfer the parms to the
+	explicit result, if present.
+	* trans-decl.cc (gfc_trans_deferred_vars): If a PDT procedure
+	result has no default initializer or it is in a submodule then
+	allocate the parameterized components using its param_list if
+	present.
+	* trans-stmt.cc (gfc_trans_allocate): If a PDT MOLD expr3 is a
+	variable, use the symbol's param_list. Assert that there is a
+	param_list.
+
+2026-10-26  Jerry DeLisle  <jvdelisle@gcc.gnu.org>
+
+	PR fortran/126968
+	* resolve.cc (fixup_inferred_component_array_ref): New function.
+	(gfc_fixup_inferred_type_refs): Look each component reference up
+	again by name in the corrected derived type and update both
+	u.c.sym and u.c.component.  Walk the whole reference chain instead
+	of stopping at the first component.  Look up '_data', '_vptr' and
+	'_len' in the class container of the preceding CLASS component.
+	Check component access.  Use fixup_inferred_component_array_ref on
+	the reference after each rebound component.
+
+2026-10-25  Harald Anlauf  <anlauf@gmx.de>
+
+	PR fortran/127892
+	* simplify.cc (gfc_simplify_transfer): Fix a GMP memleak.
+	Reorganize the generation of the result expression so that its
+	known rank is directly used.
+	* target-memory.cc (gfc_target_interpret_expr): Use mpfr_clear /
+	mpz_clear before reinitializing scalar numerical value components.
+
+2026-10-24  Jerry DeLisle  <jvdelisle@gcc.gnu.org>
+
+	PR fortran/126798
+	* resolve.cc (resolve_assoc_var): Move the procedure pointer check
+	out of the EXPR_VARIABLE branch and diagnose a function reference
+	whose result is a procedure pointer.
+
+2026-10-24  Jerry DeLisle  <jvdelisle@gcc.gnu.org>
+
+	* resolve.cc (resolve_variable): Do not call gfc_fix_class_refs
+	for an inferred-type reference.
+
+2026-10-24  Thomas Koenig  <tkoenig@gcc.gnu.org>
+
+	PR fortran/128124
+	* gfortran.texi: Note that LEADZ, POPCNT, POPPAR and TRAILZ take
+	unsigned arguments.
+	* intrinsic.cc (add_functions): LEADZ and TRAILZ also take unsigned
+	arguments.
+	* intrinsic.texi: Document unsigned arguments for LEADZ, POPCNT, POPPAR
+	and TRAILZ.
+
+2026-10-24  Harald Anlauf  <anlauf@gmx.de>
+
+	PR fortran/128067
+	* module.cc (load_needed): Prevent scanning of empty name for
+	prefix "__".
+
+2026-10-23  Jerry DeLisle  <jvdelisle@gcc.gnu.org>
+
+	PR fortran/127731
+	* expr.cc (gfc_check_pointer_assign): Set subref_array_pointer
+	on the pointer object when the target is a pointer array
+	function result.
+	* resolve.cc (resolve_assoc_var): Likewise on the associate name
+	when the selector is a pointer array function result.
+	* trans-expr.cc (pointer_array_result_p): New function.
+	(pointer_result_var): New function.
+	(gfc_conv_procedure_call): Pass a pointer array function result
+	to a non-pointer dummy through gfc_conv_subref_array_arg.  Mark
+	the temporary for a pointer array result GFC_DECL_PTR_ARRAY_P.
+
+2026-10-23  Jerry DeLisle  <jvdelisle@gcc.gnu.org>
+
+	PR fortran/125763
+	* frontend-passes.cc (create_var): Clear ts.deferred when the
+	temporary gets an explicit length from LEN().
+	* resolve.cc (gfc_resolve_expr): Resolve the substring length
+	also when the first reference is the substring.
+
+2026-10-23  Mikael Morin  <mikael@gcc.gnu.org>
+
+	PR fortran/128103
+	* trans-array.cc (gfc_conv_expr_descriptor): Unwrap any class
+	container from the type to use as array descriptor element type.
+
+2026-10-23  Paul Thomas  <pault@gcc.gnu.org>
+
+	PR fortran/128093
+	* trans-stmt.cc (gfc_trans_allocate): Move gfc_replace_expr to
+	after deallocation of PDT components.
+
+2026-10-22  Paul Thomas  <pault@gcc.gnu.org>
+
+	PR fortran/82173
+	* trans-array.cc (structure_alloc_comps): CHECK_PDT_INTENT_OUT_
+	DUMMY added to enum and flag 'intent_out' set. If any of -
+	'intent_out' is false, the component has a codimension, is a
+	pointer, is a parmeterized kind, a KIND or LEN parameter, does
+	not have an initializer then continue through the components.
+	Otherwise, convert the initializer and set the component for
+	constants, array constructors or structure constructors.
+	(gfc_check_pdt_dummy): Incorporate a new argument 'intent_out';
+	use it to switch to the above path in structure_alloc_comps.
+	* trans-array.h : Add the new argument to the prototype of
+	gfc_check_pdt_dummy.
+	* trans-decl.cc (gfc_get_symbol_decl): gfc_defer_symbol_init is
+	now called for intent_out dummies.
+	(gfc_trans_deferred_vars): Call gfc_check_pdt_dummy with the
+	new argument set. For optional arguments, gfc_conv_expr_present
+	is used to apply a condition to the gfc_check_pdt_dummy result.
+
+2026-10-20  Harald Anlauf  <anlauf@gmx.de>
+
+	PR fortran/127892
+	* expr.cc (gfc_copy_expr): Ensure that the result representation
+	length is the same as that of the source.
+	* gfortran.h (gfc_char_to_widechar): Adjust prototype.
+	* scanner.cc (gfc_char_to_widechar): Add optional argument for
+	the result representation length, instead of deriving it from the
+	string argument.
+
+2026-10-20  Paul Thomas  <pault@gcc.gnu.org>
+
+	PR fortran/82173
+	* expr.cc (gfc_check_pointer_assign): As well as rvalue being
+	expr_NULL, it must not have a symtree, aring from an interface,
+	to return true.
+
+2026-10-20  Tobias Burnus  <tburnus@baylibre.com>
+
+	PR fortran/128032
+	PR fortran/127995
+	* module.cc (mio_omp_declare_simd_clauses): {} initialize a var.
+	* openmp.cc (resolve_omp_clauses): Fix safelen >= simdlen
+	const-scalar-int-ness check.
+
+2026-10-20  Paul Thomas  <pault@gcc.gnu.org>
+
+	PR fortran/82173
+	* trans-io.cc (nml_get_addr_expr): Remove nops from the data
+	pointer.
+	(transfer_namelist_element): Pass descriptors of PDT arrays.
+
+2026-10-20  Paul Thomas  <pault@gcc.gnu.org>
+
+	PR fortran/82173
+	* match.cc (match_derived_type_spec): Null type_param_spec_list.
+	(gfc_match_allocate): Detect deferrable components; ie ordinary
+	allocatable arrays with deferred SHAPE and no type parameters,
+	so that 'saw_deferrable' and 'deferred_locus' can be set
+	appropriately.
+
+2026-10-20  Paul Thomas  <pault@gcc.gnu.org>
+
+	PR fortran/82173
+	* decl.cc (gfc_get_pdt_instance): Eliminate double !.
+	* expr.cc (gfc_check_pointer_assign): If rvalue is expr_NULL,
+	return true.
+
+2026-10-20  Paul Thomas  <pault@gcc.gnu.org>
+	    assisted by Claude Haiku  <claude@anthropic.com>
+
+	PR fortran/82173
+	* gfortran.h: Add param_list field to gfc_code allocate structure.
+	Add extern declaration for gfc_get_temp_from_expr wrapper.
+	* match.cc (gfc_match_class_is): Clear global type_param_spec_list
+	before matching derived type spec to prevent residual state corruption
+	in assumed parameter CLASS IS matching. Compute hash_value for CLASS
+	IS cases to prevent collisions.
+	* resolve.cc (resolve_allocate_expr): Add PDT instantiation from
+	allocate-typespec parameters. Skip vtab lookup for PDT templates
+	which don't have vtabs. Add macros for CLASS IS case comparison
+	to prevent double-definition errors.
+	* trans-stmt.cc: Add convert_structure_to_type_list and
+	build_param_list_from_expr functions for PDT parameter handling.
+	Update allocate_get_initializer to handle PDT types. Improve
+	gfc_trans_allocate to properly handle PDT initialization with
+	temporary deallocation. Add include for constructor.h.
+
+2026-10-19  Harald Anlauf  <anlauf@gmx.de>
+
+	PR fortran/127881
+	* trans-expr.cc (conv_scalar_char_value): Fix passing of the case of
+	non-constant strings: always pass first first character by value.
+
+2026-10-19  Paul Thomas  <pault@gcc.gnu.org>
+
+	PR fortran/82173
+	* trans-array.cc (structure_alloc_comps): While recursing into
+	PDT components, it has to be checked that all the components of
+	the param_list are explicit before allocating the paramterized
+	components. If this not the case, use the components own param_
+	list to replace the assumed expressions.
+
+2026-10-17  Jerry DeLisle  <jvdelisle@gcc.gnu.org>
+
+	* trans-intrinsic.cc (conv_co_collective): Pass errmsg by
+	reference.
+
+2026-10-17  Jerry DeLisle  <jvdelisle@gcc.gnu.org>
+
+	PR fortran/127941
+	* trans-stmt.cc (gfc_trans_deallocate): Do not deallocate the
+	allocatable components of the last component's type when the
+	expression is a non-allocatable array component generated by
+	finalize_component.
+
+2026-10-16  Jerry DeLisle  <jvdelisle@gcc.gnu.org>
+
+	* class.cc (finalize_component): Apply ASSOCIATED to the base
+	pointer of EXPR rather than to EXPR.
+
+2026-10-16  Jerry DeLisle  <jvdelisle@gcc.gnu.org>
+
+	PR fortran/125747
+	* gfortran.h (gfc_forall_iterator): Add shadow_outer_sym.
+	* match.cc (apply_typespec_to_iterator): Number the shadow
+	variable name and set shadow_outer_sym.
+	* resolve.cc (check_default_none_expr): Use shadow_outer_sym.
+	(replace_in_code_recursive): Do not recurse into a nested
+	FORALL/DO CONCURRENT that shadows old_sym.
+	(gfc_resolve_forall): Use shadow_outer_sym.
+
+2026-10-14  Tobias Burnus  <tburnus@baylibre.com>
+
+	* openmp.cc (gfc_match_omp_clauses): Handle 'cgroup' modifier to
+	'dyn_groupprivate'.
+
+2026-10-13  Jerry DeLisle  <jvdelisle@gcc.gnu.org>
+
+	PR fortran/110421
+	* trans-expr.cc (alloc_scalar_allocatable_subcomponent): Use
+	gfc_typenode_for_spec for BT_DERIVED values too.
+
+2026-10-13  Tobias Burnus  <tburnus@baylibre.com>
+
+	* openmp.cc (OMP_TARGET_CLAUSES, OMP_TEAMS_CLAUSES): Remove
+	OMP_CLAUSE_SEVERITY.
+	* trans-openmp.cc (gfc_split_omp_clauses): Remove SEVERITY from
+	clause splitting for target and teams.
+
+2026-10-13  Paul Thomas  <pault@gcc.gnu.org>
+
+	PR fortran/82173
+	* decl.cc (gfc_get_pdt_instance): An new, imported PDT instance
+	must have its refs incremented. Provide a non-PDT parent type
+	with a default initializer. Set 'instance' referenced.
+
+2026-10-13  Paul Thomas  <pault@gcc.gnu.org>
+
+	PR fortran/82173
+	* trans-decl.cc (gfc_trans_deferred_vars): gfc_allocate_pdt
+	_comp cannot be called unless the symbol has a param_list.
+
+2026-10-13  Paul Thomas  <pault@gcc.gnu.org>
+
+	PR fortran/82173
+	* trans-decl.cc (gfc_trans_deferred_vars): Small formatting
+	adjustment followed by a guarding of the pdt component dealloc
+	for allocatable scalar and codimensioned variables.
+	* trans-stmt.cc (gfc_trans_deallocate): Likewise for all PDTs.
+
+2026-10-13  Paul Thomas  <pault@gcc.gnu.org>
+
+	PR fortran/82173
+	* expr.cc (find_inquiry_ref): Instead of calling gfc_pdt_find_
+	component_copy_initializer directly, build a KIND expression
+	and call gfc_simplify_len.
+	* gfortran.h : Add prototype for gfc_simplify_len.
+	* simplify.cc (gfc_simplify_len): Simplify the logic for access
+	to the original code by detecting a pdt_string and a variable
+	string length. Reduce the verbosity of the code by storing the
+	variable name. If the pdt_string does not have a length that is
+	a variable, insert the parameter expressions to a copy of the
+	string length. Return if this then simplifies to a constant
+	expression.
+
+2026-10-12  Tobias Burnus  <tburnus@baylibre.com>
+
+	* openmp.cc (resolve_omp_clauses): Permit non-constant expressions
+	for 'priority' clause again.
+
+2026-10-12  Paul Thomas  <pault@gcc.gnu.org>
+
+	PR fortran/82173
+	* trans-array.cc (structure_alloc_comps): The contribution of
+	the lbound must be multiplied by the accumulated size to obtain
+	the offset.
+	* trans-decl.cc (gfc_trans_deferred_vars): Add a minor format
+	correction.
+
+2026-10-12  Tobias Burnus  <tburnus@baylibre.com>
+
+	PR middle-end/127723
+	* gfortran.h (gfc_omp_clauses): Add simdlen_type and
+	simdlen_divisor for simdlen.
+	* module.cc (mio_omp_declare_simd_clauses): Handle scaled;
+	consume "simdlen" token on reading.
+	(mio_omp_declare_simd): Remove the latter.
+	* openmp.cc (gfc_free_omp_clauses): Free simdlen_divisor.
+	(gfc_match_omp_clauses): Parse 'scaled' modifier to 'simdlen'.
+	(resolve_scalar_int_expr): Return boolean.
+	(resolve_positive_int_expr, resolve_nonnegative_int_expr):
+	Additional boolean WARN argument, if false, require constant
+	argument and fail with an error.
+	(resolve_oacc_loop_blocks): Update positive/nonnegative
+	const argument checking.
+	(resolve_omp_clauses): Likewise; handle simdlen_type/divisor.
+	* trans-openmp.cc (gfc_trans_omp_clauses, gfc_split_omp_clauses):
+	Handle simdlen clause's simdlen_type and simdlen_divisor.
+
+2026-10-11  Jerry DeLisle  <jvdelisle@gcc.gnu.org>
+
+	* trans-stmt.cc (gfc_trans_sync_stat): Use gfc_build_addr_expr
+	to take the address of the STAT= variable.
+
+2026-10-11  Jerry DeLisle  <jvdelisle@gcc.gnu.org>
+
+	PR fortran/125762
+	* resolve.cc (resolve_data): Call gfc_resolve_expr on each value
+	expression.
+
+2026-10-11  Jerry DeLisle  <jvdelisle@gcc.gnu.org>
+
+	PR fortran/125760
+	* trans-stmt.cc (trans_associate_var): Use
+	gfc_get_class_from_gfc_expr when target_expr is not a
+	COMPONENT_REF.
+
+2026-10-11  Jerry DeLisle  <jvdelisle@gcc.gnu.org>
+
+	PR fortran/125724
+	* trans-expr.cc (conv_null_actual): Handle intrinsic allocatable
+	and pointer dummies.
+	(gfc_conv_procedure_call): Use conv_null_actual for a NULL()
+	actual with a non-class, non-character allocatable dummy.
+
+2026-10-11  Jerry DeLisle  <jvdelisle@gcc.gnu.org>
+
+	PR fortran/125721
+	* trans-expr.cc (gfc_trans_subcomponent_assign): Handle a CLASS
+	pointer component with a non-class target.
+
+2026-10-11  Jerry DeLisle  <jvdelisle@gcc.gnu.org>
+
+	PR fortran/125720
+	* trans-expr.cc (gfc_trans_subcomponent_assign): Use
+	gfc_trans_string_copy for an explicit-length allocatable
+	character component.
+
 2026-10-05  Mikael Morin  <mikael@gcc.gnu.org>
 
 	PR fortran/127701

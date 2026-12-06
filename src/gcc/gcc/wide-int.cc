@@ -36,18 +36,13 @@ along with GCC; see the file COPYING3.  If not see
 #endif
 
 #define W_TYPE_SIZE HOST_BITS_PER_WIDE_INT
-/* Do not include longlong.h when compiler is clang-based. See PR61146.  */
-#if GCC_VERSION >= 3000 && (W_TYPE_SIZE == 32 || defined (__SIZEOF_INT128__)) && !defined(__clang__)
+#if GCC_VERSION >= 3000 && defined (__SIZEOF_INT128__)
 typedef unsigned HOST_HALF_WIDE_INT UHWtype;
 typedef unsigned HOST_WIDE_INT UWtype;
 typedef unsigned int UQItype __attribute__ ((mode (QI)));
 typedef unsigned int USItype __attribute__ ((mode (SI)));
 typedef unsigned int UDItype __attribute__ ((mode (DI)));
-#if W_TYPE_SIZE == 32
-typedef unsigned int UDWtype __attribute__ ((mode (DI)));
-#else
 typedef unsigned int UDWtype __attribute__ ((mode (TI)));
-#endif
 #include "longlong.h"
 #endif
 
@@ -2398,6 +2393,131 @@ wi::mod_inv (const wide_int &a, const wide_int &b)
   if (wi::lt_p (x1, 0, SIGNED))
     x1 += d;
   return x1;
+}
+
+/* Return as many repetition of X.get_precision () bits from X
+   as fit into PREC.  */
+wide_int
+wi::bit_repeat (const wide_int_ref &x, unsigned int prec)
+{
+  unsigned int xprec = x.get_precision ();
+  if (xprec >= prec)
+    return wide_int::from (x, prec, UNSIGNED);
+  if (xprec <= HOST_BITS_PER_WIDE_INT && (HOST_BITS_PER_WIDE_INT % xprec) == 0)
+    {
+      unsigned HOST_WIDE_INT val = x.to_uhwi (xprec);
+      while (xprec < HOST_BITS_PER_WIDE_INT)
+	{
+	  val |= val << xprec;
+	  xprec <<= 1;
+	}
+      wide_int ret = wide_int::create (prec);
+      HOST_WIDE_INT *v = ret.write_val (0);
+      unsigned int i = 0;
+      for (unsigned int p = 0; p < prec; p += HOST_BITS_PER_WIDE_INT)
+	v[i++] = val;
+      ret.set_len (i, false);
+      return ret;
+    }
+  wide_int ret = wide_int::from (x, prec, UNSIGNED), b;
+  while (xprec < prec)
+    {
+      ret |= (ret << xprec);
+      xprec <<= 1;
+    }
+  return ret;
+}
+
+/* Compute carry-less product of X and Y with precision PREC.  */
+
+wide_int
+wi::clmul (const wide_int_ref &x, const wide_int_ref &y, unsigned int prec)
+{
+  wide_int a;
+  const wide_int_ref *b;
+  if (wi::popcount (x) >= wi::popcount (y))
+    {
+      a = wide_int::from (x, prec, UNSIGNED);
+      b = &y;
+    }
+  else
+    {
+      a = wide_int::from (y, prec, UNSIGNED);
+      b = &x;
+    }
+  unsigned int bprec = b->get_precision ();
+  wide_int r = wi::zero (prec);
+  unsigned int j = 0, k = 0;
+  for (unsigned int i = 0; i < bprec; ++i)
+    {
+      if (((((unsigned HOST_WIDE_INT) b->elt (k)) >> j) & 1) != 0)
+	r ^= a << i;
+      if (++j == HOST_BITS_PER_WIDE_INT)
+	{
+	  j = 0;
+	  ++k;
+	}
+    }
+  return r;
+}
+
+/* Compute bit compression of X using mask M with precision PREC.
+   Based on "Compress, or Generalized Extract" in Hacker's Delight.  */
+
+wide_int
+wi::bit_compress (const wide_int_ref &x, const wide_int_ref &m,
+		  unsigned int prec)
+{
+  wide_int r = wi::bit_and (x, m);
+  wide_int mk = wi::lshift (wi::bit_not (m), 1);
+  wide_int mm = wide_int::from (m, prec, UNSIGNED);
+  for (unsigned int i = 1; i < prec; i <<= 1)
+    {
+      wide_int mp = mk;
+      for (unsigned int j = 1; j < prec; j <<= 1)
+	mp = wi::bit_xor (mp, wi::lshift (mp, j));
+      wide_int mv = wi::bit_and (mp, mm);
+      mm = wi::bit_or (wi::bit_xor (mm, mv), wi::lrshift (mv, i));
+      wide_int t = wi::bit_and (r, mv);
+      r = wi::bit_or (wi::bit_xor (r, t), wi::lrshift (t, i));
+      mk = wi::bit_and_not (mk, mp);
+    }
+  return r;
+}
+
+/* Compute bit expansion of X using mask M with precision PREC.
+   Based on "Expand, or Generalized Insert" in Hacker's Delight.  */
+
+wide_int
+wi::bit_expand (const wide_int_ref &x, const wide_int_ref &m,
+		unsigned int prec)
+{
+  if (prec == 1)
+    return wi::bit_and (x, m);
+  unsigned log2_prec = ceil_log2 (prec);
+  wide_int m0 = wide_int::from (m, prec, UNSIGNED);
+  wide_int mk = wi::lshift (wi::bit_not (m), 1);
+  wide_int mm = wide_int::from (m, prec, UNSIGNED);
+  wide_int r = wide_int::from (x, prec, UNSIGNED);
+  auto_vec<wide_int, 16> vec (log2_prec);
+  for (unsigned int i = 0; i < log2_prec; ++i)
+    {
+      wide_int mp = mk;
+      for (unsigned int j = 1; j < prec; j <<= 1)
+	mp = wi::bit_xor (mp, wi::lshift (mp, j));
+     wide_int mv = wi::bit_and (mp, mm);
+     vec.safe_push (mv);
+      mm = wi::bit_or (wi::bit_xor (mm, mv), wi::lrshift (mv, 1U << i));
+      mk = wi::bit_and_not (mk, mp);
+    }
+  for (int i = log2_prec - 1; i >= 0; --i)
+    {
+      wide_int mv = vec.last ();
+      vec.pop ();
+      wide_int t = wi::lshift (r, 1U << i);
+      r = wi::bit_or (wi::bit_and_not (r, mv), wi::bit_and (t, mv));
+    }
+  return wi::bit_and (r, m0);
 }
 
 /*

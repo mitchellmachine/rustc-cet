@@ -583,10 +583,10 @@ adjust_imagpart_expr (vrange &res, const gimple *stmt)
 	}
       return;
     }
-  if (is_gimple_assign (def_stmt)
-      && gimple_assign_rhs_code (def_stmt) == COMPLEX_CST)
+  gassign *assign = dyn_cast<gassign *> (def_stmt);
+  if (assign && gimple_assign_rhs_code (assign) == COMPLEX_CST)
     {
-      tree cst = gimple_assign_rhs1 (def_stmt);
+      tree cst = gimple_assign_rhs1 (assign);
       if (TREE_CODE (cst) == COMPLEX_CST
 	  && TREE_CODE (TREE_TYPE (TREE_TYPE (cst))) == INTEGER_TYPE)
 	{
@@ -607,12 +607,11 @@ adjust_realpart_expr (vrange &res, const gimple *stmt)
   if (TREE_CODE (name) != SSA_NAME)
     return;
 
-  gimple *def_stmt = SSA_NAME_DEF_STMT (name);
-  if (!SSA_NAME_DEF_STMT (name))
+  auto *def_stmt = safe_dyn_cast<gassign *> (SSA_NAME_DEF_STMT (name));
+  if (!def_stmt)
     return;
 
-  if (is_gimple_assign (def_stmt)
-      && gimple_assign_rhs_code (def_stmt) == COMPLEX_CST)
+  if (gimple_assign_rhs_code (def_stmt) == COMPLEX_CST)
     {
       tree cst = gimple_assign_rhs1 (def_stmt);
       if (TREE_CODE (cst) == COMPLEX_CST
@@ -687,8 +686,9 @@ fold_using_range::fold_stmt (vrange &r, gimple *s, fur_source &src, tree name)
     name = gimple_get_lhs (s);
 
   // Process addresses and loads from static constructors.
-  if (gimple_code (s) == GIMPLE_ASSIGN && range_from_readonly_var (r, s, src))
-    return true;
+  if (auto a = dyn_cast<gassign *> (s))
+    if (range_from_readonly_var (r, a, src))
+      return true;
 
   // Save the current range query and restore it before returning.
   // If the specified query is different, make it the current one.
@@ -699,9 +699,9 @@ fold_using_range::fold_stmt (vrange &r, gimple *s, fur_source &src, tree name)
   range_query *saved_query = set_range_query (cfun, src.query ());
 
   gimple_range_op_handler handler (s);
-  if (gimple_code (s) == GIMPLE_ASSIGN
-      && gimple_assign_rhs_code (s) == ADDR_EXPR)
-    res = range_of_address (as_a <prange> (r), s, src);
+  gassign *assign = dyn_cast<gassign *> (s);
+  if (assign && gimple_assign_rhs_code (assign) == ADDR_EXPR)
+    res = range_of_address (as_a <prange> (r), assign, src);
   else if (handler)
     res = range_of_range_op (r, handler, src);
   else if (is_a<gphi *>(s))
@@ -761,15 +761,16 @@ fold_using_range::fold_stmt (vrange &r, gimple *s, fur_source &src, tree name)
     {
       prange &p = as_a <prange> (r);
       // Check to see if points_to should be set.
-      if (p.pt_unknown_p () && name && gimple_code (s) == GIMPLE_ASSIGN)
+      auto assign = dyn_cast<gassign *> (s);
+      if (p.addr_unknown_p () && name && assign)
 	{
-	  tree rhs = gimple_assign_rhs1 (s);
-	  tree_code code = gimple_assign_rhs_code (s);
+	  tree rhs = gimple_assign_rhs1 (assign);
+	  tree_code code = gimple_assign_rhs_code (assign);
 	  // If code is SSA_NAME, any points to would already be copied.
 	  if (code != SSA_NAME
 	      && get_gimple_rhs_class (code) == GIMPLE_SINGLE_RHS
 	      && TREE_CODE (rhs) == ADDR_EXPR)
-	    p.set_pt (rhs, true);
+	    p.set_addr (rhs, true);
 	  else
 	    {
 	      // If we couldn't find anything, try fold.
@@ -777,7 +778,7 @@ fold_using_range::fold_stmt (vrange &r, gimple *s, fur_source &src, tree name)
 	      rhs = gimple_fold_stmt_to_constant_1 (s, pta_valueize,
 						    pta_valueize);
 	      if (rhs && TREE_CODE (rhs) == ADDR_EXPR)
-		p.set_pt (rhs, true);
+		p.set_addr (rhs, true);
 	    }
 	}
     }
@@ -909,9 +910,8 @@ fold_using_range::range_of_range_op (vrange &r,
 // If a range cannot be calculated, set it to VARYING and return true.
 
 bool
-fold_using_range::range_of_address (prange &r, gimple *stmt, fur_source &src)
+fold_using_range::range_of_address (prange &r, gassign *stmt, fur_source &src)
 {
-  gcc_checking_assert (gimple_code (stmt) == GIMPLE_ASSIGN);
   gcc_checking_assert (gimple_assign_rhs_code (stmt) == ADDR_EXPR);
 
   tree expr = gimple_assign_rhs1 (stmt);
@@ -1041,8 +1041,7 @@ ctor_ref_range::accumulate_range (tree init, unsigned i)
 {
   if (i == m_component_path.length ())
     return accumulate_range_from_scalar (init);
-  /* TODO: Perhaps handle RAW_DATA_CST too.  */
-  if (TREE_CODE (init) != CONSTRUCTOR)
+  if (TREE_CODE (init) != CONSTRUCTOR && TREE_CODE (init) != STRING_CST)
     return false;
 
   tree ref = m_component_path[i];
@@ -1112,12 +1111,44 @@ ctor_ref_range::accumulate_range_from_component_ref (tree init, unsigned i,
 {
   unsigned ix;
   tree index, val;
-  FOR_EACH_CONSTRUCTOR_ELT (CONSTRUCTOR_ELTS (init), ix, index, val)
+  if (TREE_CODE (init) != CONSTRUCTOR)
+    return false;
+  if (TYPE_MAIN_VARIANT (TREE_TYPE (init)) == DECL_CONTEXT (fld))
+    FOR_EACH_CONSTRUCTOR_ELT (CONSTRUCTOR_ELTS (init), ix, index, val)
+      {
+	if (index != fld)
+	  continue;
+	return accumulate_range (val, i);
+      }
+  else if (TYPE_CANONICAL (TYPE_MAIN_VARIANT (TREE_TYPE (init)))
+	   == TYPE_CANONICAL (DECL_CONTEXT (fld)))
     {
-      if (index != fld)
-	continue;
-      return accumulate_range (val, i);
+      // If fld is from a different record/union than the CONSTRUCTOR,
+      // fallback to bit offset/size comparison.  This happens e.g.
+      // with C++ pointer-to-members, where we can get different
+      // __ptrmemfunc_type RECORD_TYPEs with __pfn and __delta
+      // FIELD_DECLs at the same offsets.
+      tree off = bit_position (fld);
+      tree sz = DECL_SIZE (fld);
+      if (TREE_CODE (off) != INTEGER_CST
+	  || TREE_CODE (sz) != INTEGER_CST
+	  || int_size_in_bytes (TREE_TYPE (init)) == -1)
+	return false;
+      offset_int woff = wi::to_offset (off);
+      offset_int wsz = wi::to_offset (sz);
+      FOR_EACH_CONSTRUCTOR_ELT (CONSTRUCTOR_ELTS (init), ix, index, val)
+	{
+	  off = bit_position (index);
+	  sz = DECL_SIZE (index);
+	  if (TREE_CODE (off) != INTEGER_CST || TREE_CODE (sz) != INTEGER_CST)
+	    return false;
+	  if (wi::to_offset (off) != woff || wi::to_offset (sz) != wsz)
+	    continue;
+	  return accumulate_range (val, i);
+	}
     }
+  else
+    return false;
   if (TREE_CODE (TREE_TYPE (init)) == RECORD_TYPE)
     {
       accumulate_range_from_missing_constructor_elt ();
@@ -1182,6 +1213,51 @@ ctor_ref_range::accumulate_range_from_array_ref (tree init, unsigned i,
   unsigned ix;
   tree index, val;
 
+  if (TREE_CODE (init) == STRING_CST)
+    {
+      if (i != m_component_path.length ()
+	  || !INTEGRAL_TYPE_P (m_type)
+	  || TYPE_PRECISION (m_type) != CHAR_BIT
+	  || !useless_type_conversion_p (m_type, TREE_TYPE (TREE_TYPE (init)))
+	  || wi::gtu_p (max + 1 - min, TREE_STRING_LENGTH (init)))
+	return false;
+      for (unsigned j = 0; j < idx_r.num_pairs (); ++j)
+	{
+	  wide_int l = idx_r.lower_bound (j);
+	  wide_int u = idx_r.upper_bound (j);
+	  if (wi::lt_p (u, min, TYPE_SIGN (type))
+	      || wi::gt_p (l, max, TYPE_SIGN (type)))
+	    continue;
+	  l = wi::max (l, min, TYPE_SIGN (type));
+	  u = wi::min (u, max, TYPE_SIGN (type));
+	  unsigned n = (l - min).to_uhwi ();
+	  unsigned e = (u - min).to_uhwi ();
+	  /* Note, if we'd have more than 256 iterations of the loops
+	     below or even across all the outer loop iterations, it might
+	     be more efficient to have a 256 bools array or 256-bit bitmask,
+	     gather which bytes are seen and then union_ those which were
+	     seen.  Given the current param limits this can't ever happen.  */
+	  wide_int wi_cst;
+	  if (TYPE_UNSIGNED (m_type))
+	    for (; n <= e; ++n)
+	      {
+		wi_cst
+		  = wi::uhwi ((unsigned char) TREE_STRING_POINTER (init)[n],
+			      CHAR_BIT);
+		m_r.union_ (int_range<1> (m_type, wi_cst, wi_cst));
+	      }
+	  else
+	    for (; n <= e; ++n)
+	      {
+		wi_cst
+		  = wi::shwi ((signed char) TREE_STRING_POINTER (init)[n],
+			      CHAR_BIT);
+		m_r.union_ (int_range<1> (m_type, wi_cst, wi_cst));
+	      }
+	}
+      return true;
+    }
+
   // Build a range with the entire domain, and take out any elements which are
   // initialized.  If there's anything left in that range, it means there are
   // missing elements and we should add a [0, 0] to the final range.
@@ -1208,7 +1284,61 @@ ctor_ref_range::accumulate_range_from_array_ref (tree init, unsigned i,
       missing.intersect (int_range<2> (type, lo, hi, VR_ANTI_RANGE));
       next = wi::add (hi, 1);
 
-      if (intersects_p (idx_r, lo, hi) && !accumulate_range (val, i))
+      if (TREE_CODE (val) == RAW_DATA_CST)
+	{
+	  if (!intersects_p (idx_r, lo, hi))
+	    continue;
+
+	  if (i != m_component_path.length ()
+	      || !INTEGRAL_TYPE_P (m_type)
+	      || TYPE_PRECISION (m_type) != CHAR_BIT
+	      || !useless_type_conversion_p (m_type,
+					     TREE_TYPE (val)))
+	    return false;
+
+	  for (unsigned j = 0; j < idx_r.num_pairs (); ++j)
+	    {
+	      wide_int l = idx_r.lower_bound (j);
+	      wide_int u = idx_r.upper_bound (j);
+	      if (wi::lt_p (u, lo, TYPE_SIGN (type))
+		  || wi::gt_p (l, hi, TYPE_SIGN (type)))
+		continue;
+	      l = wi::max (l, lo, TYPE_SIGN (type));
+	      u = wi::min (u, hi, TYPE_SIGN (type));
+	      unsigned n = (l - lo).to_uhwi ();
+	      unsigned e = (u - lo).to_uhwi ();
+	      /* Note, if we'd have more than 256 iterations of the loops
+		 below or even across all the outer loop iterations, it might
+		 be more efficient to have a 256 bools array or 256-bit
+		 bitmask, gather which bytes are seen and then union_ those
+		 which were seen.  Given the current param limits this can't
+		 ever happen.  */
+	      wide_int wi_cst;
+	      if (TYPE_UNSIGNED (m_type))
+		for (; n <= e; ++n)
+		  {
+		    wi_cst = wi::uhwi (RAW_DATA_UCHAR_ELT (val, n), CHAR_BIT);
+		    m_r.union_ (int_range<1> (m_type, wi_cst, wi_cst));
+		  }
+	      else
+		for (; n <= e; ++n)
+		  {
+		    wi_cst = wi::shwi (RAW_DATA_SCHAR_ELT (val, n), CHAR_BIT);
+		    m_r.union_ (int_range<1> (m_type, wi_cst, wi_cst));
+		  }
+	    }
+	  continue;
+	}
+
+      if (lo == hi)
+	{
+	  if (!idx_r.contains_p (lo))
+	    continue;
+	}
+      else if (!intersects_p (idx_r, lo, hi))
+	continue;
+
+      if (!accumulate_range (val, i))
 	return false;
     }
 
@@ -1236,10 +1366,9 @@ ctor_ref_range::accumulate_range_from_missing_constructor_elt ()
 // false and leave R untouched.
 
 bool
-fold_using_range::range_from_readonly_var (vrange &r, gimple *stmt,
+fold_using_range::range_from_readonly_var (vrange &r, gassign *stmt,
 					   fur_source &src)
 {
-  gcc_checking_assert (gimple_code (stmt) == GIMPLE_ASSIGN);
   tree type = TREE_TYPE (gimple_assign_lhs (stmt));
   if (!irange::supports_p (type)
       && !prange::supports_p (type)
@@ -1278,7 +1407,8 @@ fold_using_range::range_from_readonly_var (vrange &r, gimple *stmt,
      the right part of the constructor then.  */
   tree ctor = ctor_for_folding (t);
   if (!ctor
-      || TREE_CODE (ctor) != CONSTRUCTOR)
+      || (TREE_CODE (ctor) != CONSTRUCTOR
+	  && TREE_CODE (ctor) != STRING_CST))
     return false;
 
   value_range tmp (type);
@@ -1298,7 +1428,6 @@ fold_using_range::range_of_phi (vrange &r, gphi *phi, fur_source &src)
   tree phi_def = gimple_phi_result (phi);
   tree type = gimple_range_type (phi);
   value_range arg_range (type);
-  value_range equiv_range (type);
   unsigned x;
 
   if (!type)
@@ -1308,7 +1437,6 @@ fold_using_range::range_of_phi (vrange &r, gphi *phi, fur_source &src)
   tree single_arg = NULL_TREE;
   bool seen_arg = false;
 
-  relation_oracle *oracle = &(src.query()->relation ());
   // Start with an empty range, unioning in each argument's range.
   r.set_undefined ();
   for (x = 0; x < gimple_phi_num_args (phi); x++)
@@ -1325,15 +1453,8 @@ fold_using_range::range_of_phi (vrange &r, gphi *phi, fur_source &src)
 
       if (!arg_range.undefined_p ())
 	{
+	  r.union_ (arg_range);
 	  // Register potential dependencies for stale value tracking.
-	  // Likewise, if the incoming PHI argument is equivalent to this
-	  // PHI definition, it provides no new info.  Accumulate these ranges
-	  // in case all arguments are equivalences.
-	  if (oracle->query (e, arg, phi_def) == VREL_EQ)
-	    equiv_range.union_(arg_range);
-	  else
-	    r.union_ (arg_range);
-
 	  if (gimple_range_ssa_p (arg) && src.gori_ssa ())
 	    src.gori_ssa ()->register_dependency (phi_def, arg);
 	}
@@ -1352,10 +1473,6 @@ fold_using_range::range_of_phi (vrange &r, gphi *phi, fur_source &src)
 	break;
     }
 
-  // If all arguments were equivalences, use the equivalence ranges as no
-  // arguments were processed.
-  if (r.undefined_p () && !equiv_range.undefined_p ())
-    r = equiv_range;
 
   // If the PHI boils down to a single effective argument, look at it.
   if (single_arg)
@@ -1389,8 +1506,8 @@ fold_using_range::range_of_phi (vrange &r, gphi *phi, fur_source &src)
 	    {
 	      prange &ptr = as_a <prange> (arg_range);
 	      // If it doesn't already point at something, set points to.
-	      if (ptr.pt_unknown_p () && TREE_CODE (single_arg) == ADDR_EXPR)
-		ptr.set_pt (single_arg, true);
+	      if (ptr.addr_unknown_p () && TREE_CODE (single_arg) == ADDR_EXPR)
+		ptr.set_addr (single_arg, true);
 	      r = ptr;
 	      return true;
 	    }
@@ -1820,9 +1937,9 @@ fur_source::register_outgoing_edges (gcond *s, irange &lhs_range,
   // if (a_2 < b_5)
   tree ssa1 = gimple_range_ssa_p (handler.operand1 ());
   tree ssa2 = gimple_range_ssa_p (handler.operand2 ());
-  value_range r1,r2;
   if (ssa1 && ssa2)
     {
+      value_range r1,r2;
       r1.set_varying (TREE_TYPE (ssa1));
       r2.set_varying (TREE_TYPE (ssa2));
       if (e0)
@@ -1863,18 +1980,36 @@ fur_source::register_outgoing_edges (gcond *s, irange &lhs_range,
       value_range r (TREE_TYPE (name));
       if (ssa1 && ssa2)
 	{
-	  r1.set_varying (TREE_TYPE (ssa1));
-	  r2.set_varying (TREE_TYPE (ssa2));
 	  if (e0 && gori ()->edge_range_p (r, e0, name, *m_query)
-	      && r.singleton_p ())
+	      && !r.undefined_p ()
+	      && !r.varying_p ())
 	    {
+	      value_range r1,r2;
+	      r1.set_varying (TREE_TYPE (ssa1));
+	      r2.set_varying (TREE_TYPE (ssa2));
+	      if (!gori ()->edge_range_p (r1, e0, ssa1, *m_query)
+		  || r1.undefined_p ())
+		r1.set_varying (TREE_TYPE (ssa1));
+	      if (!gori ()->edge_range_p (r2, e0, ssa2, *m_query)
+		  || r2.undefined_p ())
+		r2.set_varying (TREE_TYPE (ssa2));
 	      relation_kind relation = handler.op1_op2_relation (r, r1, r2);
 	      if (relation != VREL_VARYING)
 		register_relation (e0, relation, ssa1, ssa2);
 	    }
 	  if (e1 && gori ()->edge_range_p (r, e1, name, *m_query)
-	      && r.singleton_p ())
+	      && !r.undefined_p ()
+	      && !r.varying_p ())
 	    {
+	      value_range r1,r2;
+	      r1.set_varying (TREE_TYPE (ssa1));
+	      r2.set_varying (TREE_TYPE (ssa2));
+	      if (!gori ()->edge_range_p (r1, e1, ssa1, *m_query)
+		  || r1.undefined_p ())
+		r1.set_varying (TREE_TYPE (ssa1));
+	      if (!gori ()->edge_range_p (r2, e1, ssa2, *m_query)
+		  || r2.undefined_p ())
+		r2.set_varying (TREE_TYPE (ssa2));
 	      relation_kind relation = handler.op1_op2_relation (r, r1, r2);
 	      if (relation != VREL_VARYING)
 		register_relation (e1, relation, ssa1, ssa2);

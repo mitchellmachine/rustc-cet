@@ -36,6 +36,7 @@
 #include "clang/Sema/Sema.h"
 #include "clang/Sema/SemaDiagnostic.h"
 
+#include "llvm/ADT/SmallString.h"
 #include "llvm/Support/Path.h"
 
 #include "../Utils.h"
@@ -153,6 +154,7 @@ StringRef enzymeRegistrationKind(StringRef Annotation, const Decl *D) {
         .Case("enzyme_inactivefn", "inactivefn")
         .Case("enzyme_inactivenoblockfn", "inactivenoblockfn")
         .Case("enzyme_nofree", "nofree")
+        .Case("enzyme_no_escaping_allocation", "no_escaping_allocation")
         .Case("enzyme_sparse_accumulate", "sparse_accumulate")
         .Default("");
   if (isa<VarDecl>(D))
@@ -260,8 +262,27 @@ public:
     y2k.tm_mon = 0;
     y2k.tm_mday = 1;
     time_t timer = mktime(&y2k);
+    // The bundled headers are named "/enzymeroot/<header>". Such a name is
+    // absolute on POSIX, but not on Windows, where it lacks a drive, and the
+    // in-memory file system resolves any path which is not absolute against
+    // its working directory -- which pushOverlay changes below. Root the
+    // headers in the root of the working directory instead ("/" on POSIX,
+    // e.g. "C:\" on Windows), which is absolute on every platform.
+    llvm::SmallString<128> EnzymeRoot;
+    if (auto CWD = baseFS->getCurrentWorkingDirectory())
+      EnzymeRoot = llvm::sys::path::root_path(*CWD);
+    if (EnzymeRoot.empty())
+      EnzymeRoot = "/";
+    llvm::sys::path::append(EnzymeRoot, "enzymeroot");
+
     for (const auto &pair : include_headers) {
-      fs->addFile(StringRef(pair[0]), timer,
+      StringRef RelPath(pair[0]);
+      bool HasPrefix = RelPath.consume_front("/enzymeroot/");
+      assert(HasPrefix && "bundled header is not under /enzymeroot/");
+      (void)HasPrefix;
+      llvm::SmallString<128> Path(EnzymeRoot);
+      llvm::sys::path::append(Path, RelPath);
+      fs->addFile(Path, timer,
                   llvm::MemoryBuffer::getMemBuffer(
                       StringRef(pair[1]), StringRef(pair[0]),
                       /*RequiresNullTerminator*/ true));
@@ -271,7 +292,7 @@ public:
     fuseFS->pushOverlay(baseFS);
     CI.getFileManager().setVirtualFileSystem(fuseFS);
 
-    auto DE = CI.getFileManager().getDirectoryRef("/enzymeroot");
+    auto DE = CI.getFileManager().getDirectoryRef(EnzymeRoot);
     assert(DE);
     auto DL = DirectoryLookup(*DE, SrcMgr::C_User,
                               /*isFramework=*/false);
@@ -643,6 +664,46 @@ struct EnzymeNoFreeAttrInfo : public ParsedAttrInfo {
 
 static ParsedAttrInfoRegistry::Add<EnzymeNoFreeAttrInfo> X5("enzyme_nofree",
                                                             "");
+
+struct EnzymeNoEscapingAllocationAttrInfo : public ParsedAttrInfo {
+  EnzymeNoEscapingAllocationAttrInfo() {
+    OptArgs = 1;
+    // GNU-style __attribute__(("example")) and C++/C2x-style [[example]] and
+    // [[plugin::example]] supported.
+    static constexpr Spelling S[] = {
+      {ParsedAttr::AS_GNU, "enzyme_no_escaping_allocation"},
+#if LLVM_VERSION_MAJOR > 17
+      {ParsedAttr::AS_C23, "enzyme_no_escaping_allocation"},
+#else
+      {ParsedAttr::AS_C2x, "enzyme_no_escaping_allocation"},
+#endif
+      {ParsedAttr::AS_CXX11, "enzyme_no_escaping_allocation"},
+      {ParsedAttr::AS_CXX11, "enzyme::no_escaping_allocation"}
+    };
+    Spellings = S;
+  }
+
+  bool diagAppertainsToDecl(Sema &S, const ParsedAttr &Attr,
+                            const Decl *D) const override {
+    // This attribute appertains to functions only.
+    if (isa<FunctionDecl>(D))
+      return true;
+    S.Diag(Attr.getLoc(), diag::warn_attribute_wrong_decl_type_str)
+        << Attr << "functions";
+    return false;
+  }
+
+  AttrHandling handleDeclAttribute(Sema &S, Decl *D,
+                                   const ParsedAttr &Attr) const override {
+    return handleEnzymeMarkerAttr(
+        S, D, Attr, "enzyme_no_escaping_allocation",
+        /*FnAnnotation*/ "enzyme_no_escaping_allocation",
+        /*VarAnnotation*/ "enzyme_no_escaping_allocation");
+  }
+};
+
+static ParsedAttrInfoRegistry::Add<EnzymeNoEscapingAllocationAttrInfo>
+    XNoEscAlloc("enzyme_no_escaping_allocation", "");
 
 struct EnzymeSparseAccumulateAttrInfo : public ParsedAttrInfo {
   EnzymeSparseAccumulateAttrInfo() {

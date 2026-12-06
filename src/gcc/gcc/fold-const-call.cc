@@ -516,6 +516,91 @@ fold_const_pow (real_value *result, const real_value *arg0,
       return true;
     }
 
+  if (!flag_errno_math
+      && format->b == 2)
+    {
+      /* For any value of y (including NaN), if x is +1, 1.0 is returned. */
+      if (real_equal (arg0, &dconst1))
+	{
+	  *result = dconst1;
+	  return true;
+	}
+
+      /* For any value of x (including NaN), if y is +-0, 1.0 is returned.  */
+      if (arg1->cl == rvc_zero)
+	{
+	  *result = dconst1;
+	  return true;
+	}
+
+      /* If x is -1 and y is +-Inf, 1.0 shall be returned.  */
+      if (arg1->cl == rvc_inf
+	  && real_equal (arg0, &dconstm1))
+	{
+	  *result = dconst1;
+	  return true;
+	}
+
+      /* If |x| < 1, and y is -Inf, +Inf shall be returned.  */
+      /* If |x| > 1, and y is -Inf, +0 shall be returned.  */
+      if (arg1->cl == rvc_inf && arg1->sign == 1
+	  && arg0->cl == rvc_normal)
+	{
+	  *result = REAL_EXP (arg0) <= 0 ? dconstinf : dconst0;
+	  return true;
+	}
+
+      if (arg1->cl == rvc_inf && arg1->sign == 1
+	  && arg0->cl == rvc_inf)
+	{
+	  *result = dconst0;
+	  return true;
+	}
+
+      /* If |x| < 1, and y is +Inf, +0 shall be returned.  */
+      /* If |x| > 1, and y is +Inf, +Inf shall be returned.  */
+      if (arg1->cl == rvc_inf && arg1->sign == 0
+	  && arg0->cl == rvc_normal)
+	{
+	  *result = REAL_EXP (arg0) <= 0 ? dconst0 : dconstinf;
+	  return true;
+	}
+
+      if (arg1->cl == rvc_inf && arg1->sign == 0
+	  && arg0->cl == rvc_inf)
+	{
+	  *result = dconstinf;
+	  return true;
+	}
+
+      /* For y an odd integer < 0, if x is -Inf, -0 shall be returned.  */
+      /* For y < 0 and not an odd integer, if x is -Inf, +0 is returned.  */
+      if (arg0->cl == rvc_inf && arg0->sign == 1
+	  && arg1->cl == rvc_normal && arg1->sign == 1)
+	{
+	  *result = real_isoddinteger (arg1, format) ? dconstm0 : dconst0;
+	  return true;
+	}
+
+      /* For y an odd integer > 0, if x is -Inf, -Inf shall be returned.  */
+      /* For y > 0 and not an odd integer, if x is -Inf, +Inf is returned.  */
+      if (arg0->cl == rvc_inf && arg0->sign == 1
+	  && arg1->cl == rvc_normal && arg1->sign == 0)
+	{
+	  *result = real_isoddinteger (arg1, format) ? dconstninf : dconstinf;
+	  return true;
+	}
+
+      /* For y < 0, if x is +Inf, +0 shall be returned.  */
+      /* For y > 0, if x is +Inf, +Inf shall be returned.  */
+      if (arg0->cl == rvc_inf && arg0->sign == 0
+	  && arg1->cl == rvc_normal)
+	{
+	  *result = arg1->sign ? dconst0 : dconstinf;
+	  return true;
+	}
+    }
+
   return false;
 }
 
@@ -753,6 +838,9 @@ static bool
 fold_const_call_ss (real_value *result, combined_fn fn,
 		    const real_value *arg, const real_format *format)
 {
+  if (flag_signaling_nans && REAL_VALUE_ISSIGNALING_NAN (*arg))
+    return false;
+
   switch (fn)
     {
     CASE_CFN_SQRT:
@@ -1719,6 +1807,18 @@ fold_const_call_sss (wide_int *result, combined_fn fn,
 	return true;
       }
 
+    case CFN_CLMUL:
+      *result = wi::clmul (arg0, arg1, precision);
+      return true;
+
+    case CFN_BITCOMPRESS:
+      *result = wi::bit_compress (arg0, arg1, precision);
+      return true;
+
+    case CFN_BITEXPAND:
+      *result = wi::bit_expand (arg0, arg1, precision);
+      return true;
+
     default:
       return false;
     }
@@ -2004,6 +2104,20 @@ fold_const_call (combined_fn fn, tree type, tree arg0, tree arg1)
 	    }
 	  else
 	    return build_complex (type, r, build_int_cst (itype, ovf));
+	}
+      return NULL_TREE;
+
+    case CFN_CLMUL_WIDEN:
+      if (integer_cst_p (arg0) && integer_cst_p (arg1))
+	{
+	  unsigned int prec = TYPE_PRECISION (TREE_TYPE (arg0));
+	  wide_int res = wi::clmul (wi::to_wide (arg0), wi::to_wide (arg1),
+				    prec * 2);
+	  wide_int lo = wide_int::from (res, prec, UNSIGNED);
+	  wide_int hi = wide_int::from (wi::rshift (res, prec, UNSIGNED),
+					prec, UNSIGNED);
+	  return build_complex (type, wide_int_to_tree (TREE_TYPE (type), lo),
+				wide_int_to_tree (TREE_TYPE (type), hi));
 	}
       return NULL_TREE;
 

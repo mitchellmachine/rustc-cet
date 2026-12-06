@@ -110,6 +110,7 @@ struct GTY(()) machine_function
   rtx last_logues_a9_content;
   HARD_REG_SET eliminated_callee_saved;
   bool postreload_completed;
+  bool rtl_combine_reached;
 };
 
 /* Referenced by the REGNO_REG_CLASS() macro.  */
@@ -155,6 +156,8 @@ static unsigned int xtensa_function_arg_boundary (machine_mode,
 static void xtensa_init_builtins (void);
 static tree xtensa_fold_builtin (tree, int, tree *, bool);
 static rtx xtensa_expand_builtin (tree, rtx, rtx, machine_mode, int);
+static tree xtensa_builtin_decl (unsigned, bool);
+static void xtensa_atomic_assign_expand_fenv (tree *, tree *, tree *);
 static void xtensa_va_start (tree, rtx);
 static bool xtensa_frame_pointer_required (void);
 static rtx xtensa_static_chain (const_tree, bool);
@@ -180,6 +183,7 @@ static bool xtensa_member_type_forces_blk (const_tree,
 
 static void xtensa_conditional_register_usage (void);
 static unsigned int xtensa_hard_regno_nregs (unsigned int, machine_mode);
+static unsigned char xtensa_class_max_nregs (reg_class_t, machine_mode);
 static bool xtensa_hard_regno_mode_ok (unsigned int, machine_mode);
 static bool xtensa_modes_tieable_p (machine_mode, machine_mode);
 static HOST_WIDE_INT xtensa_constant_alignment (const_tree, HOST_WIDE_INT);
@@ -285,6 +289,11 @@ static tree xtensa_handle_force_l32_attribute (tree *, tree, tree, int, bool *);
 #define TARGET_FOLD_BUILTIN xtensa_fold_builtin
 #undef  TARGET_EXPAND_BUILTIN
 #define TARGET_EXPAND_BUILTIN xtensa_expand_builtin
+#undef  TARGET_BUILTIN_DECL
+#define TARGET_BUILTIN_DECL xtensa_builtin_decl
+
+#undef  TARGET_ATOMIC_ASSIGN_EXPAND_FENV
+#define TARGET_ATOMIC_ASSIGN_EXPAND_FENV xtensa_atomic_assign_expand_fenv
 
 #undef  TARGET_PREFERRED_RELOAD_CLASS
 #define TARGET_PREFERRED_RELOAD_CLASS xtensa_preferred_reload_class
@@ -339,6 +348,10 @@ static tree xtensa_handle_force_l32_attribute (tree *, tree, tree, int, bool *);
 
 #undef TARGET_HARD_REGNO_NREGS
 #define TARGET_HARD_REGNO_NREGS xtensa_hard_regno_nregs
+
+#undef TARGET_CLASS_MAX_NREGS
+#define TARGET_CLASS_MAX_NREGS xtensa_class_max_nregs
+
 #undef TARGET_HARD_REGNO_MODE_OK
 #define TARGET_HARD_REGNO_MODE_OK xtensa_hard_regno_mode_ok
 
@@ -857,25 +870,26 @@ gen_float_relational (enum rtx_code test_code, /* relational test (EQ, etc) */
   rtx (*gen_fn) (rtx, rtx, rtx);
   rtx brtmp;
   int reverse_regs, invert;
+  bool sf = GET_MODE (cmp0) == E_SFmode;
 
   switch (test_code)
     {
-    case EQ: reverse_regs = 0; invert = 0; gen_fn = gen_seq_sf; break;
-    case NE: reverse_regs = 0; invert = 1; gen_fn = gen_seq_sf; break;
-    case LE: reverse_regs = 0; invert = 0; gen_fn = gen_sle_sf; break;
-    case GT: reverse_regs = 1; invert = 0; gen_fn = gen_slt_sf; break;
-    case LT: reverse_regs = 0; invert = 0; gen_fn = gen_slt_sf; break;
-    case GE: reverse_regs = 1; invert = 0; gen_fn = gen_sle_sf; break;
-    case UNEQ: reverse_regs = 0; invert = 0; gen_fn = gen_suneq_sf; break;
-    case LTGT: reverse_regs = 0; invert = 1; gen_fn = gen_suneq_sf; break;
-    case UNLE: reverse_regs = 0; invert = 0; gen_fn = gen_sunle_sf; break;
-    case UNGT: reverse_regs = 1; invert = 0; gen_fn = gen_sunlt_sf; break;
-    case UNLT: reverse_regs = 0; invert = 0; gen_fn = gen_sunlt_sf; break;
-    case UNGE: reverse_regs = 1; invert = 0; gen_fn = gen_sunle_sf; break;
+    case EQ: reverse_regs = 0; invert = 0; gen_fn = sf ? gen_seq_sf : gen_seq_df; break;
+    case NE: reverse_regs = 0; invert = 1; gen_fn = sf ? gen_seq_sf : gen_seq_df; break;
+    case LE: reverse_regs = 0; invert = 0; gen_fn = sf ? gen_sle_sf : gen_sle_df; break;
+    case GT: reverse_regs = 1; invert = 0; gen_fn = sf ? gen_slt_sf : gen_slt_df; break;
+    case LT: reverse_regs = 0; invert = 0; gen_fn = sf ? gen_slt_sf : gen_slt_df; break;
+    case GE: reverse_regs = 1; invert = 0; gen_fn = sf ? gen_sle_sf : gen_sle_df; break;
+    case UNEQ: reverse_regs = 0; invert = 0; gen_fn = sf ? gen_suneq_sf : gen_suneq_df; break;
+    case LTGT: reverse_regs = 0; invert = 1; gen_fn = sf ? gen_suneq_sf : gen_suneq_df; break;
+    case UNLE: reverse_regs = 0; invert = 0; gen_fn = sf ? gen_sunle_sf : gen_sunle_df; break;
+    case UNGT: reverse_regs = 1; invert = 0; gen_fn = sf ? gen_sunlt_sf : gen_sunlt_df; break;
+    case UNLT: reverse_regs = 0; invert = 0; gen_fn = sf ? gen_sunlt_sf : gen_sunlt_df; break;
+    case UNGE: reverse_regs = 1; invert = 0; gen_fn = sf ? gen_sunle_sf : gen_sunle_df; break;
     case UNORDERED:
-      reverse_regs = 0; invert = 0; gen_fn = gen_sunordered_sf; break;
+      reverse_regs = 0; invert = 0; gen_fn = sf ? gen_sunordered_sf : gen_sunordered_df; break;
     case ORDERED:
-      reverse_regs = 0; invert = 1; gen_fn = gen_sunordered_sf; break;
+      reverse_regs = 0; invert = 1; gen_fn = sf ? gen_sunordered_sf : gen_sunordered_df; break;
     default:
       fatal_insn ("bad test", gen_rtx_fmt_ee (test_code, VOIDmode, cmp0, cmp1));
       reverse_regs = 0; invert = 0; gen_fn = 0; /* avoid compiler warnings */
@@ -902,14 +916,21 @@ xtensa_expand_conditional_branch (rtx *operands, machine_mode mode)
   switch (mode)
     {
     case E_SFmode:
-      if (TARGET_HARD_FLOAT)
+      if (TARGET_FLOAT32)
+	{
+	  cmp = gen_float_relational (test_code, cmp0, cmp1);
+	  break;
+	}
+      fatal_insn ("bad test", gen_rtx_fmt_ee (test_code, VOIDmode, cmp0, cmp1));
+
+    case E_DFmode:
+      if (TARGET_FLOAT64)
 	{
 	  cmp = gen_float_relational (test_code, cmp0, cmp1);
 	  break;
 	}
       /* FALLTHRU */
 
-    case E_DFmode:
     default:
       fatal_insn ("bad test", gen_rtx_fmt_ee (test_code, VOIDmode, cmp0, cmp1));
 
@@ -992,7 +1013,8 @@ gen_conditional_move (enum rtx_code code, machine_mode mode,
       return gen_rtx_fmt_ee (code, VOIDmode, op0, op1);
     }
 
-  if (TARGET_HARD_FLOAT && mode == SFmode)
+  if ((TARGET_FLOAT32 && mode == SFmode)
+      || (TARGET_FLOAT64 && mode == DFmode))
     return gen_float_relational (code, op0, op1);
 
   return 0;
@@ -1000,7 +1022,7 @@ gen_conditional_move (enum rtx_code code, machine_mode mode,
 
 
 int
-xtensa_expand_conditional_move (rtx *operands, int isflt)
+xtensa_expand_conditional_move (rtx *operands, machine_mode mode)
 {
   rtx dest = operands[0];
   rtx cmp = operands[1];
@@ -1011,14 +1033,29 @@ xtensa_expand_conditional_move (rtx *operands, int isflt)
 				    XEXP (cmp, 0), XEXP (cmp, 1))))
     return 0;
 
-  if (isflt)
-    gen_fn = (cmp_mode == SImode
-	      ? gen_movsfcc_internal0
-	      : gen_movsfcc_internal1);
-  else
-    gen_fn = (cmp_mode == SImode
-	      ? gen_movsicc_internal0
-	      : gen_movsicc_internal1);
+  switch (mode)
+    {
+    case E_SImode:
+      gen_fn = (cmp_mode == SImode
+		? gen_movsicc_internal0
+		: gen_movsicc_internal1);
+      break;
+
+    case E_SFmode:
+      gen_fn = (cmp_mode == SImode
+		? gen_movsfcc_internal0
+		: gen_movsfcc_internal1);
+      break;
+
+    case E_DFmode:
+      gen_fn = (cmp_mode == SImode
+		? gen_movdfcc_internal0
+		: gen_movdfcc_internal1);
+      break;
+
+    default:
+      gcc_unreachable ();
+    }
 
   emit_insn (gen_fn (dest, XEXP (cmp, 0), operands[2], operands[3], cmp));
   return 1;
@@ -1261,7 +1298,7 @@ xtensa_emit_move_sequence (rtx *operands, machine_mode mode)
 rtx
 xtensa_copy_incoming_a7 (rtx opnd)
 {
-  rtx entry_insns = 0;
+  rtx_insn *entry_insns = 0;
   rtx reg, tmp;
   machine_mode mode;
 
@@ -1300,6 +1337,8 @@ xtensa_copy_incoming_a7 (rtx opnd)
   switch (mode)
     {
     case E_DFmode:
+      emit_insn (gen_movdf_internal (tmp, gen_raw_REG (mode, A7_REG - 1)));
+      break;
     case E_DImode:
       /* Copy the value out of A7 here but keep the first word in A6 until
 	 after the set_frame_ptr insn.  Otherwise, the register allocator
@@ -1307,6 +1346,8 @@ xtensa_copy_incoming_a7 (rtx opnd)
 	 value.  */
       emit_insn (gen_movsi_internal (gen_rtx_SUBREG (SImode, tmp, 4),
 				     gen_raw_REG (SImode, A7_REG)));
+      emit_insn (gen_movsi_internal (gen_rtx_SUBREG (SImode, tmp, 0),
+				     gen_rtx_REG (SImode, A7_REG - 1)));
       break;
     case E_SFmode:
       emit_insn (gen_movsf_internal (tmp, gen_raw_REG (mode, A7_REG)));
@@ -1326,10 +1367,6 @@ xtensa_copy_incoming_a7 (rtx opnd)
 
   cfun->machine->set_frame_ptr_insn = emit_insn (gen_set_frame_ptr ());
 
-  /* For DF and DI mode arguments, copy the incoming value in A6 now.  */
-  if (mode == DFmode || mode == DImode)
-    emit_insn (gen_movsi_internal (gen_rtx_SUBREG (SImode, tmp, 0),
-				   gen_rtx_REG (SImode, A7_REG - 1)));
   entry_insns = end_sequence ();
 
   if (cfun->machine->vararg_a7)
@@ -2103,6 +2140,8 @@ xtensa_emit_movcc (bool inverted, bool isfp, bool isbool, rtx *operands)
   static char result[64];
   enum rtx_code code;
   const char *op;
+  const char *dot_suffix = "";
+  int n;
 
   code = GET_CODE (operands[4]);
   if (inverted)
@@ -2127,9 +2166,26 @@ xtensa_emit_movcc (bool inverted, bool isfp, bool isbool, rtx *operands)
 	default:	gcc_unreachable ();
 	}
     }
+  if (isfp)
+    {
+      switch (GET_MODE (operands[0]))
+	{
+	case E_SFmode:	dot_suffix = ".s"; break;
+	case E_DFmode:	dot_suffix = ".s"; break; /* It should be .d, but this
+						     is supposed to be a macro
+						     and it's missing in the
+						     assembler. */
+	default:	gcc_unreachable ();
+	}
+    }
 
-  sprintf (result, "mov%s%s\t%%0, %%%d, %%1",
-	   op, isfp ? ".s" : "", inverted ? 3 : 2);
+  n = sprintf (result, "mov%s%s\t%%0, %%%d, %%1",
+	       op, dot_suffix, inverted ? 3 : 2);
+  if (!isfp && GET_MODE (operands[0]) == E_DFmode)
+    {
+      sprintf (result + n, " ; mov%s\t%%D0, %%D%d, %%1",
+	       op, inverted ? 3 : 2);
+    }
   return result;
 }
 
@@ -2588,6 +2644,16 @@ xtensa_bswapsi2_output (rtx_insn *insn, const char *output)
 }
 
 
+/* Return true if the current optimization pass has reached the RTL insn
+   combination.  */
+
+bool
+xtensa_rtl_combine_reached_p (void)
+{
+  return cfun && cfun->machine->rtl_combine_reached;
+}
+
+
 /* Try to split an integer value into what are suitable for two consecutive
    immediate addition instructions, ADDI or ADDMI.  */
 
@@ -3000,7 +3066,8 @@ xtensa_option_override (void)
 	  else if (GP_REG_P (regno))
 	    temp = ((regno & 1) == 0 || (size <= UNITS_PER_WORD));
 	  else if (FP_REG_P (regno))
-	    temp = (TARGET_HARD_FLOAT && (mode == SFmode));
+	    temp = ((TARGET_FLOAT32 && mode == SFmode)
+		    || (TARGET_FLOAT64 && mode == DFmode));
 	  else if (BR_REG_P (regno))
 	    temp = (TARGET_BOOLEANS && (mode == CCmode));
 	  else
@@ -3070,6 +3137,16 @@ xtensa_hard_regno_nregs (unsigned int regno, machine_mode mode)
   return CEIL (GET_MODE_SIZE (mode), UNITS_PER_WORD);
 }
 
+/* Implement TARGET_CLASS_MAX_NREGS.  */
+
+static unsigned char
+xtensa_class_max_nregs (reg_class_t rclass, machine_mode mode)
+{
+  if (rclass == FP_REGS)
+    return CEIL (GET_MODE_SIZE (mode), UNITS_PER_FPREG);
+  return CEIL (GET_MODE_SIZE (mode), UNITS_PER_WORD);
+}
+
 /* Implement TARGET_HARD_REGNO_MODE_OK.  */
 
 static bool
@@ -3123,6 +3200,8 @@ xtensa_modes_tieable_p (machine_mode mode1, machine_mode mode2)
    'G', CONST_DOUBLE:SF, print 0~3 when rval is 0.0f, 1.0f, 2.0f, or 0.5f,
 	respectively.
    'D'  REG, print second register of double-word register operand
+   'T'  REG, print register holding top bits of double-word register operand
+   'B'  REG, print register holding bottom bits of double-word register operand
    'N'  MEM, print address of next word following a memory operand
    'v'  MEM, if memory reference is volatile, output a MEMW before it
    't'  any constant, add "@h" suffix for top 16 bits
@@ -3155,6 +3234,20 @@ print_operand (FILE *file, rtx x, int letter)
 	fprintf (file, "%s", reg_names[xt_true_regnum (x) + 1]);
       else
 	output_operand_lossage ("invalid %%D value");
+      break;
+
+    case 'T':
+      if (REG_P (x) || SUBREG_P (x))
+	fprintf (file, "%s", reg_names[xt_true_regnum (x) + !TARGET_BIG_ENDIAN]);
+      else
+	output_operand_lossage ("invalid %%T value");
+      break;
+
+    case 'B':
+      if (REG_P (x) || SUBREG_P (x))
+	fprintf (file, "%s", reg_names[xt_true_regnum (x) + !!TARGET_BIG_ENDIAN]);
+      else
+	output_operand_lossage ("invalid %%B value");
       break;
 
     case 'v':
@@ -3219,21 +3312,21 @@ print_operand (FILE *file, rtx x, int letter)
       break;
 
     case 'U':
-      if (CONST_DOUBLE_P (x) && GET_MODE (x) == SFmode)
+      if (CONST_DOUBLE_P (x) && (GET_MODE (x) == SFmode || GET_MODE (x) == DFmode))
 	fprintf (file, "%d", REAL_EXP (CONST_DOUBLE_REAL_VALUE (x)) - 1);
       else
 	output_operand_lossage ("invalid %%U value");
       break;
 
     case 'V':
-      if (CONST_DOUBLE_P (x) && GET_MODE (x) == SFmode)
+      if (CONST_DOUBLE_P (x) && (GET_MODE (x) == SFmode || GET_MODE (x) == DFmode))
 	fprintf (file, "%d", 1 - REAL_EXP (CONST_DOUBLE_REAL_VALUE (x)));
       else
 	output_operand_lossage ("invalid %%V value");
       break;
 
     case 'G':
-      if (CONST_DOUBLE_P (x) && GET_MODE (x) == SFmode)
+      if (CONST_DOUBLE_P (x) && (GET_MODE (x) == SFmode || GET_MODE (x) == DFmode))
 	fprintf (file, "%d", xtensa_fp_const (CONST_DOUBLE_REAL_VALUE (x)));
       else
 	output_operand_lossage ("invalid %%G value");
@@ -3927,7 +4020,7 @@ xtensa_set_return_address (rtx address, rtx scratch)
 			       total_size - UNITS_PER_WORD);
   rtx note = gen_rtx_SET (gen_frame_mem (SImode, a0_addr),
 			  gen_rtx_REG (SImode, A0_REG));
-  rtx insn;
+  rtx_insn *insn;
 
   if (total_size > 1024)
     {
@@ -3944,7 +4037,8 @@ xtensa_set_return_address (rtx address, rtx scratch)
 rtx
 xtensa_return_addr (int count, rtx frame)
 {
-  rtx result, retaddr, curaddr, label;
+  rtx result, retaddr, curaddr;
+  rtx_code_label *label;
 
   if (!TARGET_WINDOWED_ABI)
     {
@@ -4320,9 +4414,12 @@ xtensa_gimplify_va_arg_expr (tree valist, tree type, gimple_seq *pre_p,
 enum xtensa_builtin
 {
   XTENSA_BUILTIN_UMULSIDI3,
+  XTENSA_BUILTIN_GET_FSR,
+  XTENSA_BUILTIN_SET_FSR,
   XTENSA_BUILTIN_max
 };
 
+static GTY(()) tree xtensa_builtin_decls[XTENSA_BUILTIN_max];
 
 static void
 xtensa_init_builtins (void)
@@ -4336,8 +4433,30 @@ xtensa_init_builtins (void)
   decl = add_builtin_function ("__builtin_umulsidi3", ftype,
 			       XTENSA_BUILTIN_UMULSIDI3, BUILT_IN_MD,
 			       "__umulsidi3", NULL_TREE);
+  xtensa_builtin_decls[XTENSA_BUILTIN_UMULSIDI3] = decl;
   TREE_NOTHROW (decl) = 1;
   TREE_READONLY (decl) = 1;
+
+  if (TARGET_HARD_FLOAT)
+    {
+      ftype = build_function_type_list (unsigned_intSI_type_node,
+					NULL_TREE);
+
+      decl = add_builtin_function ("__builtin_xtensa_get_fsr", ftype,
+				   XTENSA_BUILTIN_GET_FSR, BUILT_IN_MD,
+				   "__xtensa_get_fsr", NULL_TREE);
+      xtensa_builtin_decls[XTENSA_BUILTIN_GET_FSR] = decl;
+      TREE_NOTHROW (decl) = 1;
+
+      ftype = build_function_type_list (void_type_node,
+					unsigned_intSI_type_node, NULL_TREE);
+
+      decl = add_builtin_function ("__builtin_xtensa_set_fsr", ftype,
+				   XTENSA_BUILTIN_SET_FSR, BUILT_IN_MD,
+				   "__xtensa_set_fsr", NULL_TREE);
+      xtensa_builtin_decls[XTENSA_BUILTIN_SET_FSR] = decl;
+      TREE_NOTHROW (decl) = 1;
+    }
 }
 
 
@@ -4358,6 +4477,10 @@ xtensa_fold_builtin (tree fndecl, int n_args ATTRIBUTE_UNUSED, tree *args,
 	return fold_build2 (MULT_EXPR, unsigned_intDI_type_node,
 			    fold_convert (unsigned_intDI_type_node, arg0),
 			    fold_convert (unsigned_intDI_type_node, arg1));
+      break;
+
+    case XTENSA_BUILTIN_GET_FSR:
+    case XTENSA_BUILTIN_SET_FSR:
       break;
 
     default:
@@ -4386,10 +4509,51 @@ xtensa_expand_builtin (tree exp, rtx target,
 	 implement it.  If not, just call the function.  */
       return expand_call (exp, target, ignore);
 
+    case XTENSA_BUILTIN_GET_FSR:
+	{
+	  expand_operand ops[1];
+	  create_output_operand (&ops[0], target, SImode);
+	  expand_insn (CODE_FOR_get_fsr, 1, ops);
+	  return ops[0].value;
+	}
+
+    case XTENSA_BUILTIN_SET_FSR:
+	{
+	  rtx op0 = expand_normal (CALL_EXPR_ARG (exp, 0));
+	  expand_operand ops[1];
+	  create_input_operand (&ops[0], op0, SImode);
+	  expand_insn (CODE_FOR_set_fsr, 1, ops);
+	  return const0_rtx;
+	}
+
     default:
       internal_error ("bad builtin code");
     }
   return NULL_RTX;
+}
+
+static tree
+xtensa_builtin_decl (unsigned code, bool initialize_p ATTRIBUTE_UNUSED)
+{
+  if (code >= XTENSA_BUILTIN_max)
+    return error_mark_node;
+  return xtensa_builtin_decls[code];
+}
+
+static void
+xtensa_atomic_assign_expand_fenv (tree *hold, tree *clear, tree *update)
+{
+  if (!TARGET_HARD_FLOAT)
+    return;
+
+  tree get_fsr = xtensa_builtin_decls[XTENSA_BUILTIN_GET_FSR];
+  tree set_fsr = xtensa_builtin_decls[XTENSA_BUILTIN_SET_FSR];
+  tree old_flags = create_tmp_var_raw (unsigned_type_node);
+
+  *hold = build4 (TARGET_EXPR, unsigned_type_node, old_flags,
+		  build_call_expr (get_fsr, 0), NULL_TREE, NULL_TREE);
+  *clear = build_call_expr (set_fsr, 1, old_flags);
+  *update = NULL_TREE;
 }
 
 /* Worker function for TARGET_PREFERRED_RELOAD_CLASS.  */
@@ -4451,7 +4615,7 @@ xtensa_secondary_reload (bool in_p, rtx x, reg_class_t rclass,
 
   regno = xt_true_regnum (x);
   if (ACC_REG_P (regno))
-    return ((rclass == GR_REGS || rclass == RL_REGS) ? NO_REGS : RL_REGS);
+    return (reg_class_subset_p (rclass, GR_REGS) ? NO_REGS : RL_REGS);
   if (rclass == ACC_REG)
     return (GP_REG_P (regno) ? NO_REGS : RL_REGS);
 
@@ -4670,9 +4834,9 @@ xtensa_rtx_costs (rtx x, machine_mode mode, int outer_code,
     case NEG:
       {
 	if (mode == SFmode)
-	  *total = COSTS_N_INSNS (TARGET_HARD_FLOAT ? 1 : 50);
+	  *total = COSTS_N_INSNS (TARGET_FLOAT32 ? 1 : 50);
 	else if (mode == DFmode)
-	  *total = COSTS_N_INSNS (50);
+	  *total = COSTS_N_INSNS (TARGET_FLOAT64 ? 1 : 50);
 	else if (mode == DImode)
 	  *total = COSTS_N_INSNS (4);
 	else
@@ -4684,8 +4848,10 @@ xtensa_rtx_costs (rtx x, machine_mode mode, int outer_code,
     case MINUS:
       {
 	if (mode == SFmode)
-	  *total = COSTS_N_INSNS (TARGET_HARD_FLOAT ? 1 : 50);
-	else if (mode == DFmode || mode == DImode)
+	  *total = COSTS_N_INSNS (TARGET_FLOAT32 ? 1 : 50);
+	else if (mode == DFmode)
+	  *total = COSTS_N_INSNS (TARGET_FLOAT64 ? 1 : 50);
+	else if (mode == DImode)
 	  *total = COSTS_N_INSNS (50);
 	else
 	  *total = COSTS_N_INSNS (1);
@@ -4695,9 +4861,9 @@ xtensa_rtx_costs (rtx x, machine_mode mode, int outer_code,
     case MULT:
       {
 	if (mode == SFmode)
-	  *total = COSTS_N_INSNS (TARGET_HARD_FLOAT ? 4 : 50);
+	  *total = COSTS_N_INSNS (TARGET_FLOAT32 ? 4 : 50);
 	else if (mode == DFmode)
-	  *total = COSTS_N_INSNS (50);
+	  *total = COSTS_N_INSNS (TARGET_FLOAT64 ? 4 : 50);
 	else if (mode == DImode)
 	  *total = COSTS_N_INSNS (TARGET_MUL32_HIGH ? 10 : 50);
 	else if (TARGET_MUL32)
@@ -4716,12 +4882,12 @@ xtensa_rtx_costs (rtx x, machine_mode mode, int outer_code,
       {
 	if (mode == SFmode)
 	  {
-	    *total = COSTS_N_INSNS (TARGET_HARD_FLOAT_DIV ? 8 : 50);
+	    *total = COSTS_N_INSNS (TARGET_FLOAT32_DIV ? 8 : 50);
 	    return true;
 	  }
 	else if (mode == DFmode)
 	  {
-	    *total = COSTS_N_INSNS (50);
+	    *total = COSTS_N_INSNS (TARGET_FLOAT64_DIV ? 8 : 50);
 	    return true;
 	  }
       }
@@ -4741,7 +4907,9 @@ xtensa_rtx_costs (rtx x, machine_mode mode, int outer_code,
 
     case SQRT:
       if (mode == SFmode)
-	*total = COSTS_N_INSNS (TARGET_HARD_FLOAT_SQRT ? 8 : 50);
+	*total = COSTS_N_INSNS (TARGET_FLOAT32_SQRT ? 8 : 50);
+      else if (mode == DFmode)
+	*total = COSTS_N_INSNS (TARGET_FLOAT64_SQRT ? 8 : 50);
       else
 	*total = COSTS_N_INSNS (50);
       return true;
@@ -4805,6 +4973,13 @@ xtensa_is_insn_L32R_p (const rtx_insn *insn)
   if (((mode = GET_MODE (dest)) == SImode
        || mode == HImode || mode == SFmode)
       && CONST_INT_P (src) && xtensa_simm12b (INTVAL (src)))
+    return false;
+
+  /* If the insn corresponds to the CONST.[SD] instruction, then obviously
+     not L32R.  */
+  if (TARGET_HARD_FLOAT_CONST && (mode == SFmode || mode == DFmode)
+      && CONST_DOUBLE_P (src)
+      && xtensa_fp_const (CONST_DOUBLE_REAL_VALUE (src)) >= 0)
     return false;
 
   /* If TARGET_CONST16 is configured, constants of the remaining forms
@@ -5112,11 +5287,14 @@ xtensa_legitimate_constant_p (machine_mode mode ATTRIBUTE_UNUSED, rtx x)
 	   || ! xtensa_postreload_completed_p ()
 	   || xtensa_simm12b (INTVAL (x));
 
-  if (CONST_DOUBLE_P (x) && GET_MODE (x) == SFmode)
+  if (CONST_DOUBLE_P (x) && (GET_MODE (x) == SFmode || GET_MODE (x) == DFmode))
     {
       int i = xtensa_fp_const (CONST_DOUBLE_REAL_VALUE (x));
 
-      return i == 0 || (TARGET_HARD_FLOAT_CONST_S && i > 0);
+      return i == 0 || (TARGET_HARD_FLOAT_CONST &&
+			((GET_MODE (x) == SFmode && TARGET_FLOAT32)
+			 || (GET_MODE (x) == DFmode && TARGET_FLOAT64))
+			&& i > 0);
     }
 
   return !xtensa_tls_referenced_p (x);
@@ -5603,7 +5781,20 @@ xtensa_zero_call_used_regs (HARD_REG_SET selected_regs)
 					   rtvec_alloc (0),
 					   UNKNOWN_LOCATION));
 	}
-      else if (TARGET_HARD_FLOAT && FP_REG_P (regno))
+      else if (TARGET_FLOAT64 && FP_REG_P (regno))
+	{
+	  argvec = rtvec_alloc (1);
+	  RTVEC_ELT (argvec, 0) = gen_rtx_REG (SImode, zeroed_regno);
+	  convec = rtvec_alloc (1);
+	  RTVEC_ELT (convec, 0) = gen_rtx_ASM_INPUT (SImode, "r");
+	  emit_insn (gen_rtx_SET (gen_rtx_REG (DFmode, regno),
+				  gen_rtx_ASM_OPERANDS (DFmode,
+							"wfrd\t%0, %1, %1",
+							"f", 0, argvec, convec,
+							rtvec_alloc (0),
+							UNKNOWN_LOCATION)));
+	}
+      else if (TARGET_FLOAT32 && FP_REG_P (regno))
 	emit_move_insn (gen_rtx_REG (SFmode, regno),
 			gen_rtx_REG (SFmode, zeroed_regno));
       else if (TARGET_MAC16 && ACC_REG_P (regno))
@@ -5912,7 +6103,7 @@ FPreg_neg_scaled_simm12b (rtx_insn *insn)
 		REG_DEAD (reg:SF gpr)
      where cst is a negatively-scaled signed 12-bit integer immediate
      value.  */
-  if (TARGET_HARD_FLOAT && !TARGET_CONST16
+  if (TARGET_FLOAT32 && !TARGET_CONST16
       && GET_CODE (pat = PATTERN (insn)) == SET
       && REG_P (dest = SET_DEST (pat)) && GP_REG_P (REGNO (dest))
       && GET_MODE (dest) == SFmode
@@ -6797,6 +6988,49 @@ rtl_opt_pass *
 make_pass_xtensa_largeconst2 (gcc::context *ctxt)
 {
   return new pass_xtensa_largeconst2 (ctxt);
+}
+
+/* "Hidden" machine-specific pass only in order to detect when the current
+   pass has reached the RTL instruction combination pass.  */
+
+namespace
+{
+
+const pass_data pass_data_xtensa_before_combine =
+{
+  RTL_PASS, /* type */
+  "*xt_before_combine", /* name */
+  OPTGROUP_NONE, /* optinfo_flags */
+  TV_MACH_DEP, /* tv_id */
+  0, /* properties_required */
+  0, /* properties_provided */
+  0, /* properties_destroyed */
+  0, /* todo_flags_start */
+  0, /* todo_flags_finish */
+};
+
+class pass_xtensa_before_combine : public rtl_opt_pass
+{
+public:
+  pass_xtensa_before_combine (gcc::context *ctxt)
+    : rtl_opt_pass (pass_data_xtensa_before_combine, ctxt)
+  {}
+
+  /* opt_pass methods: */
+  unsigned int execute (function *fun) final override
+  {
+    fun->machine->rtl_combine_reached = true;
+    return 0;
+  }
+
+};  // class pass_xtensa_before_combine
+
+} // anon namespace
+
+rtl_opt_pass *
+make_pass_xtensa_before_combine (gcc::context *ctxt)
+{
+  return new pass_xtensa_before_combine (ctxt);
 }
 
 #include "gt-xtensa.h"

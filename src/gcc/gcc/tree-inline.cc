@@ -234,27 +234,23 @@ remap_ssa_name (tree name, copy_body_data *id)
 	  && DECL_IGNORED_P (var)
 	  && !DECL_NAME (var)))
     {
-      struct ptr_info_def *pi;
+      const pt_solution *pt;
       new_tree = make_ssa_name (remap_type (TREE_TYPE (name), id));
       if (!var && SSA_NAME_IDENTIFIER (name))
 	SET_SSA_NAME_VAR_OR_IDENTIFIER (new_tree, SSA_NAME_IDENTIFIER (name));
       insert_decl_map (id, name, new_tree);
       SSA_NAME_OCCURS_IN_ABNORMAL_PHI (new_tree)
 	= SSA_NAME_OCCURS_IN_ABNORMAL_PHI (name);
+      /* Range info can be transferred, if local addresses are removed.  */
+      if (SSA_NAME_RANGE_INFO (name))
+	duplicate_ssa_name_range_info (new_tree, name, true);
       /* At least IPA points-to info can be directly transferred.  */
       if (id->src_cfun->gimple_df
 	  && id->src_cfun->gimple_df->ipa_pta
 	  && POINTER_TYPE_P (TREE_TYPE (name))
-	  && (pi = SSA_NAME_PTR_INFO (name))
-	  && !pi->pt.anything)
-	{
-	  struct ptr_info_def *new_pi = get_ptr_info (new_tree);
-	  new_pi->pt = pi->pt;
-	}
-      /* So can range-info.  */
-      if (!POINTER_TYPE_P (TREE_TYPE (name))
-	  && SSA_NAME_RANGE_INFO (name))
-	duplicate_ssa_name_range_info (new_tree, name);
+	  && (pt = ssa_name_pt_solution (name))
+	  && !pt->anything)
+	set_ssa_name_pt_solution (new_tree, *pt);
       return new_tree;
     }
 
@@ -273,25 +269,13 @@ remap_ssa_name (tree name, copy_body_data *id)
 	  || TREE_CODE (SSA_NAME_VAR (name)) != RESULT_DECL
 	  || !id->transform_return_to_modify))
     {
-      struct ptr_info_def *pi;
+      const pt_solution *pt;
       new_tree = make_ssa_name (new_tree);
       insert_decl_map (id, name, new_tree);
       SSA_NAME_OCCURS_IN_ABNORMAL_PHI (new_tree)
 	= SSA_NAME_OCCURS_IN_ABNORMAL_PHI (name);
-      /* At least IPA points-to info can be directly transferred.  */
-      if (id->src_cfun->gimple_df
-	  && id->src_cfun->gimple_df->ipa_pta
-	  && POINTER_TYPE_P (TREE_TYPE (name))
-	  && (pi = SSA_NAME_PTR_INFO (name))
-	  && !pi->pt.anything)
-	{
-	  struct ptr_info_def *new_pi = get_ptr_info (new_tree);
-	  new_pi->pt = pi->pt;
-	}
-      /* So can range-info.  */
-      if (!POINTER_TYPE_P (TREE_TYPE (name))
-	  && SSA_NAME_RANGE_INFO (name))
-	duplicate_ssa_name_range_info (new_tree, name);
+
+      tree zero = NULL_TREE;
       if (SSA_NAME_IS_DEFAULT_DEF (name))
 	{
 	  /* By inlining function having uninitialized variable, we might
@@ -313,7 +297,7 @@ remap_ssa_name (tree name, copy_body_data *id)
 	    {
 	      gimple_stmt_iterator gsi = gsi_last_bb (id->entry_bb);
 	      gimple *init_stmt;
-	      tree zero = build_zero_cst (TREE_TYPE (new_tree));
+	      zero = build_zero_cst (TREE_TYPE (new_tree));
 
 	      init_stmt = gimple_build_assign (new_tree, zero);
 	      gsi_insert_after (&gsi, init_stmt, GSI_NEW_STMT);
@@ -325,6 +309,17 @@ remap_ssa_name (tree name, copy_body_data *id)
 	      set_ssa_default_def (cfun, SSA_NAME_VAR (new_tree), new_tree);
 	    }
 	}
+      /* Range info can be transferred if local addresses are removed
+	 and no uninitialized name was processed and set to zero.  */
+      if (!zero && SSA_NAME_RANGE_INFO (name))
+	duplicate_ssa_name_range_info (new_tree, name, true);
+      /* At least IPA points-to info can be directly transferred.  */
+      if (id->src_cfun->gimple_df
+	  && id->src_cfun->gimple_df->ipa_pta
+	  && POINTER_TYPE_P (TREE_TYPE (name))
+	  && (pt = ssa_name_pt_solution (name))
+	  && !pt->anything)
+	set_ssa_name_pt_solution (new_tree, *pt);
     }
   else
     insert_decl_map (id, name, new_tree);
@@ -812,6 +807,7 @@ remap_block (tree *block, copy_body_data *id)
   new_block = make_node (BLOCK);
   TREE_USED (new_block) = TREE_USED (old_block);
   BLOCK_ABSTRACT_ORIGIN (new_block) = BLOCK_ORIGIN (old_block);
+  copy_debug_abstract_origin (new_block, old_block);
   BLOCK_SOURCE_LOCATION (new_block) = BLOCK_SOURCE_LOCATION (old_block);
   BLOCK_NONLOCALIZED_VARS (new_block)
     = vec_safe_copy (BLOCK_NONLOCALIZED_VARS (old_block));
@@ -2896,6 +2892,7 @@ initialize_cfun (tree new_fndecl, tree callee_fndecl, profile_count count)
   cfun->can_delete_dead_exceptions = src_cfun->can_delete_dead_exceptions;
   cfun->returns_struct = src_cfun->returns_struct;
   cfun->returns_pcc_struct = src_cfun->returns_pcc_struct;
+  cfun->assume_function = src_cfun->assume_function;
 
   init_empty_tree_cfg ();
 
@@ -5054,6 +5051,7 @@ expand_call_inline (basic_block bb, gimple *stmt, copy_body_data *id,
 		(loc, get_discriminator_from_loc (gimple_location (stmt)));
       id->block = make_node (BLOCK);
       BLOCK_ABSTRACT_ORIGIN (id->block) = DECL_ORIGIN (fn);
+      copy_debug_abstract_origin (id->block, fn);
       BLOCK_SOURCE_LOCATION (id->block) = loc;
       prepend_lexical_block (block, id->block);
     }
@@ -5347,8 +5345,8 @@ expand_call_inline (basic_block bb, gimple *stmt, copy_body_data *id,
 	{
 	  /* If both lhs and use_retvar aren't gimple regs, yet have
 	     gimple reg type, copy through a temporary SSA_NAME.  */
-	  gimple *g = gimple_build_assign (make_ssa_name (TREE_TYPE (lhs)),
-					   use_retvar);
+	  gassign *g = gimple_build_assign (make_ssa_name (TREE_TYPE (lhs)),
+					    use_retvar);
 	  gimple_set_location (g, gimple_location (old_stmt));
 	  gsi_insert_before (&stmt_gsi, g, GSI_SAME_STMT);
 	  use_retvar = gimple_assign_lhs (g);
@@ -5432,11 +5430,11 @@ expand_call_inline (basic_block bb, gimple *stmt, copy_body_data *id,
   /* If the value of the new expression is ignored, that's OK.  We
      don't warn about this for CALL_EXPRs, so we shouldn't warn about
      the equivalent inlined version either.  */
-  if (is_gimple_assign (stmt))
+  if (auto assign = dyn_cast<gassign *> (stmt))
     {
-      gcc_assert (gimple_assign_single_p (stmt)
-		  || CONVERT_EXPR_CODE_P (gimple_assign_rhs_code (stmt)));
-      TREE_USED (gimple_assign_rhs1 (stmt)) = 1;
+      gcc_assert (gimple_assign_single_p (assign)
+		  || CONVERT_EXPR_CODE_P (gimple_assign_rhs_code (assign)));
+      TREE_USED (gimple_assign_rhs1 (assign)) = 1;
     }
 
   id->add_clobbers_to_eh_landing_pads = 0;
@@ -6381,6 +6379,7 @@ tree_function_versioning (tree old_decl, tree new_decl,
 
   DECL_ARTIFICIAL (new_decl) = 1;
   DECL_ABSTRACT_ORIGIN (new_decl) = DECL_ORIGIN (old_decl);
+  copy_debug_abstract_origin (new_decl, old_decl);
   if (DECL_ORIGIN (old_decl) == old_decl)
     old_version_node->used_as_abstract_origin = true;
   DECL_FUNCTION_PERSONALITY (new_decl) = DECL_FUNCTION_PERSONALITY (old_decl);

@@ -101,7 +101,7 @@
 
 (define_insn_reservation "sifive_7_fp_other" 3
   (and (eq_attr "tune" "sifive_7")
-       (eq_attr "type" "fcvt,fcvt_i2f,fcvt_f2i,fcmp,fmove"))
+       (eq_attr "type" "fcvt,fcvt_i2f,fcvt_f2i,fcmp,fmove,fminmax"))
   "sifive_7_B")
 
 (define_insn_reservation "sifive_7_fdiv_h" 14
@@ -301,5 +301,7 @@
        (eq_attr "type" "vector,vclmul,vclmulh,vghsh,vgmul,
                         vaesef,vaesem,vaesdf,vaesdm,vaeskf1,vaeskf2,
                         vaesz,vsha2ms,vsha2ch,vsha2cl,
-                        vsm4k,vsm4r,vsm3me,vsm3c,sf_vc,sf_vc_se"))
+                        vsm4k,vsm4r,vsm3me,vsm3c,sf_vc,sf_vc_se,
+			xt_vgmulxor,xt_vcrcfold,xt_vile,xt_vilo,
+			vidota,vfdota,vibdota,vfbdota"))
   "sifive_7_vcq,sifive_7_va*6")
