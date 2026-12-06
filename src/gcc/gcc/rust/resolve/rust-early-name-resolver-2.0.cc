@@ -31,6 +31,7 @@
 #include "rust-attribute-values.h"
 #include "rust-identifier-path.h"
 #include "rust-session-manager.h"
+#include "rust-edition.h"
 
 namespace Rust {
 namespace Resolver2_0 {
@@ -86,10 +87,33 @@ Early::go (AST::Crate &crate)
   IdentifierPathPass::go (crate, ctx, std::move (ident_path_to_convert));
 }
 
+ResolutionMode
+Early::import_resolution_mode (const AST::SimplePath &path)
+{
+  bool is_2015 = get_rust_edition () == Edition::E2015;
+
+  if (path.has_opening_scope_resolution ())
+    return is_2015 ? ResolutionMode::FromRoot : ResolutionMode::FromExtern;
+
+  if (!is_2015)
+    return ResolutionMode::Normal;
+
+  // `use *;` has no segments, and imports from the crate root as well
+  auto &segments = path.get_segments ();
+  if (!segments.empty ()
+      && (segments.front ().is_lower_self_seg ()
+	  || segments.front ().is_super_path_seg ()))
+    return ResolutionMode::Normal;
+
+  return ResolutionMode::FromRoot;
+}
+
 bool
 Early::resolve_glob_import (NodeId use_dec_id, TopLevel::ImportKind &&glob)
 {
-  auto resolved = ctx.resolve_path (glob.to_resolve, Namespace::Types);
+  auto resolved = ctx.resolve_path (glob.to_resolve,
+				    import_resolution_mode (glob.to_resolve),
+				    Namespace::Types);
   if (!resolved.has_value ())
     return false;
 
@@ -392,6 +416,12 @@ Early::visit_derive_attribute (AST::Attribute &attr,
   auto traits = attr.get_traits_to_derive ();
   for (auto &trait : traits)
     {
+      // Special case CoercePointee if we're in a proper compatibility mode.
+      // Count it as a builtin derive macro and keep going.
+      if (trait.get ().as_string () == "CoercePointee"
+	  && Session::get_instance ().should_support_coerce_pointee ())
+	continue;
+
       auto ns_def = ctx.resolve_path (trait.get (), Namespace::Macros);
       if (!ns_def.has_value ())
 	{
@@ -402,11 +432,12 @@ Early::visit_derive_attribute (AST::Attribute &attr,
 	  continue;
 	}
 
-      auto pm_def = mappings.lookup_derive_proc_macro_def (
+      auto pm_def = mappings.pmacro.definitions.derives.lookup (
 	ns_def->definition.get_node_id ());
 
       if (pm_def.has_value ())
-	mappings.insert_derive_proc_macro_invocation (trait, pm_def.value ());
+	mappings.pmacro.invocations.derives.insert (trait.get ().get_node_id (),
+						    pm_def.value ());
     }
 }
 
@@ -424,14 +455,14 @@ Early::visit_non_builtin_attribute (AST::Attribute &attr,
 			    name.c_str ()));
       return;
     }
-  auto pm_def = mappings.lookup_attribute_proc_macro_def (
+  auto pm_def = mappings.pmacro.definitions.attributes.lookup (
     ns_def->definition.get_node_id ());
 
   if (!pm_def.has_value ())
     return;
 
-  mappings.insert_attribute_proc_macro_invocation (attr.get_path (),
-						   pm_def.value ());
+  mappings.pmacro.invocations.attributes.insert (
+    attr.get_path ().get_node_id (), pm_def.value ());
 }
 
 void

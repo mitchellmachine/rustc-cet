@@ -171,3 +171,162 @@ func.func @drsqrt(%x: complex<f64>, %dr: complex<f64>) -> complex<f64> {
 // CHECK-NEXT:    %[[res:.+]] = complex.conj %[[g]] : complex<f64>
 // CHECK-NEXT:    return %[[res]] : complex<f64>
 // CHECK-NEXT:  }
+
+// -----
+
+func.func @pow(%x: complex<f64>, %y: complex<f64>) -> complex<f64> {
+  %res = complex.pow %x, %y : complex<f64>
+  return %res : complex<f64>
+}
+
+func.func @dpow(%x: complex<f64>, %y: complex<f64>, %dr: complex<f64>) -> (complex<f64>, complex<f64>) {
+  %0, %1 = enzyme.autodiff @pow(%x, %y, %dr) <{ activity=[#enzyme.activity<enzyme_active>, #enzyme.activity<enzyme_active>], ret_activity=[#enzyme.activity<enzyme_activenoneed>] }> : (complex<f64>, complex<f64>, complex<f64>) -> (complex<f64>, complex<f64>)
+  return %0, %1 : complex<f64>, complex<f64>
+}
+
+// CHECK: func.func private @diffepow(%[[x:.+]]: complex<f64>, %[[y:.+]]: complex<f64>, %[[dr:.+]]: complex<f64>) -> (complex<f64>, complex<f64>) {
+// CHECK-NEXT:    %[[one:.+]] = complex.constant [1.000000e+00, 0.000000e+00] : complex<f64>
+// CHECK-NEXT:    %[[zero:.+]] = complex.constant [0.000000e+00, 0.000000e+00] : complex<f64>
+// CHECK-NEXT:    %[[cdr:.+]] = complex.conj %[[dr]] : complex<f64>
+// CHECK-NEXT:    %[[ym1:.+]] = complex.sub %[[y]], %[[one]] fastmath<fast> : complex<f64>
+// CHECK-NEXT:    %[[powm1:.+]] = complex.pow %[[x]], %[[ym1]] fastmath<fast> : complex<f64>
+// CHECK-NEXT:    %[[px:.+]] = complex.mul %[[y]], %[[powm1]] fastmath<fast> : complex<f64>
+// CHECK-NEXT:    %[[gx:.+]] = complex.mul %[[cdr]], %[[px]] fastmath<fast> : complex<f64>
+// CHECK-NEXT:    %[[resx:.+]] = complex.conj %[[gx]] : complex<f64>
+// CHECK-NEXT:    %[[iszero:.+]] = complex.eq %[[x]], %[[zero]] : complex<f64>
+// CHECK-NEXT:    %[[pow:.+]] = complex.pow %[[x]], %[[y]] fastmath<fast> : complex<f64>
+// CHECK-NEXT:    %[[log:.+]] = complex.log %[[x]] fastmath<fast> : complex<f64>
+// CHECK-NEXT:    %[[powlog:.+]] = complex.mul %[[pow]], %[[log]] fastmath<fast> : complex<f64>
+// CHECK-NEXT:    %[[py:.+]] = arith.select %[[iszero]], %[[zero]], %[[powlog]] : complex<f64>
+// CHECK-NEXT:    %[[gy:.+]] = complex.mul %[[cdr]], %[[py]] fastmath<fast> : complex<f64>
+// CHECK-NEXT:    %[[resy:.+]] = complex.conj %[[gy]] : complex<f64>
+// CHECK-NEXT:    return %[[resx]], %[[resy]] : complex<f64>, complex<f64>
+// CHECK-NEXT:  }
+
+// -----
+
+func.func @powi(%x: complex<f32>, %n: i32) -> complex<f32> {
+  %res = complex.powi %x, %n : complex<f32>, i32
+  return %res : complex<f32>
+}
+
+func.func @dpowi(%x: complex<f32>, %n: i32, %dr: complex<f32>) -> complex<f32> {
+  %0 = enzyme.autodiff @powi(%x, %n, %dr) <{ activity=[#enzyme.activity<enzyme_active>, #enzyme.activity<enzyme_const>], ret_activity=[#enzyme.activity<enzyme_activenoneed>] }> : (complex<f32>, i32, complex<f32>) -> complex<f32>
+  return %0 : complex<f32>
+}
+
+// CHECK: func.func private @diffepowi(%[[x:.+]]: complex<f32>, %[[n:.+]]: i32, %[[dr:.+]]: complex<f32>) -> complex<f32> {
+// CHECK-NEXT:    %[[ione:.+]] = arith.constant 1 : i32
+// CHECK-NEXT:    %[[fzero:.+]] = arith.constant 0.000000e+00 : f32
+// CHECK-NEXT:    %[[izero:.+]] = arith.constant 0 : i32
+// CHECK-NEXT:    %[[zero:.+]] = complex.constant [0.000000e+00 : f32, 0.000000e+00 : f32] : complex<f32>
+// CHECK-NEXT:    %[[cdr:.+]] = complex.conj %[[dr]] : complex<f32>
+// CHECK-NEXT:    %[[iszero:.+]] = arith.cmpi eq, %[[n]], %[[izero]] : i32
+// CHECK-NEXT:    %[[nf:.+]] = arith.sitofp %[[n]] : i32 to f32
+// CHECK-NEXT:    %[[nc:.+]] = complex.create %[[nf]], %[[fzero]] : complex<f32>
+// CHECK-NEXT:    %[[nm1:.+]] = arith.subi %[[n]], %[[ione]] : i32
+// CHECK-NEXT:    %[[powm1:.+]] = complex.powi %[[x]], %[[nm1]] fastmath<fast> : complex<f32>, i32
+// CHECK-NEXT:    %[[px:.+]] = complex.mul %[[nc]], %[[powm1]] fastmath<fast> : complex<f32>
+// CHECK-NEXT:    %[[gx:.+]] = complex.mul %[[cdr]], %[[px]] fastmath<fast> : complex<f32>
+// CHECK-NEXT:    %[[g:.+]] = arith.select %[[iszero]], %[[zero]], %[[gx]] : complex<f32>
+// CHECK-NEXT:    %[[res:.+]] = complex.conj %[[g]] : complex<f32>
+// CHECK-NEXT:    return %[[res]] : complex<f32>
+// CHECK-NEXT:  }
+
+// -----
+
+func.func @log(%x: complex<f64>) -> complex<f64> {
+  %res = complex.log %x : complex<f64>
+  return %res : complex<f64>
+}
+
+func.func @dlog(%x: complex<f64>, %dr: complex<f64>) -> complex<f64> {
+  %0 = enzyme.autodiff @log(%x, %dr) <{ activity=[#enzyme.activity<enzyme_active>], ret_activity=[#enzyme.activity<enzyme_activenoneed>] }> : (complex<f64>, complex<f64>) -> complex<f64>
+  return %0 : complex<f64>
+}
+
+// CHECK: func.func private @diffelog(%[[x:.+]]: complex<f64>, %[[dr:.+]]: complex<f64>) -> complex<f64> {
+// CHECK-NEXT:    %[[cdr:.+]] = complex.conj %[[dr]] : complex<f64>
+// CHECK-NEXT:    %[[g:.+]] = complex.div %[[cdr]], %[[x]] fastmath<fast> : complex<f64>
+// CHECK-NEXT:    %[[res:.+]] = complex.conj %[[g]] : complex<f64>
+// CHECK-NEXT:    return %[[res]] : complex<f64>
+
+// -----
+
+func.func @log1p(%x: complex<f64>) -> complex<f64> {
+  %res = complex.log1p %x : complex<f64>
+  return %res : complex<f64>
+}
+
+func.func @dlog1p(%x: complex<f64>, %dr: complex<f64>) -> complex<f64> {
+  %0 = enzyme.autodiff @log1p(%x, %dr) <{ activity=[#enzyme.activity<enzyme_active>], ret_activity=[#enzyme.activity<enzyme_activenoneed>] }> : (complex<f64>, complex<f64>) -> complex<f64>
+  return %0 : complex<f64>
+}
+
+// CHECK: func.func private @diffelog1p(%[[x:.+]]: complex<f64>, %[[dr:.+]]: complex<f64>) -> complex<f64> {
+// CHECK-NEXT:    %[[one:.+]] = complex.constant [1.000000e+00, 0.000000e+00] : complex<f64>
+// CHECK-NEXT:    %[[cdr:.+]] = complex.conj %[[dr]] : complex<f64>
+// CHECK-NEXT:    %[[xp1:.+]] = complex.add %[[x]], %[[one]] fastmath<fast> : complex<f64>
+// CHECK-NEXT:    %[[g:.+]] = complex.div %[[cdr]], %[[xp1]] fastmath<fast> : complex<f64>
+// CHECK-NEXT:    %[[res:.+]] = complex.conj %[[g]] : complex<f64>
+// CHECK-NEXT:    return %[[res]] : complex<f64>
+
+// -----
+
+func.func @abs(%x: complex<f64>) -> f64 {
+  %res = complex.abs %x : complex<f64>
+  return %res : f64
+}
+
+func.func @dabs(%x: complex<f64>, %dr: f64) -> complex<f64> {
+  %0 = enzyme.autodiff @abs(%x, %dr) <{ activity=[#enzyme.activity<enzyme_active>], ret_activity=[#enzyme.activity<enzyme_activenoneed>] }> : (complex<f64>, f64) -> complex<f64>
+  return %0 : complex<f64>
+}
+
+// CHECK: func.func private @diffeabs(%[[x:.+]]: complex<f64>, %[[dr:.+]]: f64) -> complex<f64> {
+// CHECK-NEXT:    %[[s:.+]] = complex.sign %[[x]] fastmath<fast> : complex<f64>
+// CHECK-NEXT:    %[[sre:.+]] = complex.re %[[s]] fastmath<fast> : complex<f64>
+// CHECK-NEXT:    %[[re:.+]] = arith.mulf %[[dr]], %[[sre]] fastmath<fast> : f64
+// CHECK-NEXT:    %[[sim:.+]] = complex.im %[[s]] fastmath<fast> : complex<f64>
+// CHECK-NEXT:    %[[t:.+]] = arith.mulf %[[dr]], %[[sim]] fastmath<fast> : f64
+// CHECK-NEXT:    %[[im:.+]] = arith.negf %[[t]] fastmath<fast> : f64
+// CHECK-NEXT:    %[[g:.+]] = complex.create %[[re]], %[[im]] : complex<f64>
+// CHECK-NEXT:    %[[res:.+]] = complex.conj %[[g]] : complex<f64>
+// CHECK-NEXT:    return %[[res]] : complex<f64>
+
+// -----
+
+func.func @neg(%x: complex<f64>) -> complex<f64> {
+  %res = complex.neg %x : complex<f64>
+  return %res : complex<f64>
+}
+
+func.func @dneg(%x: complex<f64>, %dr: complex<f64>) -> complex<f64> {
+  %0 = enzyme.autodiff @neg(%x, %dr) <{ activity=[#enzyme.activity<enzyme_active>], ret_activity=[#enzyme.activity<enzyme_activenoneed>] }> : (complex<f64>, complex<f64>) -> complex<f64>
+  return %0 : complex<f64>
+}
+
+
+// CHECK: func.func private @diffeneg(%[[x:.+]]: complex<f64>, %[[dr:.+]]: complex<f64>) -> complex<f64> {
+// CHECK-NEXT:    %[[cdr:.+]] = complex.conj %[[dr]] : complex<f64>
+// CHECK-NEXT:    %[[g:.+]] = complex.neg %[[cdr]] fastmath<fast> : complex<f64>
+// CHECK-NEXT:    %[[res:.+]] = complex.conj %[[g]] : complex<f64>
+// CHECK-NEXT:    return %[[res]] : complex<f64>
+
+// -----
+
+func.func @sub(%x: complex<f64>, %y: complex<f64>) -> complex<f64> {
+  %res = complex.sub %x, %y : complex<f64>
+  return %res : complex<f64>
+}
+
+func.func @dsub(%x: complex<f64>, %y: complex<f64>, %dr: complex<f64>) -> (complex<f64>, complex<f64>) {
+  %0:2 = enzyme.autodiff @sub(%x, %y, %dr) <{ activity=[#enzyme.activity<enzyme_active>, #enzyme.activity<enzyme_active>], ret_activity=[#enzyme.activity<enzyme_activenoneed>] }> : (complex<f64>, complex<f64>, complex<f64>) -> (complex<f64>, complex<f64>)
+  return %0#0, %0#1 : complex<f64>, complex<f64>
+}
+
+// CHECK: func.func private @diffesub(%[[x:.+]]: complex<f64>, %[[y:.+]]: complex<f64>, %[[dr:.+]]: complex<f64>) -> (complex<f64>, complex<f64>) {
+// CHECK-NEXT:    %[[cdr:.+]] = complex.conj %[[dr]] : complex<f64>
+// CHECK-NEXT:    %[[g:.+]] = complex.neg %[[cdr]] fastmath<fast> : complex<f64>
+// CHECK-NEXT:    %[[dy:.+]] = complex.conj %[[g]] : complex<f64>
+// CHECK-NEXT:    return %[[dr]], %[[dy]] : complex<f64>, complex<f64>

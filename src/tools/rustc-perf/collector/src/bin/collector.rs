@@ -5,6 +5,7 @@ use chrono::Utc;
 use clap::builder::TypedValueParser;
 use clap::{Arg, Parser};
 use collector::compare::compare_artifacts;
+use futures::StreamExt;
 use hashbrown::HashSet;
 use humansize::{BINARY, format_size};
 use rayon::ThreadPoolBuilder;
@@ -22,6 +23,8 @@ use std::path::{Path, PathBuf};
 use std::process;
 use std::process::Command;
 use std::str::FromStr;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 use std::{str, time::Instant};
 use tabled::builder::Builder;
@@ -54,8 +57,9 @@ use collector::runtime::{
 };
 use collector::runtime::{RuntimeCompilationOpts, profile_runtime};
 use collector::toolchain::{
-    Sysroot, SysrootDownloadError, Toolchain, ToolchainConfig,
-    create_toolchain_from_published_version, get_local_toolchain,
+    Toolchain, ToolchainConfig, ToolchainDownloadError, resolve_local_toolchain,
+    resolve_published_toolchain, resolve_rustc_commit_toolchain_via_ci,
+    resolve_rustc_commit_toolchain_via_rustup,
 };
 use collector::utils::cachegrind::cachegrind_diff;
 use collector::utils::{is_installed, wait_for_future};
@@ -77,6 +81,8 @@ const TOOLCHAIN_CACHE_MAX_TOOLCHAINS: usize = 30;
 
 /// The amount of prepare jobs used by the job queue
 const PREPARE_JOBS_JOB_QUEUE: usize = 1;
+/// The amount of benchmark jobs used by the job queue
+const BENCHMARK_JOBS_JOB_QUEUE: usize = 1;
 
 fn n_normal_benchmarks_remaining(n: usize) -> String {
     let suffix = if n == 1 { "" } else { "s" };
@@ -84,33 +90,35 @@ fn n_normal_benchmarks_remaining(n: usize) -> String {
 }
 
 struct BenchmarkErrors {
-    errors: usize,
-    successes: usize,
+    errors: AtomicUsize,
+    successes: AtomicUsize,
 }
 
 impl BenchmarkErrors {
     fn new() -> BenchmarkErrors {
         BenchmarkErrors {
-            errors: 0,
-            successes: 0,
+            errors: AtomicUsize::new(0),
+            successes: AtomicUsize::new(0),
         }
     }
 
-    fn incr_error(&mut self) {
-        self.errors += 1;
+    fn incr_error(&self) {
+        self.errors.fetch_add(1, Relaxed);
     }
 
-    fn incr_success(&mut self) {
-        self.successes += 1;
+    fn incr_success(&self) {
+        self.successes.fetch_add(1, Relaxed);
     }
 
-    fn add(&mut self, count: usize) {
-        self.errors += count;
+    fn add(&self, count: usize) {
+        self.errors.fetch_add(count, Relaxed);
     }
 
     fn fail_if_nonzero(self) -> anyhow::Result<()> {
-        if self.errors > 0 {
-            anyhow::bail!("{} benchmarks failed", self.errors)
+        if let errors = self.errors.load(Relaxed)
+            && errors > 0
+        {
+            anyhow::bail!("{} benchmarks failed", errors)
         }
         Ok(())
     }
@@ -152,6 +160,7 @@ struct CompileBenchmarkConfig {
     targets: Vec<Target>,
     frontend_threads_config: FrontendThreadsConfig,
     prepare_jobs: usize,
+    benchmark_jobs: usize,
 }
 
 struct RuntimeBenchmarkConfig {
@@ -469,6 +478,12 @@ struct CompileTimeOptions {
     /// Amount of threads used to prepare benchmarks
     #[arg(long, default_value = "1")]
     prepare_jobs: usize,
+
+    /// Amount of threads used to run benchmarks
+    /// Warning: Using more than 1 may introduce severe noise into any metrics other than `instructions`.
+    /// Even `instructions` might have slight additional noise.
+    #[arg(long, default_value = "1")]
+    benchmark_jobs: usize,
 }
 
 impl CompileTimeOptions {
@@ -922,7 +937,11 @@ fn main_result() -> anyhow::Result<i32> {
             log_db(&db);
 
             let host_tuple = require_host_target_tuple();
-            let toolchain = get_local_toolchain_for_runtime_benchmarks(&local, &host_tuple)?;
+            let rt = build_async_runtime();
+            let toolchain = rt.block_on(get_local_toolchain_for_runtime_benchmarks(
+                &local,
+                &host_tuple,
+            ))?;
             let pool = Pool::open(&db.db);
 
             let isolation_mode = if no_isolate {
@@ -931,7 +950,6 @@ fn main_result() -> anyhow::Result<i32> {
                 CargoIsolationMode::Isolated
             };
 
-            let rt = build_async_runtime();
             let mut conn = rt.block_on(pool.connection());
             let artifact_id = ArtifactId::Commit(Commit {
                 sha: toolchain.id.clone(),
@@ -964,7 +982,13 @@ fn main_result() -> anyhow::Result<i32> {
                 iterations,
                 Target::from_str(&host_tuple).expect("Found unexpected host target"),
             );
-            rt.block_on(run_benchmarks(conn.as_mut(), shared, None, Some(config)))?;
+            rt.block_on(run_benchmarks(
+                &pool,
+                conn.as_mut(),
+                shared,
+                None,
+                Some(config),
+            ))?;
             Ok(0)
         }
         Commands::ProfileRuntime {
@@ -975,15 +999,19 @@ fn main_result() -> anyhow::Result<i32> {
             benchmark,
         } => {
             let host_target_tuple = require_host_target_tuple();
+            let rt = build_async_runtime();
+
             let get_suite = |rustc: &str, id: &str| {
-                let toolchain = get_local_toolchain(
-                    &[Profile::Opt],
-                    &[CodegenBackend::Llvm],
+                let toolchain = rt.block_on(resolve_toolchain(
                     rustc,
-                    ToolchainConfig::default(),
-                    id,
-                    host_target_tuple.clone(),
-                )?;
+                    ToolchainConfig::new(
+                        &[Profile::Opt],
+                        &[CodegenBackend::Llvm],
+                        &host_target_tuple,
+                    )
+                    .id_suffix(id),
+                ))?;
+
                 let suite = prepare_runtime_benchmark_suite(
                     &toolchain,
                     &runtime_benchmark_dir,
@@ -1033,16 +1061,17 @@ fn main_result() -> anyhow::Result<i32> {
             rustc2,
         } => {
             let host_target_tuple = require_host_target_tuple();
+            let rt = build_async_runtime();
             let get_toolchain = |rustc: &str, id: &str| {
-                let toolchain = get_local_toolchain(
-                    &[Profile::Opt],
-                    &[CodegenBackend::Llvm],
+                rt.block_on(resolve_toolchain(
                     rustc,
-                    ToolchainConfig::default(),
-                    id,
-                    host_target_tuple.clone(),
-                )?;
-                Ok::<_, anyhow::Error>(toolchain)
+                    ToolchainConfig::new(
+                        &[Profile::Opt],
+                        &[CodegenBackend::Llvm],
+                        &host_target_tuple,
+                    )
+                    .id_suffix(id),
+                ))
             };
 
             let toolchain1 = get_toolchain(&rustc, "1")?;
@@ -1074,18 +1103,16 @@ fn main_result() -> anyhow::Result<i32> {
 
             let pool = database::Pool::open(&db.db);
 
-            let toolchain = get_local_toolchain(
-                &profiles,
-                &backends,
+            let rt = build_async_runtime();
+            let host_target_tuple = require_host_target_tuple();
+            let toolchain = rt.block_on(resolve_toolchain(
                 &local.rustc,
-                *ToolchainConfig::default()
+                ToolchainConfig::new(&profiles, &backends, &host_target_tuple)
                     .rustdoc(opts.rustdoc.as_deref())
                     .clippy(opts.clippy.as_deref())
                     .cargo(local.cargo.as_deref(), local.cargo_config.as_slice())
                     .id(local.id.as_deref()),
-                "",
-                require_host_target_tuple(),
-            )?;
+            ))?;
 
             let mut benchmarks = get_compile_benchmarks(&compile_benchmark_dir, (&local).into())?;
             benchmarks.retain(|b| local.category.0.contains(&b.category()));
@@ -1096,7 +1123,6 @@ fn main_result() -> anyhow::Result<i32> {
                 r#type: CommitType::Master,
             });
 
-            let rt = build_async_runtime();
             let mut conn = rt.block_on(pool.connection());
             if purge.purge {
                 rt.block_on(conn.purge_artifact(&artifact_id));
@@ -1122,9 +1148,16 @@ fn main_result() -> anyhow::Result<i32> {
                 targets: vec![Target::host()],
                 frontend_threads_config,
                 prepare_jobs: opts.prepare_jobs,
+                benchmark_jobs: opts.benchmark_jobs,
             };
 
-            rt.block_on(run_benchmarks(conn.as_mut(), shared, Some(config), None))?;
+            rt.block_on(run_benchmarks(
+                &pool,
+                conn.as_mut(),
+                shared,
+                Some(config),
+                None,
+            ))?;
             Ok(0)
         }
 
@@ -1132,15 +1165,13 @@ fn main_result() -> anyhow::Result<i32> {
             log_db(&db);
             let pool = database::Pool::open(&db.db);
             let rt = build_async_runtime();
-            let conn = rt.block_on(pool.connection());
-            let toolchain =
-                create_toolchain_from_published_version(&toolchain, &require_host_target_tuple())?;
-            rt.block_on(bench_published_artifact(
-                conn,
-                toolchain,
-                &benchmark_dirs,
-                None,
-            ))?;
+            rt.block_on(async move {
+                let conn = pool.connection().await;
+                let toolchain =
+                    resolve_published_toolchain(&toolchain, &require_host_target_tuple()).await?;
+                bench_published_artifact(&pool, conn, toolchain, &benchmark_dirs, None).await?;
+                anyhow::Ok(())
+            })?;
             Ok(0)
         }
 
@@ -1177,20 +1208,18 @@ fn main_result() -> anyhow::Result<i32> {
                 .unwrap();
 
             let host_target_tuple = require_host_target_tuple();
+            let rt = build_async_runtime();
             let mut get_toolchain_and_profile =
                 |rustc: &str, suffix: &str| -> anyhow::Result<String> {
-                    let toolchain = get_local_toolchain(
-                        profiles,
-                        backends,
+                    let toolchain = rt.block_on(resolve_toolchain(
                         rustc,
-                        *ToolchainConfig::default()
+                        ToolchainConfig::new(profiles, backends, &host_target_tuple)
                             .rustdoc(opts.rustdoc.as_deref())
                             .clippy(opts.clippy.as_deref())
                             .cargo(local.cargo.as_deref(), local.cargo_config.as_slice())
-                            .id(local.id.as_deref()),
-                        suffix,
-                        host_target_tuple.clone(),
-                    )?;
+                            .id(local.id.as_deref())
+                            .id_suffix(suffix),
+                    ))?;
                     let id = toolchain.id.clone();
                     profile_compile(
                         &toolchain,
@@ -1249,20 +1278,21 @@ fn main_result() -> anyhow::Result<i32> {
             let commit = get_commit_or_fake_it(&last_sha).expect("success");
 
             let rt = build_async_runtime();
-            let mut sysroot = rt
-                .block_on(Sysroot::install(
+
+            // Download the toolchain and cache it locally
+            let mut toolchain = rt
+                .block_on(resolve_rustc_commit_toolchain_via_ci(
+                    &commit.sha,
                     Path::new(TOOLCHAIN_CACHE_DIRECTORY),
-                    commit.sha,
                     &require_host_target_tuple(),
                     Profile::Check,
                     &codegen_backends.0,
                 ))
-                .map_err(SysrootDownloadError::as_anyhow_error)?;
-            sysroot.preserve(); // don't delete it
+                .map_err(ToolchainDownloadError::as_anyhow_error)?;
 
             // Print the directory containing the toolchain.
-            sysroot.components.rustc.pop();
-            let s = format!("{:?}", sysroot.components.rustc);
+            toolchain.components.rustc.pop();
+            let s = format!("{:?}", toolchain.components.rustc);
             println!("{}", &s[1..s.len() - 1]);
 
             Ok(0)
@@ -1405,6 +1435,18 @@ fn get_host_tuple_from_rustc(rustc: &str) -> anyhow::Result<String> {
     )
 }
 
+/// Resolves a toolchain request based on the passed `rustc` identifier.
+async fn resolve_toolchain<'a>(
+    rustc: &'a str,
+    config: ToolchainConfig<'a>,
+) -> anyhow::Result<Toolchain> {
+    if let Some(toolchain_id) = rustc.strip_prefix("+") {
+        resolve_rustc_commit_toolchain_via_rustup(toolchain_id, config).await
+    } else {
+        resolve_local_toolchain(Path::new(rustc), config)
+    }
+}
+
 /// Maximum number of failures before a job will be marked as failed.
 const MAX_JOB_FAILS: u32 = 3;
 
@@ -1461,6 +1503,7 @@ async fn run_job_queue_benchmarks(
 
             log::info!("Dequeued job {benchmark_job:?}, artifact_id {artifact_id:?}");
             let result = run_benchmark_job(
+                &pool,
                 conn.as_mut(),
                 &benchmark_job,
                 artifact_id.clone(),
@@ -1601,6 +1644,7 @@ impl From<anyhow::Error> for BenchmarkJobError {
 }
 
 async fn run_benchmark_job(
+    pool: &Pool,
     conn: &mut dyn Connection,
     job: &BenchmarkJob,
     artifact_id: ArtifactId,
@@ -1629,17 +1673,20 @@ async fn run_benchmark_job(
     log::info!("Downloading sysroot");
     let toolchain = match &artifact_id {
         ArtifactId::Commit(commit) => {
-            let mut sysroot = match Sysroot::install(
+            // Download the toolchain from CI.
+            // Avoids redownloading the same sysroot multiple times for different jobs, even
+            // across collector restarts.
+            match resolve_rustc_commit_toolchain_via_ci(
+                &commit.sha,
                 Path::new(TOOLCHAIN_CACHE_DIRECTORY),
-                commit.sha.clone(),
                 job.target().as_str(),
                 job.profile().into(),
                 &[job.backend().into()],
             )
             .await
             {
-                Ok(sysroot) => sysroot,
-                Err(SysrootDownloadError::SysrootShaNotFound) => {
+                Ok(toolchain) => toolchain,
+                Err(ToolchainDownloadError::RustcShaNotFound) => {
                     return Err(BenchmarkJobError::Permanent(anyhow::anyhow!(
                         "Artifacts for SHA `{}`, target `{}`, backend `{}` and profile `{}` were not found on CI servers",
                         commit.sha,
@@ -1648,16 +1695,10 @@ async fn run_benchmark_job(
                         job.profile().as_str()
                     )));
                 }
-                Err(SysrootDownloadError::IO(error)) => return Err(error.into()),
-            };
-            // Avoid redownloading the same sysroot multiple times for different jobs, even
-            // across collector restarts.
-            sysroot.preserve();
-            Toolchain::from_sysroot(&sysroot, commit.sha.clone())
+                Err(ToolchainDownloadError::IO(error)) => return Err(error.into()),
+            }
         }
-        ArtifactId::Tag(tag) => {
-            create_toolchain_from_published_version(tag, job.target().as_str())?
-        }
+        ArtifactId::Tag(tag) => resolve_published_toolchain(tag, job.target().as_str()).await?,
     };
     log::info!("Sysroot download finished");
 
@@ -1682,7 +1723,7 @@ async fn run_benchmark_job(
 
     // A failure here means that it was not possible to compile something, that likely won't resolve
     // itself automatically.
-    run_benchmarks(conn, shared, compile_config, runtime_config)
+    run_benchmarks(pool, conn, shared, compile_config, runtime_config)
         .await
         .map_err(|error| {
             BenchmarkJobError::Permanent(anyhow::anyhow!("Cannot run benchmarks: {error:?}"))
@@ -1798,6 +1839,7 @@ async fn create_benchmark_configs(
             targets: vec![job.target().into()],
             frontend_threads_config: FrontendThreadsConfig::FromBenchmark,
             prepare_jobs: PREPARE_JOBS_JOB_QUEUE,
+            benchmark_jobs: BENCHMARK_JOBS_JOB_QUEUE,
         })
     } else {
         None
@@ -1866,29 +1908,22 @@ fn binary_stats_compile(
     } = args;
 
     let codegen_backend2 = codegen_backend2.unwrap_or(codegen_backend);
-    let toolchain = get_local_toolchain(
-        &[Profile::Debug, Profile::Opt],
-        &[codegen_backend],
-        &local.rustc,
-        *ToolchainConfig::default()
+    let rt = build_async_runtime();
+    let get_toolchain = |rustc: &str, codegen_backend: CodegenBackend| {
+        rt.block_on(resolve_toolchain(
+            rustc,
+            ToolchainConfig::new(
+                &[Profile::Debug, Profile::Opt],
+                &[codegen_backend],
+                target_triple,
+            )
             .cargo(local.cargo.as_deref(), local.cargo_config.as_slice())
             .id(local.id.as_deref()),
-        "",
-        target_triple.to_string(),
-    )?;
+        ))
+    };
+    let toolchain = get_toolchain(&local.rustc, codegen_backend)?;
     let toolchain2 = rustc2
-        .map(|rustc| {
-            get_local_toolchain(
-                &[Profile::Debug, Profile::Opt],
-                &[codegen_backend2],
-                &rustc,
-                *ToolchainConfig::default()
-                    .cargo(local.cargo.as_deref(), local.cargo_config.as_slice())
-                    .id(local.id.as_deref()),
-                "",
-                target_triple.to_string(),
-            )
-        })
+        .map(|rustc| get_toolchain(&rustc, codegen_backend2))
         .transpose()?;
     let profile = match profile {
         Profile::Debug => CargoProfile::Debug,
@@ -2118,20 +2153,17 @@ fn print_binary_stats(
     println!("{table}");
 }
 
-fn get_local_toolchain_for_runtime_benchmarks(
+async fn get_local_toolchain_for_runtime_benchmarks(
     local: &LocalOptions,
     target_triple: &str,
 ) -> anyhow::Result<Toolchain> {
-    get_local_toolchain(
-        &[Profile::Opt],
-        &[CodegenBackend::Llvm],
+    resolve_toolchain(
         &local.rustc,
-        *ToolchainConfig::default()
+        ToolchainConfig::new(&[Profile::Opt], &[CodegenBackend::Llvm], target_triple)
             .cargo(local.cargo.as_deref(), local.cargo_config.as_slice())
             .id(local.id.as_deref()),
-        "",
-        target_triple.to_string(),
     )
+    .await
 }
 
 async fn load_runtime_benchmarks(
@@ -2198,6 +2230,7 @@ async fn init_collection(
 
 /// Execute all benchmarks specified by the given configurations.
 async fn run_benchmarks(
+    pool: &Pool,
     connection: &mut dyn Connection,
     shared: SharedBenchmarkConfig,
     compile: Option<CompileBenchmarkConfig>,
@@ -2209,7 +2242,7 @@ async fn run_benchmarks(
 
     // Compile benchmarks
     let compile_result = if let Some(compile) = compile {
-        let errors = bench_compile(connection, &shared, compile, &collector).await;
+        let errors = bench_compile(pool, connection, &shared, compile, &collector).await;
         errors
             .fail_if_nonzero()
             .context("Compile benchmarks failed")
@@ -2238,6 +2271,7 @@ async fn run_benchmarks(
 
 /// Perform benchmarks on a published artifact.
 async fn bench_published_artifact(
+    pool: &Pool,
     mut connection: Box<dyn Connection>,
     toolchain: Toolchain,
     dirs: &BenchmarkDirs<'_>,
@@ -2282,6 +2316,7 @@ async fn bench_published_artifact(
         job_id: None,
     };
     run_benchmarks(
+        pool,
         connection.as_mut(),
         shared,
         Some(CompileBenchmarkConfig {
@@ -2295,6 +2330,7 @@ async fn bench_published_artifact(
             targets: vec![Target::host()],
             frontend_threads_config,
             prepare_jobs: PREPARE_JOBS_JOB_QUEUE,
+            benchmark_jobs: BENCHMARK_JOBS_JOB_QUEUE,
         }),
         Some(RuntimeBenchmarkConfig::new(
             runtime_suite,
@@ -2320,6 +2356,7 @@ async fn with_timeout<T, F: Future<Output = anyhow::Result<T>>>(fut: F) -> anyho
 
 /// Perform compile benchmarks.
 async fn bench_compile(
+    pool: &Pool,
     conn: &mut dyn Connection,
     shared: &SharedBenchmarkConfig,
     config: CompileBenchmarkConfig,
@@ -2340,42 +2377,61 @@ async fn bench_compile(
         collector: &CollectorCtx,
         shared: &SharedBenchmarkConfig,
         config: &CompileBenchmarkConfig,
-        errors: &mut BenchmarkErrors,
-        conn: &mut dyn Connection,
+        errors: &BenchmarkErrors,
+        pool: &Pool,
+        use_transaction: bool,
         benchmark_name: &BenchmarkName,
         category: Category,
         print_intro: &dyn Fn(),
         measure: F,
     ) {
-        let mut tx = conn.transaction().await;
-        let (supports_stable, category) = category.db_representation();
-        tx.conn()
-            .record_compile_benchmark(&benchmark_name.0, Some(supports_stable), category)
-            .await;
-        print_intro();
-        let mut processor = BenchProcessor::new(
-            tx.conn(),
-            benchmark_name,
-            &shared.artifact_id,
-            collector,
-            config.self_profile_storage.as_deref(),
-        );
-        let result = measure(&mut processor).await;
-        if let Err(s) = result {
-            eprintln!("collector error: Failed to benchmark '{benchmark_name}', recorded: {s:#}");
-            errors.incr_error();
-            tx.conn()
-                .record_error(
+        maybe_with_transaction(pool, use_transaction, async |conn| {
+            let (supports_stable, category) = category.db_representation();
+            conn.record_compile_benchmark(&benchmark_name.0, Some(supports_stable), category)
+                .await;
+            print_intro();
+            let mut processor = BenchProcessor::new(
+                &mut *conn,
+                benchmark_name,
+                &shared.artifact_id,
+                collector,
+                config.self_profile_storage.as_deref(),
+            );
+            let result = measure(&mut processor).await;
+            if let Err(s) = result {
+                eprintln!(
+                    "collector error: Failed to benchmark '{benchmark_name}', recorded: {s:#}"
+                );
+                errors.incr_error();
+                conn.record_error(
                     collector.artifact_row_id,
                     &benchmark_name.0,
                     &format!("{s:?}"),
                     shared.job_id,
                 )
                 .await;
+            } else {
+                errors.incr_success();
+            };
+        })
+        .await
+    }
+
+    /// Runs `f` on the pool, if `transaction` is true with a transaction, otherwise directly without a transaction.
+    async fn maybe_with_transaction<R>(
+        pool: &Pool,
+        use_transaction: bool,
+        f: impl AsyncFnOnce(&mut dyn Connection) -> R,
+    ) -> R {
+        let mut conn = pool.connection().await;
+        if use_transaction {
+            let mut tx = conn.transaction().await;
+            let res = f(tx.conn()).await;
+            tx.commit().await.expect("committed");
+            res
         } else {
-            errors.incr_success();
-        };
-        tx.commit().await.expect("committed");
+            f(&mut *conn).await
+        }
     }
 
     // Prepare normal benchmarks in parallel, limit threads to keep memory usage under control
@@ -2398,37 +2454,41 @@ async fn bench_compile(
     );
 
     // Normal benchmarks.
-    for (nth_benchmark, (benchmark, prepared_dirs)) in
-        config.benchmarks.iter().zip(prepared_dirs).enumerate()
-    {
-        measure_and_record(
-            collector,
-            shared,
-            &config,
-            &mut errors,
-            conn,
-            &benchmark.name,
-            benchmark.category(),
-            &|| {
-                eprintln!(
-                    "{}",
-                    n_normal_benchmarks_remaining(config.benchmarks.len() - nth_benchmark)
-                )
-            },
-            async |processor| {
-                let prepared_dirs = prepared_dirs?;
-                with_timeout(benchmark.measure(
-                    processor,
-                    &shared.toolchain,
-                    config.iterations,
-                    prepared_dirs,
-                ))
-                .await
-                .with_context(|| anyhow::anyhow!("Cannot compile {}", benchmark.name))
-            },
-        )
+    futures::stream::iter(config.benchmarks.iter().zip(prepared_dirs).enumerate())
+        .map(async |(nth_benchmark, (benchmark, prepared_dirs))| {
+            measure_and_record(
+                collector,
+                shared,
+                &config,
+                &errors,
+                pool,
+                // use a transaction when serial, but not when parallel because sqlite cannot handle this
+                config.benchmark_jobs == 1,
+                &benchmark.name,
+                benchmark.category(),
+                &|| {
+                    eprintln!(
+                        "{}",
+                        n_normal_benchmarks_remaining(config.benchmarks.len() - nth_benchmark)
+                    )
+                },
+                async |processor| {
+                    let prepared_dirs = prepared_dirs?;
+                    with_timeout(benchmark.measure(
+                        processor,
+                        &shared.toolchain,
+                        config.iterations,
+                        prepared_dirs,
+                    ))
+                    .await
+                    .with_context(|| anyhow::anyhow!("Cannot compile {}", benchmark.name))
+                },
+            )
+            .await
+        })
+        .buffer_unordered(config.benchmark_jobs)
+        .collect::<()>()
         .await;
-    }
 
     // The special rustc benchmark, if requested.
     if bench_rustc {
@@ -2436,8 +2496,9 @@ async fn bench_compile(
             collector,
             shared,
             &config,
-            &mut errors,
-            conn,
+            &errors,
+            pool,
+            true,
             &BenchmarkName("rustc".to_string()),
             Category::Primary,
             &|| eprintln!("Special benchmark commencing (due to `--bench-rustc`)"),
@@ -2454,7 +2515,9 @@ async fn bench_compile(
 
     eprintln!(
         "collection took {:?} with {} failed benchmarks. {} succesful benchmarks got written to the database",
-        end, errors.errors, errors.successes
+        end,
+        *errors.errors.get_mut(),
+        *errors.successes.get_mut()
     );
 
     // This ensures that we're good to go with the just updated data.

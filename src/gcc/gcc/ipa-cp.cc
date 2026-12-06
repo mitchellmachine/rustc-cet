@@ -971,8 +971,6 @@ ipcp_bits_lattice::set_recipient_only ()
 void
 ipcp_bits_lattice::get_value_and_mask (tree operand, widest_int *valuep, widest_int *maskp)
 {
-  wide_int get_nonzero_bits (const_tree);
-
   if (TREE_CODE (operand) == INTEGER_CST)
     {
       *valuep = wi::to_widest (operand);
@@ -1206,17 +1204,23 @@ ipa_argagg_value_list::get_value (int index, unsigned unit_offset) const
 }
 
 /* Return the aggregate constant stored for INDEX at UNIT_OFFSET, if it is
-   passed by reference or not according to BY_REF, or NULL_TREE if there is
-   no such constant.  */
+   passed by reference or not according to BY_REF (and if MAYBE_MODIFIED is
+   true, only when the memory passed by reference is read-only), or
+   NULL_TREE if there is no such constant.  */
 
 tree
 ipa_argagg_value_list::get_value (int index, unsigned unit_offset,
-				    bool by_ref) const
+				  bool by_ref, bool maybe_modified) const
 {
   const ipa_argagg_value *av = get_elt (index, unit_offset);
-  if (av && av->by_ref == by_ref)
-    return av->value;
-  return NULL_TREE;
+  if (!av || av->by_ref != by_ref)
+    return NULL_TREE;
+  if (maybe_modified
+      && (!by_ref
+	  || (unsigned) index >= m_known_vals.size ()
+	  || !ipa_points_to_readonly_memory_p (m_known_vals[index])))
+    return NULL_TREE;
+  return av->value;
 }
 
 /* Return true if all elements present in OTHER are also present in this
@@ -1577,7 +1581,7 @@ ipacp_value_safe_for_type (tree param_type, tree value)
    NULL_TREE if that cannot be determined or be considered an interprocedural
    invariant.  */
 
-static tree
+tree
 ipa_get_jf_arith_result (enum tree_code opcode, tree input, tree operand,
 			 tree res_type)
 {
@@ -1610,7 +1614,7 @@ ipa_get_jf_arith_result (enum tree_code opcode, tree input, tree operand,
 /* Return the result of an ancestor jump function JFUNC on the constant value
    INPUT.  Return NULL_TREE if that cannot be determined.  */
 
-static tree
+tree
 ipa_get_jf_ancestor_result (struct ipa_jump_func *jfunc, tree input)
 {
   gcc_checking_assert (TREE_CODE (input) != TREE_BINFO);
@@ -3190,9 +3194,9 @@ ipa_get_indirect_edge_target_1 (struct cgraph_edge *ie,
 					    sii->offset,
 					    sii->by_ref);
 
-	  if (!t && sii->guaranteed_unmodified)
+	  if (!t)
 	    t = avs.get_value (param_index, sii->offset / BITS_PER_UNIT,
-			       sii->by_ref);
+			       sii->by_ref, !sii->guaranteed_unmodified);
 	}
       else if ((unsigned) param_index < known_csts.length ())
 	t = known_csts[param_index];
@@ -3459,15 +3463,35 @@ good_cloning_opportunity_p (struct cgraph_node *node, sreal time_benefit,
   gcc_assert (count_sum.ipa () == count_sum);
   if (count_sum.quality () == AFDO)
     count_sum = count_sum.force_nonzero ();
+  if (!opt_for_fn (node->decl, flag_ipa_cp_clone))
+    {
+      if (dump_file && (dump_flags & TDF_DETAILS))
+	fprintf (dump_file,
+		 "     good_cloning_opportunity_p (time: %g, "
+		 "size: %i): Cloning is prohibited.\n",
+		 time_benefit.to_double (), size_cost);
+      return false;
+    }
+
+  /* Assume bodies don't make it into the final binary, so they have no real
+     size.  Special case them, as cloning them is always a good idea.  */
+  if (node->assume_function)
+    {
+      if (dump_file && (dump_flags & TDF_DETAILS))
+	fprintf (dump_file, "     good_cloning_opportunity_p: Always clone "
+			    "assume body functions.\n");
+      return true;
+    }
+
   if (time_benefit == 0
-      || !opt_for_fn (node->decl, flag_ipa_cp_clone)
       /* If there is no call which was executed in profiling or where
 	 profile is missing, we do not want to clone.  */
       || (!called_without_ipa_profile && !count_sum.nonzero_p ()))
     {
       if (dump_file && (dump_flags & TDF_DETAILS))
-	fprintf (dump_file, "     good_cloning_opportunity_p (time: %g, "
-		 "size: %i): Definitely not good or prohibited.\n",
+	fprintf (dump_file,
+		 "     good_cloning_opportunity_p (time: %g, "
+		 "size: %i): Definitely not good.\n",
 		 time_benefit.to_double (), size_cost);
       return false;
     }
@@ -4172,7 +4196,7 @@ ipcp_discover_new_direct_edges (struct cgraph_node *node,
       bool speculative;
 
       next_ie = ie->next_callee;
-      ipa_argagg_value_list avs (aggvals);
+      ipa_argagg_value_list avs (aggvals, known_csts);
       target = ipa_get_indirect_edge_target_1 (ie, known_csts, known_contexts,
 					       avs, &speculative);
       if (target)
@@ -4845,7 +4869,7 @@ update_profiling_info (struct cgraph_node *orig_node,
 	 to global0adjusted or to local if we have partial training.  */
       if (opt_for_fn (orig_node->decl, flag_profile_partial_training))
 	orig_node->make_profile_local ();
-      if (new_sum.quality () == AFDO)
+      else if (new_sum.quality () == AFDO)
 	orig_node->make_profile_global0 (GUESSED_GLOBAL0_AFDO);
       else
 	orig_node->make_profile_global0 (GUESSED_GLOBAL0_ADJUSTED);
@@ -5833,6 +5857,44 @@ cgraph_edge_brings_all_agg_vals_for_node (struct cgraph_edge *cs,
   return avl.superset_of_p (existing);
 }
 
+/* Determine whether CS also brings all polymorphic contexts that NODE is
+   specialized for.  */
+
+static bool
+cgraph_edge_brings_all_contexts_for_node (struct cgraph_edge *cs,
+					  struct cgraph_node *node)
+{
+  ipa_node_params *dest_info = ipa_node_params_sum->get (node);
+  unsigned count = dest_info->known_contexts.length ();
+  if (!count)
+    return true;
+
+  ipa_node_params *caller_info = ipa_node_params_sum->get (cs->caller);
+  ipa_edge_args *args = ipa_edge_args_sum->get (cs);
+  for (unsigned i = 0; i < count; i++)
+    {
+      ipa_polymorphic_call_context ctx = dest_info->known_contexts[i];
+      if (ctx.useless_p ())
+	continue;
+
+      if (!args || i >= (unsigned) ipa_get_cs_argument_count (args))
+	return false;
+      ipa_jump_func *jump_func = ipa_get_ith_jump_func (args, i);
+      ipa_polymorphic_call_context edge_ctx
+	= ipa_context_from_jfunc (caller_info, cs, i, jump_func);
+      if (edge_ctx.useless_p ())
+	return false;
+      if (edge_ctx.equal_to (ctx))
+	continue;
+      /* Also accept a context that is more precise than the one NODE has been
+	 specialized for.  */
+      ctx.combine_with (edge_ctx);
+      if (!edge_ctx.equal_to (ctx))
+	return false;
+    }
+  return true;
+}
+
 /* Given an original NODE and a VAL for which we have already created a
    specialized clone, look whether there are incoming edges that still lead
    into the old node but now also bring the requested value and also conform to
@@ -5853,7 +5915,8 @@ perhaps_add_new_callers (cgraph_node *node, ipcp_value<valtype> *val)
 	{
 	  if (cgraph_edge_brings_value_p (cs, src, node, val)
 	      && cgraph_edge_brings_all_scalars_for_node (cs, val->spec_node)
-	      && cgraph_edge_brings_all_agg_vals_for_node (cs, val->spec_node))
+	      && cgraph_edge_brings_all_agg_vals_for_node (cs, val->spec_node)
+	      && cgraph_edge_brings_all_contexts_for_node (cs, val->spec_node))
 	    {
 	      if (dump_file)
 		fprintf (dump_file, " - adding an extra caller %s of %s\n",

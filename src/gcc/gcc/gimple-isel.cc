@@ -666,7 +666,7 @@ optimize_atomic_bit_test_and (gimple_stmt_iterator *gsip,
 		     _7 = ~_2;
 		     _5 = (_Bool) _7;
 		     to
-		     _1 = __atomic_fetch_or_4 (ptr_6, ~1, _3);
+		     _1 = __atomic_fetch_or_4 (ptr_6, 1, _3);
 		     _8 = _1 & 1;
 		     _5 = _8 == 0;
 		     and convert
@@ -675,7 +675,7 @@ optimize_atomic_bit_test_and (gimple_stmt_iterator *gsip,
 		     _7 = ~_2;
 		     _5 = (_Bool) _7;
 		     to
-		     _1 = __atomic_fetch_and_4 (ptr_6, 1, _3);
+		     _1 = __atomic_fetch_and_4 (ptr_6, ~1, _3);
 		     _8 = _1 & 1;
 		     _5 = _8 == 0;
 		   */
@@ -709,6 +709,8 @@ optimize_atomic_bit_test_and (gimple_stmt_iterator *gsip,
 		    }
 		  if (rhs_code != GE_EXPR && rhs_code != LT_EXPR)
 		    return false;
+		  if (TYPE_UNSIGNED (TREE_TYPE (use_lhs)))
+		    return false;
 		  if (use_lhs != cmp_rhs1)
 		    return false;
 		  if (!integer_zerop (cmp_rhs2))
@@ -716,9 +718,7 @@ optimize_atomic_bit_test_and (gimple_stmt_iterator *gsip,
 
 		  tree and_mask;
 
-		  unsigned HOST_WIDE_INT bytes
-		    = tree_to_uhwi (TYPE_SIZE_UNIT (TREE_TYPE (use_rhs)));
-		  ibit = bytes * BITS_PER_UNIT - 1;
+		  ibit = TYPE_PRECISION (TREE_TYPE (use_lhs)) - 1;
 		  unsigned HOST_WIDE_INT highest
 		    = HOST_WIDE_INT_1U << ibit;
 
@@ -777,7 +777,7 @@ optimize_atomic_bit_test_and (gimple_stmt_iterator *gsip,
 		       */
 		    }
 		  var = make_ssa_name (TREE_TYPE (use_rhs));
-		  gimple* use_stmt_removal = use_stmt;
+		  gimple *use_stmt_removal = use_stmt;
 		  g = gimple_build_assign (var, BIT_AND_EXPR, use_rhs,
 					   and_mask);
 		  gsi = gsi_for_stmt (use_nop_stmt);
@@ -839,7 +839,7 @@ optimize_atomic_bit_test_and (gimple_stmt_iterator *gsip,
 		 _12 = _3 & mask_7;
 		 _5 = (int) _12;
 
-		 and Convert
+		 and convert
 		 _1 = __atomic_fetch_and_4 (ptr_6, ~mask, _3);
 		 _2 = (short int) _1;
 		 _5 = _2 & mask;
@@ -1150,11 +1150,11 @@ optimize_atomic_op_fetch_cmp_0 (gimple_stmt_iterator *gsip,
     }
   enum tree_code code = ERROR_MARK;
   tree op0 = NULL_TREE, op1 = NULL_TREE;
-  if (is_gimple_assign (use_stmt))
-    switch (gimple_assign_rhs_code (use_stmt))
+  if (auto assign = dyn_cast<gassign *> (use_stmt))
+    switch (gimple_assign_rhs_code (assign))
       {
       case COND_EXPR:
-	op1 = gimple_assign_rhs1 (use_stmt);
+	op1 = gimple_assign_rhs1 (assign);
 	code = TREE_CODE (op1);
 	if (TREE_CODE_CLASS (code) == tcc_comparison)
 	  {
@@ -1163,11 +1163,11 @@ optimize_atomic_op_fetch_cmp_0 (gimple_stmt_iterator *gsip,
 	  }
 	break;
       default:
-	code = gimple_assign_rhs_code (use_stmt);
+	code = gimple_assign_rhs_code (assign);
 	if (TREE_CODE_CLASS (code) == tcc_comparison)
 	  {
-	    op0 = gimple_assign_rhs1 (use_stmt);
-	    op1 = gimple_assign_rhs2 (use_stmt);
+	    op0 = gimple_assign_rhs1 (assign);
+	    op1 = gimple_assign_rhs2 (assign);
 	  }
 	break;
       }
@@ -1237,15 +1237,15 @@ optimize_atomic_op_fetch_cmp_0 (gimple_stmt_iterator *gsip,
   gsi_insert_after (&gsi, g, GSI_SAME_STMT);
   if (throws)
     maybe_clean_or_replace_eh_stmt (call, g);
-  if (is_gimple_assign (use_stmt))
-    switch (gimple_assign_rhs_code (use_stmt))
+  if (auto assign = dyn_cast<gassign *> (use_stmt))
+    switch (gimple_assign_rhs_code (assign))
       {
       case COND_EXPR:
-	gimple_assign_set_rhs1 (use_stmt, new_lhs);
+	gimple_assign_set_rhs1 (assign, new_lhs);
 	break;
       default:
-	gsi = gsi_for_stmt (use_stmt);
-	if (tree ulhs = gimple_assign_lhs (use_stmt))
+	gsi = gsi_for_stmt (assign);
+	if (tree ulhs = gimple_assign_lhs (assign))
 	  if (useless_type_conversion_p (TREE_TYPE (ulhs),
 					 boolean_type_node))
 	    {
@@ -1288,7 +1288,7 @@ gimple_isel_builtin_call (gcall *call, gimple_stmt_iterator *gsi)
     return;
 
   tree callee = gimple_call_fndecl (call);
-  
+
   switch (DECL_FUNCTION_CODE (callee))
     {
 #define CASE_ATOMIC(NAME) 			\

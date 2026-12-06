@@ -191,6 +191,16 @@ public:
     return order;
   }
 
+  /// Legal ordering for an atomic store corresponding to an atomic RMW with
+  /// ordering `order`.
+  static llvm::AtomicOrdering forwardStoreOrdering(llvm::AtomicOrdering order) {
+    if (order == llvm::AtomicOrdering::Acquire)
+      return llvm::AtomicOrdering::Monotonic;
+    if (order == llvm::AtomicOrdering::AcquireRelease)
+      return llvm::AtomicOrdering::Release;
+    return order;
+  }
+
   /// Reverse-mode adjoint of the value operand val of an atomic modification
   /// new = old + val (negate == false) or new = old - val (negate == true) of
   /// the active location ptr by the instruction I, whose result is inactive:
@@ -504,6 +514,16 @@ public:
   }
 
   void visitAllocaInst(llvm::AllocaInst &I) {
+    // If the contents of this allocation are only valid for an iteration of
+    // a loop which does not contain the allocation, preserving the stack
+    // allocation is insufficient, and we must cache the contents for each
+    // iteration. Note that in practice this will only occur in combined mode,
+    // as stack allocations are otherwise upgraded to heap allocations (and
+    // handled there).
+    {
+      llvm::IRBuilder<> BuilderZ(gutils->getNewFromOriginal(&I));
+      cacheWholeAllocationInLoop(I, BuilderZ);
+    }
     eraseIfUnused(I);
     switch (Mode) {
     case DerivativeMode::ForwardModeSplit:
@@ -515,6 +535,25 @@ public:
     default:
       return;
     }
+  }
+
+  /// If the allocation I must be cached in its entirety, but its contents are
+  /// only valid for an iteration of a loop which does not contain I (see
+  /// GradientUtils::getWholeAllocationCacheLoop), cache the contents of the
+  /// allocation for each iteration of that loop.
+  void cacheWholeAllocationInLoop(llvm::Instruction &I,
+                                  llvm::IRBuilder<> &BuilderZ) {
+    if (Mode != DerivativeMode::ReverseModeCombined &&
+        Mode != DerivativeMode::ReverseModePrimal &&
+        Mode != DerivativeMode::ReverseModeGradient)
+      return;
+    auto L = gutils->getWholeAllocationCacheLoop(&I);
+    if (!L)
+      return;
+    int idx = -1;
+    if (Mode != DerivativeMode::ReverseModeCombined)
+      idx = getIndex(&I, CacheType::Tape, BuilderZ);
+    gutils->cacheWholeAllocationInLoop(&I, L, idx);
   }
 
   void visitICmpInst(llvm::ICmpInst &I) { eraseIfUnused(I); }
@@ -569,18 +608,22 @@ public:
     newi->setMetadata(LLVMContext::MD_noalias, noscope);
 
     auto vd = TR.query(&I);
+    if (auto MD = hasMetadata(&I, "enzyme_truetype")) {
+      auto TT = TypeTree::fromTrueTypeMD(MD, LoadSize, DL);
+      if (TT.isKnown())
+        vd = TT;
+    }
 
     IRBuilder<> BuilderZ(newi);
     if (!vd.isKnown()) {
       auto ET = I.getType();
       if (looseTypeAnalysis || true) {
         vd = defaultTypeTreeForLLVM(ET, &I);
-        if (EmitWarningEnabled(I.getContext())) {
+        if (!constantval) {
           std::string str;
           raw_string_ostream ss(str);
-          ss << "Cannot deduce type of load " << I << ", assumed " << vd.str()
-             << "\n";
-          EmitWarning("CannotDeduceType", I, ss.str());
+          ss << "Cannot deduce type of load " << I << ", assumed " << vd.str();
+          EmitWarningAlways("CannotDeduceType", I, ss.str());
         }
         goto known;
       }
@@ -779,7 +822,10 @@ public:
     if (constantval)
       return;
 
-    if (nonmarkedglobals_inactiveloads) {
+    // Under global activity, activity analysis decides whether a global is
+    // active, and its shadow (and the enzyme_shadow metadata) is only created
+    // once it is first needed, which may be here.
+    if (nonmarkedglobals_inactiveloads && !EnzymeGlobalActivity) {
       // Assume that non enzyme_shadow globals are inactive
       //  If we ever store to a global variable, we will error if it doesn't
       //  have a shadow This allows functions who only read global memory to
@@ -883,15 +929,18 @@ public:
 
     // If a load of an omp init argument, don't cache for reverse
     // and don't do any adjoint propagation (assumed integral)
-    for (auto U : LI.getPointerOperand()->users()) {
-      if (auto CI = dyn_cast<CallInst>(U)) {
-        if (auto F = CI->getCalledFunction()) {
-          if (F->getName() == "__kmpc_for_static_init_4" ||
-              F->getName() == "__kmpc_for_static_init_4u" ||
-              F->getName() == "__kmpc_for_static_init_8" ||
-              F->getName() == "__kmpc_for_static_init_8u") {
-            eraseIfUnused(LI);
-            return;
+    if (!isa<ConstantPointerNull, UndefValue, PoisonValue>(
+            LI.getPointerOperand())) {
+      for (auto U : LI.getPointerOperand()->users()) {
+        if (auto CI = dyn_cast<CallInst>(U)) {
+          if (auto F = CI->getCalledFunction()) {
+            if (F->getName() == "__kmpc_for_static_init_4" ||
+                F->getName() == "__kmpc_for_static_init_4u" ||
+                F->getName() == "__kmpc_for_static_init_8" ||
+                F->getName() == "__kmpc_for_static_init_8u") {
+              eraseIfUnused(LI);
+              return;
+            }
           }
         }
       }
@@ -906,6 +955,18 @@ public:
   }
 
   void visitAtomicRMWInst(llvm::AtomicRMWInst &I) {
+    visitAtomicRMWLike(I, I.getOperation(), I.getPointerOperand(),
+                       I.getValOperand(), I.getAlign(), I.getOrdering(),
+                       I.getSyncScopeID(), I.isVolatile());
+  }
+
+  /// Derivative rules of an atomic read-modify-write `Op` of `orig_val` into
+  /// `orig_ptr` whose result `I` is the old value: an AtomicRMWInst, or a
+  /// call that performs such an operation atomically.
+  void visitAtomicRMWLike(llvm::Instruction &I, llvm::AtomicRMWInst::BinOp Op,
+                          llvm::Value *orig_ptr, llvm::Value *orig_val,
+                          llvm::Align align, llvm::AtomicOrdering ordering,
+                          llvm::SyncScope::ID ssid, bool isVolatile) {
     using namespace llvm;
 
     if (gutils->isConstantInstruction(&I) && gutils->isConstantValue(&I)) {
@@ -921,7 +982,7 @@ public:
     IRBuilder<> BuilderZ(&I);
     getForwardBuilder(BuilderZ);
 
-    switch (I.getOperation()) {
+    switch (Op) {
     case AtomicRMWInst::FAdd:
     case AtomicRMWInst::FSub: {
 
@@ -934,10 +995,8 @@ public:
           if (!gutils->isConstantInstruction(&I)) {
             assert(ptr);
             AtomicRMWInst *rmw = nullptr;
-            rmw = BuilderZ.CreateAtomicRMW(I.getOperation(), ptr, dif,
-                                           I.getAlign(), I.getOrdering(),
-                                           I.getSyncScopeID());
-            rmw->setVolatile(I.isVolatile());
+            rmw = BuilderZ.CreateAtomicRMW(Op, ptr, dif, align, ordering, ssid);
+            rmw->setVolatile(isVolatile);
             if (gutils->isConstantValue(&I))
               return Constant::getNullValue(dif->getType());
             else
@@ -950,13 +1009,12 @@ public:
 
         Value *diff = applyChainRule(
             I.getType(), BuilderZ, rule,
-            gutils->isConstantValue(I.getPointerOperand())
+            gutils->isConstantValue(orig_ptr)
                 ? nullptr
-                : gutils->invertPointerM(I.getPointerOperand(), BuilderZ),
-            gutils->isConstantValue(I.getValOperand())
+                : gutils->invertPointerM(orig_ptr, BuilderZ),
+            gutils->isConstantValue(orig_val)
                 ? nullptr
-                : gutils->invertPointerM(I.getValOperand(), BuilderZ,
-                                         TR.query(&I)));
+                : gutils->invertPointerM(orig_val, BuilderZ, TR.query(&I)));
         if (!gutils->isConstantValue(&I))
           setDiffe(&I, diff, BuilderZ);
         return;
@@ -965,19 +1023,221 @@ public:
         eraseIfUnused(I);
         return;
       }
-      if ((Mode == DerivativeMode::ReverseModeCombined ||
-           Mode == DerivativeMode::ReverseModeGradient) &&
-          gutils->isConstantValue(&I)) {
-        if (!gutils->isConstantValue(I.getValOperand())) {
-          addAtomicRMWValueAdjoint(
-              I, I.getPointerOperand(), I.getValOperand(), I.getType(),
-              I.getType(), /*negate*/ I.getOperation() == AtomicRMWInst::FSub,
-              I.getAlign(), I.getOrdering(), I.getSyncScopeID(),
-              I.isVolatile());
+      if (Mode == DerivativeMode::ReverseModeCombined ||
+          Mode == DerivativeMode::ReverseModeGradient) {
+        // old = *ptr; *ptr = old +/- val; returns old. Hence
+        //   d(val) += +/- d(*ptr after)   and   d(*ptr before) = d(*ptr after)
+        //   + d(old),
+        // so the shadow of *ptr is read for d(val) before d(old) is added to
+        // it.
+        Value *dret = nullptr;
+        if (!gutils->isConstantValue(&I)) {
+          IRBuilder<> Builder2(&I);
+          getReverseBuilder(Builder2);
+          dret = diffe(&I, Builder2);
+          setDiffe(&I,
+                   Constant::getNullValue(gutils->getShadowType(I.getType())),
+                   Builder2);
+        }
+        if (!gutils->isConstantValue(orig_val) &&
+            !gutils->isConstantValue(orig_ptr)) {
+          addAtomicRMWValueAdjoint(I, orig_ptr, orig_val, I.getType(),
+                                   I.getType(),
+                                   /*negate*/ Op == AtomicRMWInst::FSub, align,
+                                   ordering, ssid, isVolatile);
+        }
+        if (dret && !gutils->isConstantValue(orig_ptr)) {
+          IRBuilder<> Builder2(&I);
+          getReverseBuilder(Builder2);
+          Value *ip =
+              lookup(gutils->invertPointerM(orig_ptr, Builder2), Builder2);
+          auto rule = [&](Value *ip, Value *dret) {
+            auto *rmw =
+                Builder2.CreateAtomicRMW(AtomicRMWInst::FAdd, ip, dret, align,
+                                         AtomicOrdering::Monotonic, ssid);
+            rmw->setVolatile(isVolatile);
+          };
+          applyChainRule(Builder2, rule, ip, dret);
         }
         if (Mode == DerivativeMode::ReverseModeGradient) {
           eraseIfUnused(I, /*erase*/ true, /*check*/ false);
         } else
+          eraseIfUnused(I);
+        return;
+      }
+      break;
+    }
+    case AtomicRMWInst::FMax:
+    case AtomicRMWInst::FMin: {
+      Type *ValTy = I.getType();
+      if (!ValTy->isFloatingPointTy())
+        break;
+
+      Value *Changed = nullptr;
+      if (Mode != DerivativeMode::ReverseModeGradient &&
+          Mode != DerivativeMode::ForwardModeSplit) {
+        Instruction *NewInst =
+            cast<Instruction>(gutils->getNewFromOriginal(&I));
+        Value *NewPtr = gutils->getNewFromOriginal(orig_ptr);
+        Value *NewVal = gutils->getNewFromOriginal(orig_val);
+        unsigned AddrSpace =
+            cast<PointerType>(NewPtr->getType())->getAddressSpace();
+        Function *Helper = getOrInsertAtomicFloatMinMax(
+            *gutils->newFunc->getParent(), ValTy, Op, AddrSpace, align,
+            ordering, ssid, isVolatile);
+        Value *CastPtr = BuilderZ.CreatePointerCast(
+            NewPtr, Helper->getFunctionType()->getParamType(0));
+        CallInst *HelperCall = BuilderZ.CreateCall(Helper, {CastPtr, NewVal});
+        HelperCall->setDebugLoc(gutils->getNewFromOriginal(I.getDebugLoc()));
+        Instruction *OldVal =
+            cast<Instruction>(BuilderZ.CreateExtractValue(HelperCall, {0}));
+        OldVal->takeName(NewInst);
+        Changed = BuilderZ.CreateExtractValue(HelperCall, {1}, "changed");
+
+        gutils->newToOriginalFn.erase(NewInst);
+        gutils->replaceAWithB(NewInst, OldVal);
+        if (BuilderZ.GetInsertPoint() != BuilderZ.GetInsertBlock()->end() &&
+            &*BuilderZ.GetInsertPoint() == NewInst)
+          BuilderZ.SetInsertPoint(NewInst->getNextNode());
+        gutils->erase(NewInst);
+        gutils->originalToNewFn[&I] = OldVal;
+        gutils->newToOriginalFn[OldVal] = &I;
+
+        if (Mode == DerivativeMode::ReverseModePrimal) {
+          Changed = gutils->cacheForReverse(
+              BuilderZ, Changed, getIndex(&I, CacheType::Tape, BuilderZ));
+        } else if (Mode == DerivativeMode::ReverseModeCombined) {
+          if (auto *ChangedInst = dyn_cast<Instruction>(Changed))
+            gutils->TapesToPreventRecomputation.insert(ChangedInst);
+        }
+      } else {
+#if LLVM_VERSION_MAJOR >= 18
+        auto It = BuilderZ.GetInsertPoint();
+        It.setHeadBit(true);
+        BuilderZ.SetInsertPoint(It);
+#endif
+        Changed =
+            BuilderZ.CreatePHI(Type::getInt1Ty(I.getContext()), 0, "changed");
+        Changed = gutils->cacheForReverse(
+            BuilderZ, Changed, getIndex(&I, CacheType::Tape, BuilderZ));
+        if (Mode == DerivativeMode::ReverseModeGradient) {
+          if (auto *ChangedInst = dyn_cast<Instruction>(Changed))
+            gutils->TapesToPreventRecomputation.insert(ChangedInst);
+        }
+      }
+
+      if (Mode == DerivativeMode::ForwardMode ||
+          Mode == DerivativeMode::ForwardModeError ||
+          Mode == DerivativeMode::ForwardModeSplit) {
+        Value *InvPtr = gutils->isConstantValue(orig_ptr)
+                            ? nullptr
+                            : gutils->invertPointerM(orig_ptr, BuilderZ);
+        Value *DiffeVal =
+            gutils->isConstantValue(orig_val)
+                ? nullptr
+                : gutils->invertPointerM(orig_val, BuilderZ, TR.query(&I));
+        AtomicOrdering LoadOrder = reverseLoadOrdering(ordering);
+        AtomicOrdering StoreOrder = forwardStoreOrdering(ordering);
+        auto Rule = [&](Value *Ptr, Value *DeltaVal) -> Value * {
+          Value *Zero = Constant::getNullValue(ValTy);
+          if (!DeltaVal)
+            DeltaVal = Zero;
+          Value *DiffeOld = Zero;
+          if (Ptr) {
+            unsigned AS = cast<PointerType>(Ptr->getType())->getAddressSpace();
+            Value *TypedPtr =
+                BuilderZ.CreatePointerCast(Ptr, getPointerType(ValTy, AS));
+            LoadInst *LoadOld =
+                BuilderZ.CreateLoad(ValTy, TypedPtr, isVolatile);
+            LoadOld->setAlignment(align);
+            LoadOld->setOrdering(LoadOrder);
+            LoadOld->setSyncScopeID(ssid);
+            DiffeOld = LoadOld;
+
+            Value *DiffeNew =
+                BuilderZ.CreateSelect(Changed, DeltaVal, DiffeOld);
+            StoreInst *StoreNew =
+                BuilderZ.CreateStore(DiffeNew, TypedPtr, isVolatile);
+            StoreNew->setAlignment(align);
+            StoreNew->setOrdering(StoreOrder);
+            StoreNew->setSyncScopeID(ssid);
+          }
+          return DiffeOld;
+        };
+        Value *Diff = applyChainRule(ValTy, BuilderZ, Rule, InvPtr, DiffeVal);
+        if (!gutils->isConstantValue(&I))
+          setDiffe(&I, Diff, BuilderZ);
+        if (Mode == DerivativeMode::ForwardModeSplit)
+          eraseIfUnused(I, /*erase*/ true, /*check*/ false);
+        else
+          eraseIfUnused(I);
+        return;
+      }
+
+      if (Mode == DerivativeMode::ReverseModePrimal) {
+        eraseIfUnused(I);
+        return;
+      }
+
+      if (Mode == DerivativeMode::ReverseModeCombined ||
+          Mode == DerivativeMode::ReverseModeGradient) {
+        IRBuilder<> Builder2(&I);
+        getReverseBuilder(Builder2);
+        Value *ChangedRev = lookup(Changed, Builder2);
+
+        Value *DiffeRet = nullptr;
+        if (!gutils->isConstantValue(&I)) {
+          DiffeRet = diffe(&I, Builder2);
+          setDiffe(&I, Constant::getNullValue(gutils->getShadowType(ValTy)),
+                   Builder2);
+        }
+
+        if (!gutils->isConstantValue(orig_ptr)) {
+          Value *InvPtr =
+              lookup(gutils->invertPointerM(orig_ptr, Builder2), Builder2);
+
+          BasicBlock *CurrentBB = Builder2.GetInsertBlock();
+          BasicBlock *ChangedBB = gutils->addReverseBlock(
+              CurrentBB, CurrentBB->getName() + "_changed");
+          BasicBlock *MergeBB = gutils->addReverseBlock(
+              ChangedBB, CurrentBB->getName() + "_merge");
+          Builder2.CreateCondBr(ChangedRev, ChangedBB, MergeBB);
+
+          Builder2.SetInsertPoint(ChangedBB);
+          auto TakeRule = [&](Value *Ptr) -> Value * {
+            unsigned AS = cast<PointerType>(Ptr->getType())->getAddressSpace();
+            Value *TypedPtr =
+                Builder2.CreatePointerCast(Ptr, getPointerType(ValTy, AS));
+            auto *Xchg = Builder2.CreateAtomicRMW(AtomicRMWInst::Xchg, TypedPtr,
+                                                  Constant::getNullValue(ValTy),
+                                                  align, ordering, ssid);
+            Xchg->setVolatile(isVolatile);
+            return Xchg;
+          };
+          Value *Taken = applyChainRule(ValTy, Builder2, TakeRule, InvPtr);
+          if (!gutils->isConstantValue(orig_val))
+            addToDiffe(orig_val, Taken, Builder2, ValTy);
+          Builder2.CreateBr(MergeBB);
+
+          Builder2.SetInsertPoint(MergeBB);
+          if (DiffeRet) {
+            auto AddRetRule = [&](Value *Ptr, Value *DeltaRet) {
+              unsigned AS =
+                  cast<PointerType>(Ptr->getType())->getAddressSpace();
+              Value *TypedPtr =
+                  Builder2.CreatePointerCast(Ptr, getPointerType(ValTy, AS));
+              auto *Add =
+                  Builder2.CreateAtomicRMW(AtomicRMWInst::FAdd, TypedPtr,
+                                           DeltaRet, align, ordering, ssid);
+              Add->setVolatile(isVolatile);
+            };
+            applyChainRule(Builder2, AddRetRule, InvPtr, DiffeRet);
+          }
+        }
+
+        if (Mode == DerivativeMode::ReverseModeGradient)
+          eraseIfUnused(I, /*erase*/ true, /*check*/ false);
+        else
           eraseIfUnused(I);
         return;
       }
@@ -989,9 +1249,9 @@ public:
 
     if (looseTypeAnalysis) {
       auto &DL = gutils->newFunc->getParent()->getDataLayout();
-      auto valType = I.getValOperand()->getType();
+      auto valType = orig_val->getType();
       auto storeSize = DL.getTypeSizeInBits(valType) / 8;
-      auto fp = TR.firstPointer(storeSize, I.getPointerOperand(), &I, gutils,
+      auto fp = TR.firstPointer(storeSize, orig_ptr, &I, gutils,
                                 /*errifnotfound*/ nullptr,
                                 /*pointerIntSame*/ true);
       if (!fp.isKnown() && valType->isIntOrIntVectorTy()) {
@@ -1030,14 +1290,17 @@ public:
 
     // If a store of an omp init argument, don't delete in reverse
     // and don't do any adjoint propagation (assumed integral)
-    for (auto U : SI.getPointerOperand()->users()) {
-      if (auto CI = dyn_cast<CallInst>(U)) {
-        if (auto F = CI->getCalledFunction()) {
-          if (F->getName() == "__kmpc_for_static_init_4" ||
-              F->getName() == "__kmpc_for_static_init_4u" ||
-              F->getName() == "__kmpc_for_static_init_8" ||
-              F->getName() == "__kmpc_for_static_init_8u") {
-            return;
+    if (!isa<ConstantPointerNull, UndefValue, PoisonValue>(
+            SI.getPointerOperand())) {
+      for (auto U : SI.getPointerOperand()->users()) {
+        if (auto CI = dyn_cast<CallInst>(U)) {
+          if (auto F = CI->getCalledFunction()) {
+            if (F->getName() == "__kmpc_for_static_init_4" ||
+                F->getName() == "__kmpc_for_static_init_4u" ||
+                F->getName() == "__kmpc_for_static_init_8" ||
+                F->getName() == "__kmpc_for_static_init_8u") {
+              return;
+            }
           }
         }
       }
@@ -1127,17 +1390,19 @@ public:
     auto storeSize = (DL.getTypeSizeInBits(valType) + 7) / 8;
 
     auto vd = TR.query(orig_ptr).Lookup(storeSize, DL);
+    if (auto MD = hasMetadata(&I, "enzyme_truetype")) {
+      auto TT = TypeTree::fromTrueTypeMD(MD, storeSize, DL);
+      if (TT.isKnown())
+        vd = TT;
+    }
 
     if (!vd.isKnown()) {
       if (looseTypeAnalysis || true) {
         vd = defaultTypeTreeForLLVM(valType, &I);
-        if (EmitWarningEnabled(I.getContext())) {
-          std::string str;
-          raw_string_ostream ss(str);
-          ss << "Cannot deduce type of store " << I << ", assumed " << vd.str()
-             << "\n";
-          EmitWarning("CannotDeduceType", I, ss.str());
-        }
+        std::string str;
+        raw_string_ostream ss(str);
+        ss << "Cannot deduce type of store " << I << ", assumed " << vd.str();
+        EmitWarningAlways("CannotDeduceType", I, ss.str());
         goto known;
       }
       {
@@ -1961,9 +2226,18 @@ public:
           cast<VectorType>(SVI.getOperand(0)->getType())->getElementCount();
       assert(!count.isScalable());
       size_t l1 = count.getKnownMinValue();
-      uint64_t instidx = 0;
 
-      for (size_t idx : SVI.getShuffleMask()) {
+      for (auto en : llvm::enumerate(SVI.getShuffleMask())) {
+        size_t instidx = en.index();
+        int maskidx = en.value();
+        // A poison or undef mask lane reads no operand element.
+#if LLVM_VERSION_MAJOR > 16
+        if (maskidx == PoisonMaskElem)
+#else
+        if (maskidx == UndefMaskElem)
+#endif
+          continue;
+        size_t idx = maskidx;
         auto opnum = (idx < l1) ? 0 : 1;
         auto opidx = (idx < l1) ? idx : (idx - l1);
 
@@ -1995,7 +2269,6 @@ public:
             }
           }
         }
-        ++instidx;
       }
       setDiffe(&SVI,
                Constant::getNullValue(gutils->getShadowType(SVI.getType())),
@@ -2151,10 +2424,11 @@ public:
 
     bool floatingInsertion = false;
     if (auto MD = hasMetadata(&IVI, "enzyme_truetype")) {
-      auto toIterate = parseTrueType(MD, Mode, false);
-      for (auto &tuple : toIterate) {
-        Type *ty = std::get<0>(tuple);
-        if (ty && ty->isFloatingPointTy()) {
+      auto &DL = gutils->newFunc->getParent()->getDataLayout();
+      auto TT = TypeTree::fromTrueTypeMD(
+          MD, (DL.getTypeSizeInBits(IVI.getType()) + 7) / 8, DL);
+      for (auto &pair : TT.getMapping()) {
+        if (pair.second.isFloat()) {
           floatingInsertion = true;
           break;
         }
@@ -2301,36 +2575,23 @@ public:
 
       if (!gutils->isConstantValue(orig_agg)) {
 
-        const auto &TT = TR.query(orig_agg);
-        const MDNode *MD = hasMetadata(&IVI, "enzyme_truetype");
+        auto &dl = gutils->newFunc->getParent()->getDataLayout();
+        TypeTree TT;
+        if (auto MD = hasMetadata(&IVI, "enzyme_truetype"))
+          TT = TypeTree::fromTrueTypeMD(MD, size1, dl);
+        else
+          TT = TR.query(orig_agg);
 
         unsigned start = 0;
 
         Value *dindex = nullptr;
 
-        auto &dl = gutils->newFunc->getParent()->getDataLayout();
         while (1) {
           unsigned nextStart = size1;
 
           auto dt = TT[{-1}];
           for (size_t i = start; i < size1;) {
             auto nex = TT[{(int)i}];
-            if (MD) {
-              for (size_t j = 0; j < MD->getNumOperands(); j += 2) {
-                ConcreteType base(
-                    llvm::cast<llvm::MDString>(MD->getOperand(j))->getString(),
-                    MD->getContext());
-                auto offset = llvm::cast<llvm::ConstantInt>(
-                                  llvm::cast<llvm::ConstantAsMetadata>(
-                                      MD->getOperand(j + 1))
-                                      ->getValue())
-                                  ->getSExtValue();
-                if (offset == (int64_t)i) {
-                  nex = base;
-                  break;
-                }
-              }
-            }
             if ((nex == BaseType::Anything && dt.isFloat()) ||
                 (dt == BaseType::Anything && nex.isFloat())) {
               nextStart = i;
@@ -3413,11 +3674,13 @@ public:
 
     // Special handling mechanism to bypass TA limitations by supporting
     // arbitrary sized types.
-    if (auto MD = hasMetadata(&MS, "enzyme_truetype")) {
-      toIterate = parseTrueType(MD, Mode, false);
-    } else {
+    {
       auto &DL = gutils->newFunc->getParent()->getDataLayout();
-      auto vd = TR.query(MS.getOperand(0)).Data0().ShiftIndices(DL, 0, size, 0);
+      TypeTree vd;
+      if (auto MD = hasMetadata(&MS, "enzyme_truetype"))
+        vd = TypeTree::fromTrueTypeMD(MD, size, DL);
+      else
+        vd = TR.query(MS.getOperand(0)).Data0().ShiftIndices(DL, 0, size, 0);
 
       if (!vd.isKnownPastPointer()) {
         // If unknown type results, and zeroing known undef allocation, consider
@@ -3830,24 +4093,25 @@ public:
 
     // Special handling mechanism to bypass TA limitations by supporting
     // arbitrary sized types.
-    if (auto MD = hasMetadata(&MTI, "enzyme_truetype")) {
-      toIterate = parseTrueType(MD, Mode,
-                                !gutils->isConstantValue(orig_src) &&
-                                    !gutils->runtimeActivity);
-    } else {
+    {
       auto &DL = gutils->newFunc->getParent()->getDataLayout();
-      auto vd = TR.query(orig_dst).Data0().ShiftIndices(DL, 0, size, 0);
-      vd |= TR.query(orig_src).Data0().PurgeAnything().ShiftIndices(DL, 0, size,
-                                                                    0);
-      for (size_t i = 0; i < MTI.getNumOperands(); i++)
-        if (MTI.getOperand(i) == orig_dst)
-          if (MTI.getAttributes().hasParamAttr(i, "enzyme_type")) {
-            auto attr = MTI.getAttributes().getParamAttr(i, "enzyme_type");
-            auto TT =
-                TypeTree::parse(attr.getValueAsString(), MTI.getContext());
-            vd |= TT.Data0().ShiftIndices(DL, 0, size, 0);
-            break;
-          }
+      TypeTree vd;
+      if (auto MD = hasMetadata(&MTI, "enzyme_truetype")) {
+        vd = TypeTree::fromTrueTypeMD(MD, size, DL);
+      } else {
+        vd = TR.query(orig_dst).Data0().ShiftIndices(DL, 0, size, 0);
+        vd |= TR.query(orig_src).Data0().PurgeAnything().ShiftIndices(DL, 0,
+                                                                      size, 0);
+        for (size_t i = 0; i < MTI.getNumOperands(); i++)
+          if (MTI.getOperand(i) == orig_dst)
+            if (MTI.getAttributes().hasParamAttr(i, "enzyme_type")) {
+              auto attr = MTI.getAttributes().getParamAttr(i, "enzyme_type");
+              auto TT =
+                  TypeTree::parse(attr.getValueAsString(), MTI.getContext());
+              vd |= TT.Data0().ShiftIndices(DL, 0, size, 0);
+              break;
+            }
+      }
 
       bool errorIfNoType = true;
       if ((Mode == DerivativeMode::ForwardMode ||
@@ -3906,21 +4170,25 @@ public:
           // the first type out of range as the memcpy type.
           if (size == 1 && !isa<ConstantInt>(new_size)) {
             for (auto ptr : {orig_dst, orig_src}) {
-              vd = TR.query(ptr).Data0().ShiftIndices(DL, 0, -1, 0);
+              vd = TR.query(ptr).Data0();
+              if (ptr == orig_src)
+                vd = vd.PurgeAnything();
+              vd = vd.ShiftIndices(DL, 0, -1, 0);
               if (vd.isKnownPastPointer()) {
                 ConcreteType mv(BaseType::Unknown);
-                size_t minInt = 0xFFFFFFFF;
+                int minInt = 0;
                 for (const auto &pair : vd.getMapping()) {
                   if (pair.first.size() != 1)
                     continue;
-                  if (minInt < (size_t)pair.first[0])
+                  if (mv != BaseType::Unknown && minInt < pair.first[0])
                     continue;
                   minInt = pair.first[0];
                   mv = pair.second;
                 }
-                assert(mv != BaseType::Unknown);
-                vd.insert({0}, mv);
-                goto known;
+                if (mv != BaseType::Unknown) {
+                  vd.insert({0}, mv);
+                  goto known;
+                }
               }
             }
           }
@@ -4337,6 +4605,9 @@ public:
       case Intrinsic::nvvm_membar_gl:
       case Intrinsic::nvvm_membar_sys:
       case Intrinsic::amdgcn_s_barrier:
+#if LLVM_VERSION_MAJOR >= 20
+      case Intrinsic::fake_use:
+#endif
         return false;
       default:
         if (gutils->isConstantInstruction(&I))
@@ -4384,16 +4655,7 @@ public:
 #if LLVM_VERSION_MAJOR < 22 || defined(ENZYME_LLVM22_PRERELEASE)
       case Intrinsic::nvvm_barrier0_popc:
       case Intrinsic::nvvm_barrier0_and:
-      case Intrinsic::nvvm_barrier0_or:
-#else
-      case Intrinsic::nvvm_barrier_cta_red_and_aligned_all:
-      case Intrinsic::nvvm_barrier_cta_red_and_aligned_count:
-      case Intrinsic::nvvm_barrier_cta_red_or_aligned_all:
-      case Intrinsic::nvvm_barrier_cta_red_or_aligned_count:
-      case Intrinsic::nvvm_barrier_cta_red_popc_aligned_all:
-      case Intrinsic::nvvm_barrier_cta_red_popc_aligned_count:
-#endif
-      {
+      case Intrinsic::nvvm_barrier0_or: {
         SmallVector<Value *, 1> args = {};
 #if LLVM_VERSION_MAJOR > 20
         args.push_back(ConstantInt::get(Type::getInt32Ty(M->getContext()), 0));
@@ -4413,6 +4675,33 @@ public:
         cal->setDebugLoc(gutils->getNewFromOriginal(I.getDebugLoc()));
         return false;
       }
+#else
+      case Intrinsic::nvvm_barrier_cta_red_and_aligned_all:
+      case Intrinsic::nvvm_barrier_cta_red_or_aligned_all:
+      case Intrinsic::nvvm_barrier_cta_red_popc_aligned_all: {
+        Value *args[] = {
+            lookup(gutils->getNewFromOriginal(orig_ops[0]), Builder2)};
+        Function *syncFn = getIntrinsicDeclaration(
+            M, Intrinsic::nvvm_barrier_cta_sync_aligned_all);
+        CallInst *cal = Builder2.CreateCall(syncFn, args);
+        cal->setCallingConv(syncFn->getCallingConv());
+        cal->setDebugLoc(gutils->getNewFromOriginal(I.getDebugLoc()));
+        return false;
+      }
+      case Intrinsic::nvvm_barrier_cta_red_and_aligned_count:
+      case Intrinsic::nvvm_barrier_cta_red_or_aligned_count:
+      case Intrinsic::nvvm_barrier_cta_red_popc_aligned_count: {
+        Value *args[] = {
+            lookup(gutils->getNewFromOriginal(orig_ops[0]), Builder2),
+            lookup(gutils->getNewFromOriginal(orig_ops[1]), Builder2)};
+        Function *syncFn = getIntrinsicDeclaration(
+            M, Intrinsic::nvvm_barrier_cta_sync_aligned_count);
+        CallInst *cal = Builder2.CreateCall(syncFn, args);
+        cal->setCallingConv(syncFn->getCallingConv());
+        cal->setDebugLoc(gutils->getNewFromOriginal(I.getDebugLoc()));
+        return false;
+      }
+#endif
 
 #if LLVM_VERSION_MAJOR <= 20
       case Intrinsic::nvvm_barrier0:
@@ -4455,6 +4744,11 @@ public:
                 ->getCallingConv());
         return false;
       }
+
+#if LLVM_VERSION_MAJOR >= 20
+      case Intrinsic::fake_use:
+        return false;
+#endif
 
       case Intrinsic::vector_reduce_fmax: {
         if (vdiff && !gutils->isConstantValue(orig_ops[0])) {
@@ -4571,6 +4865,10 @@ public:
         setDiffe(&I, dif, Builder2);
         return false;
       }
+#if LLVM_VERSION_MAJOR >= 20
+      case Intrinsic::fake_use:
+        return false;
+#endif
       default:
         if (!gutils->isConstantValue(&I)) {
           auto toset =
@@ -4711,11 +5009,12 @@ public:
           }
         }
         if (isAllocationCall(baseOp, gutils->TLI)) {
-          assert(!gutils->isConstantValue(baseOp));
-          if (Mode == DerivativeMode::ReverseModeCombined ||
-              Mode == DerivativeMode::ReverseModeGradient ||
-              Mode == DerivativeMode::ReverseModePrimal ||
-              Mode == DerivativeMode::ForwardModeSplit) {
+          if (gutils->isConstantValue(baseOp)) {
+            nowrite_shadows.back() = true;
+          } else if (Mode == DerivativeMode::ReverseModeCombined ||
+                     Mode == DerivativeMode::ReverseModeGradient ||
+                     Mode == DerivativeMode::ReverseModePrimal ||
+                     Mode == DerivativeMode::ForwardModeSplit) {
             bool forwardsShadow = true;
             {
               auto found = gutils->backwardsOnlyShadows.find(baseOp);
@@ -5894,11 +6193,12 @@ public:
           }
         }
         if (isAllocationCall(baseOp, gutils->TLI)) {
-          assert(!gutils->isConstantValue(baseOp));
-          if (Mode == DerivativeMode::ReverseModeCombined ||
-              Mode == DerivativeMode::ReverseModeGradient ||
-              Mode == DerivativeMode::ReverseModePrimal ||
-              Mode == DerivativeMode::ForwardModeSplit) {
+          if (gutils->isConstantValue(baseOp)) {
+            nowrite_shadows.back() = true;
+          } else if (Mode == DerivativeMode::ReverseModeCombined ||
+                     Mode == DerivativeMode::ReverseModeGradient ||
+                     Mode == DerivativeMode::ReverseModePrimal ||
+                     Mode == DerivativeMode::ForwardModeSplit) {
             bool forwardsShadow = true;
             {
               auto found = gutils->backwardsOnlyShadows.find(baseOp);
@@ -5961,6 +6261,9 @@ public:
     }
 
     Value *tape = nullptr;
+    // Whether the subcall's heap tape is passed to its reverse pass as a
+    // pointer, rather than being loaded here.
+    bool tapeByRef = false;
     CallInst *augmentcall = nullptr;
     Value *cachereplace = nullptr;
 
@@ -6403,6 +6706,16 @@ public:
            Mode == DerivativeMode::ForwardModeSplit) &&
           shouldFree()) {
         assert(tape);
+        // A large tape stays in memory: the reverse pass of the subcall
+        // loads and frees it, so that it is never passed by value.
+        tapeByRef = Mode != DerivativeMode::ForwardModeSplit &&
+                    isLargeTapeType(fnandtapetype->tapeType);
+      }
+      if (fnandtapetype && fnandtapetype->tapeType &&
+          (Mode == DerivativeMode::ReverseModeCombined ||
+           Mode == DerivativeMode::ReverseModeGradient ||
+           Mode == DerivativeMode::ForwardModeSplit) &&
+          shouldFree() && !tapeByRef) {
         auto tapep = BuilderZ.CreatePointerCast(
             tape, getPointerType(
                       fnandtapetype->tapeType,
@@ -6495,7 +6808,7 @@ public:
               .freeMemory = true,
               .AtomicAdd = gutils->AtomicAdd,
               .additionalType = tape ? tape->getType() : nullptr,
-              .forceAnonymousTape = false,
+              .forceAnonymousTape = tapeByRef,
               .typeInfo = nextTypeInfo,
               .runtimeActivity = gutils->runtimeActivity,
               .strongZero = gutils->strongZero},

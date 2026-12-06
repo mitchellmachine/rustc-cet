@@ -1,3 +1,45 @@
+2026-11-12  Pietro Monteiro  <pietro@sociotechnical.xyz>
+
+	* functions.texi: Regenerate.
+	* strtoll.c: Replace strtoul with strtoull in the documentation comment.
+
+2026-11-10  Pietro Monteiro  <pietro@sociotechnical.xyz>
+
+	* configure: Regenerate.
+	* configure.ac: Set libiberty_topdir to "${srcdir}/.." and remove AC_CONFIG_AUX_DIR.
+
+2026-11-04  Pietro Monteiro  <pietro@sociotechnical.xyz>
+
+	PR bootstrap/103459
+	* configure.ac: Replace AC_CONFIG_HEADER with AC_CONFIG_HEADERS.
+
+2026-11-02  Pietro Monteiro  <pietro@sociotechnical.xyz>
+
+	* Makefile.in (aclocal_deps): Depend on
+	../config/clang-plugin.m4, ../config/hwcaps.m4, and
+	../config/mmap.m4.
+	(./filedescriptor.$(objext)): Update dependencies.
+	(./filename_cmp.$(objext)): Likewise.
+	(./memrchr.$(objext)): Likewise.
+	( ./pex-unix.$(objext)): Likewise.
+	(./setenv.$(objext)): Likewise.
+	( ./xmalloc.$(objext)): Likewise.
+	* acinclude.m4: Stop including ../config/mmap.m4.
+	* aclocal.m4: Regenerate.
+	* functions.texi: Likewise.
+
+2026-10-16  Pietro Monteiro  <pietro@sociotechnical.xyz>
+
+	* acinclude.m4: Change AC_FUNC_MMAP to GCC_AC_FUNC_MMAP.
+	* configure: Regenerate.
+
+2026-10-15  Sam James  <sam@gentoo.org>
+
+	PR bootstrap/112422
+	* config.in: Regenerate.
+	* configure: Regenerate.
+	* configure.ac: Drop AC_C_CONST and AC_C_INLINE.
+
 2026-07-01  Alan Modra  <amodra@gmail.com>
 
 	* cp-demangle.c (d_compact_number): Avoid signed overflow.

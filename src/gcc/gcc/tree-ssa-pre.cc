@@ -910,6 +910,23 @@ prefer (pre_expr a, pre_expr b)
 		      p = psize;
 		    }
 		}
+	      /* When restrict info differs we have to pick the non-restricted
+		 variant if available.  */
+	      if (vroa->clique != vrob->clique
+		  || vroa->base != vrob->base)
+		{
+		  pre_expr prestrict = NULL;
+		  if (vroa->clique == 0)
+		    prestrict = a;
+		  else if (vrob->clique == 0)
+		    prestrict = b;
+		  else
+		    /* There's no conservative variant to pick.  */
+		    return NULL;
+		  if (p && p != prestrict)
+		    return NULL;
+		  p = prestrict;
+		}
 	    }
 	}
       /* Note we cannot leave it undecided because when having
@@ -3169,8 +3186,7 @@ create_expression_by_pieces (basic_block block, pre_expr expr,
 	      if ((halign & (halign - 1)) == 0
 		  && (hmisalign & ~(halign - 1)) == 0
 		  && (unsigned int)halign != 0)
-		set_ptr_info_alignment (get_ptr_info (forcedname),
-					halign, hmisalign);
+		set_ssa_name_alignment (forcedname, halign, hmisalign);
 	    }
 	  gimple_set_vuse (call, BB_LIVE_VOP_ON_EXIT (block));
 	  gimple_seq_add_stmt_without_update (&forced_stmts, call);
@@ -4693,7 +4709,7 @@ pass_pre::execute (function *fun)
   scev_initialize ();
   calculate_dominance_info (CDI_DOMINATORS);
 
-  run_rpo_vn (VN_WALK);
+  vn_driver *vn = new vn_driver (fun, true, false, true, VN_WALK);
 
   init_pre ();
 
@@ -4727,7 +4743,7 @@ pass_pre::execute (function *fun)
   statistics_counter_event (fun, "HOIST inserted", pre_stats.hoist_insert);
   statistics_counter_event (fun, "New PHIs", pre_stats.phis);
 
-  todo |= eliminate_with_rpo_vn (inserted_exprs);
+  todo |= vn->finalize (inserted_exprs);
 
   vn_valueize = NULL;
 
@@ -4761,7 +4777,7 @@ pass_pre::execute (function *fun)
      - mark TODO_cleanup_cfg when necessary.  */
   todo |= tail_merge_optimize (need_crit_edge_split);
 
-  free_rpo_vn ();
+  delete vn;
 
   /* Tail merging invalidates the virtual SSA web, together with
      cfg-cleanup opportunities exposed by PRE this will wreck the

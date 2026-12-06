@@ -24,6 +24,7 @@
 //===----------------------------------------------------------------------===//
 #include <cstdint>
 #include <deque>
+#include <limits>
 
 #include <llvm/Config/llvm-config.h>
 
@@ -101,6 +102,8 @@ const llvm::StringMap<llvm::Intrinsic::ID> LIBM_FUNCTIONS = {
     {"sincn", Intrinsic::not_intrinsic},
     {"cos", Intrinsic::cos},
     {"sin", Intrinsic::sin},
+    {"cospi", Intrinsic::not_intrinsic},
+    {"sinpi", Intrinsic::not_intrinsic},
 #if LLVM_VERSION_MAJOR >= 19
     {"tan", Intrinsic::tan},
     {"acos", Intrinsic::acos},
@@ -156,7 +159,9 @@ const llvm::StringMap<llvm::Intrinsic::ID> LIBM_FUNCTIONS = {
     {"logb", Intrinsic::not_intrinsic},
     {"pow", Intrinsic::pow},
     {"sqrt", Intrinsic::sqrt},
+    {"rsqrt", Intrinsic::not_intrinsic},
     {"cbrt", Intrinsic::not_intrinsic},
+    {"rcbrt", Intrinsic::not_intrinsic},
     {"hypot", Intrinsic::not_intrinsic},
 
     {"__mulsc3", Intrinsic::not_intrinsic},
@@ -182,7 +187,13 @@ const llvm::StringMap<llvm::Intrinsic::ID> LIBM_FUNCTIONS = {
     {"erf", Intrinsic::not_intrinsic},
     {"erfi", Intrinsic::not_intrinsic},
     {"erfc", Intrinsic::not_intrinsic},
+    {"erfcx", Intrinsic::not_intrinsic},
     {"erfinv", Intrinsic::not_intrinsic},
+    {"erfcinv", Intrinsic::not_intrinsic},
+    {"normcdf", Intrinsic::not_intrinsic},
+    {"normcdfinv", Intrinsic::not_intrinsic},
+    {"ncdf", Intrinsic::not_intrinsic},
+    {"ncdfinv", Intrinsic::not_intrinsic},
 
     {"__fd_sincos_1", Intrinsic::not_intrinsic},
     {"sincospi", Intrinsic::not_intrinsic},
@@ -655,7 +666,9 @@ FnTypeInfo::knownIntegralValues(llvm::Value *val, const DominatorTree &DT,
       if (inset0.size() == 1 || inset1.size() == 1) {
         for (auto val0 : inset0) {
           for (auto val1 : inset1) {
-            insert(val0 / val1);
+            if (val1 != 0 &&
+                !(val0 == std::numeric_limits<int64_t>::min() && val1 == -1))
+              insert(val0 / val1);
           }
         }
       }
@@ -877,6 +890,10 @@ void getConstantAnalysis(Constant *Val, TypeAnalyzer &TA,
       return;
     }
     if (CE->getOpcode() == Instruction::GetElementPtr) {
+      // Seed analysis[Val] before visiting so recursive getAnalysis(&gep)
+      // calls inside visitGEPOperator (e.g. for null-base or non-inbounds
+      // ConstantExpr GEPs) terminate instead of overflowing the stack.
+      analysis[Val];
       TA.visitGEPOperator(*cast<GEPOperator>(CE));
       return;
     }
@@ -1482,6 +1499,28 @@ void TypeAnalyzer::considerTBAA() {
         auto RegSize = (DL.getTypeSizeInBits(I.getType()) + 7) / 8;
         checkEnzymeTypeExtent(this, TT, RegSize, I, &I);
         updateAnalysis(&I, TT, &I);
+      }
+
+      // The frontend's type for the bytes a load or store accesses. Unlike the
+      // type of the memory behind the pointer's base, it does not depend on
+      // the accessed offset being within MaxTypeOffset.
+      if (isa<LoadInst>(I) || isa<StoreInst>(I)) {
+        if (auto MD = I.getMetadata("enzyme_truetype")) {
+          Value *Val = isa<LoadInst>(I) ? (Value *)&I : I.getOperand(0);
+          Value *Ptr = isa<LoadInst>(I) ? I.getOperand(0) : I.getOperand(1);
+          size_t Size = (DL.getTypeSizeInBits(Val->getType()) + 7) / 8;
+          TypeTree TT = TypeTree::fromTrueTypeMD(MD, Size, DL);
+          if (TT.isKnown()) {
+            // Only the accessed bytes of the memory are described: a type
+            // for "all offsets" of the value is one for those bytes alone.
+            TypeTree PT = TT;
+            if (TT[{-1}].isKnown())
+              PT = TT.ShiftIndices(DL, /*start*/ 0, Size, /*addOffset*/ 0);
+            PT |= TypeTree(BaseType::Pointer);
+            updateAnalysis(Ptr, PT.Only(-1, &I), &I);
+            updateAnalysis(Val, TT, &I);
+          }
+        }
       }
 
       if (CallBase *call = dyn_cast<CallBase>(&I)) {
@@ -2410,7 +2449,7 @@ void TypeAnalyzer::visitGEPOperator(GEPOperator &gep) {
       continue;
 
     int maxSize = -1;
-    if (firstIsZero) {
+    if (firstIsZero && gep.getNumIndices() > 1) {
       maxSize = DL.getTypeAllocSizeInBits(gep.getResultElementType()) / 8;
     }
 
@@ -2721,8 +2760,17 @@ void TypeAnalyzer::visitZExtInst(ZExtInst &I) {
     }
     updateAnalysis(&I, Result, &I);
   }
-  if (direction & UP) {
-    updateAnalysis(I.getOperand(0), getAnalysis(&I), &I);
+  // The Anything of an extended i1 is a statement about the result alone, so
+  // it must not replace what is known of the operand (e.g. a compare).
+  if ((direction & UP) && !I.getOperand(0)->getType()->isIntOrIntVectorTy(1)) {
+    // The result is wider than the operand, and only its low bytes are the
+    // operand's.
+    auto &DL = fntypeinfo.Function->getParent()->getDataLayout();
+    size_t inSize = (DL.getTypeSizeInBits(I.getOperand(0)->getType()) + 7) / 8;
+    updateAnalysis(
+        I.getOperand(0),
+        getAnalysis(&I).ShiftIndices(DL, /*off*/ 0, inSize, /*addOffset*/ 0),
+        &I);
   }
 }
 
@@ -3366,10 +3414,11 @@ void TypeAnalyzer::visitBinaryOperation(const DataLayout &dl, llvm::Type *T,
         std::string str;
         raw_string_ostream ss(str);
         ss << "Illegal updateAnalysis prev:" << LHS.str()
-           << " new: " << Data.str() << "\n";
-        ss << "val: " << *Args[0];
+           << " new: " << Data.str() << '\n';
+        if (Args[0])
+          ss << "val: " << *Args[0];
         ss << "origin: " << *origin;
-        CustomErrorHandler(str.c_str(), wrap(Args[0]),
+        CustomErrorHandler(str.c_str(), wrap(Args[0] ? Args[0] : origin),
                            ErrorType::IllegalTypeAnalysis, (void *)this,
                            wrap(origin), nullptr);
       }
@@ -3509,10 +3558,17 @@ void TypeAnalyzer::visitBinaryOperation(const DataLayout &dl, llvm::Type *T,
         } else if (auto CV = dyn_cast_or_null<ConstantVector>(Args[i])) {
           validXor = true;
           if (dl.getTypeSizeInBits(FT) !=
-              dl.getTypeSizeInBits(CV->getOperand(i)->getType()))
+              dl.getTypeSizeInBits(CV->getType()->getElementType()))
             continue;
-          for (size_t i = 0, end = CV->getNumOperands(); i < end; ++i) {
-            auto CI = dyn_cast<ConstantInt>(CV->getOperand(i))->getValue();
+          for (size_t laneIndex = 0, end = CV->getNumOperands();
+               laneIndex < end; ++laneIndex) {
+            auto *laneConstant =
+                dyn_cast<ConstantInt>(CV->getOperand(laneIndex));
+            if (!laneConstant) {
+              validXor = false;
+              break;
+            }
+            auto CI = laneConstant->getValue();
 
 #if LLVM_VERSION_MAJOR > 16
             if (CI.isZero())
@@ -3688,7 +3744,7 @@ void TypeAnalyzer::visitBinaryOperation(const DataLayout &dl, llvm::Type *T,
       } else if (Opcode == BinaryOperator::Xor) {
         for (int i = 0; i < 2; ++i) {
           Type *FT;
-          if (!(FT = (i == 0 ? RHS : LHS).allFloat(Args[1 - i], dl)))
+          if (!(FT = (i == 0 ? RHS : LHS).allFloat(T, dl)))
             continue;
           // If ^ against 0b10000000000, the result is a float
           bool validXor = containsOnlyAtMostTopBit(Args[i], FT, dl);
@@ -3699,7 +3755,7 @@ void TypeAnalyzer::visitBinaryOperation(const DataLayout &dl, llvm::Type *T,
       } else if (Opcode == BinaryOperator::Or) {
         for (int i = 0; i < 2; ++i) {
           Type *FT;
-          if (!(FT = (i == 0 ? RHS : LHS).allFloat(Args[1 - i], dl)))
+          if (!(FT = (i == 0 ? RHS : LHS).allFloat(T, dl)))
             continue;
           // If & against 0b10000000000, the result is a float
           bool validXor = false;
@@ -3742,10 +3798,17 @@ void TypeAnalyzer::visitBinaryOperation(const DataLayout &dl, llvm::Type *T,
           } else if (auto CV = dyn_cast_or_null<ConstantVector>(Args[i])) {
             validXor = true;
             if (dl.getTypeSizeInBits(FT) !=
-                dl.getTypeSizeInBits(CV->getOperand(i)->getType()))
+                dl.getTypeSizeInBits(CV->getType()->getElementType()))
               continue;
-            for (size_t i = 0, end = CV->getNumOperands(); i < end; ++i) {
-              auto CI = dyn_cast<ConstantInt>(CV->getOperand(i))->getValue();
+            for (size_t laneIndex = 0, end = CV->getNumOperands();
+                 laneIndex < end; ++laneIndex) {
+              auto *laneConstant =
+                  dyn_cast<ConstantInt>(CV->getOperand(laneIndex));
+              if (!laneConstant) {
+                validXor = false;
+                break;
+              }
+              auto CI = laneConstant->getValue();
 #if LLVM_VERSION_MAJOR > 16
               if (CI.isZero())
 #else
@@ -4346,6 +4409,12 @@ void TypeAnalyzer::visitIntrinsicInst(llvm::IntrinsicInst &I) {
   case Intrinsic::nearbyint:
   case Intrinsic::round:
   case Intrinsic::sqrt:
+  case Intrinsic::nvvm_rsqrt_approx_f:
+  case Intrinsic::nvvm_rsqrt_approx_d:
+  case Intrinsic::nvvm_rsqrt_approx_ftz_f:
+#if LLVM_VERSION_MAJOR >= 19
+  case Intrinsic::nvvm_rsqrt_approx_ftz_d:
+#endif
 #if LLVM_VERSION_MAJOR >= 21
   case Intrinsic::nvvm_fabs:
   case Intrinsic::nvvm_fabs_ftz:
@@ -5904,6 +5973,65 @@ void TypeAnalyzer::visitCallBase(CallBase &call) {
                        fortranDescriptorTree(call.getOperand(i), DL), &call);
       }
       return;
+    }
+
+    // CHARACTER arguments of the LLVM flang I/O runtime (see
+    // flang/Runtime/io-api.h): a pointer followed by its length, for internal
+    // units, formats, file names, specifier values and ASCII items. The
+    // memory they point to holds characters, i.e. integers.
+    if (startsWith(funcName, "_FortranAio")) {
+      SmallVector<unsigned, 2> charArgs;
+      StringRef io = funcName.substr(strlen("_FortranAio"));
+      if (io == "BeginInternalListOutput" || io == "BeginInternalListInput" ||
+          io == "BeginExternalFormattedOutput" ||
+          io == "BeginExternalFormattedInput" || io == "BeginInquireFile")
+        charArgs = {0};
+      else if (io == "BeginInternalFormattedOutput" ||
+               io == "BeginInternalFormattedInput")
+        charArgs = {0, 2};
+      else if (io == "OutputAscii" || io == "InputAscii" ||
+               io == "OutputCharacter" || io == "InputCharacter" ||
+               (startsWith(io, "Set") && call.arg_size() == 3))
+        charArgs = {1};
+      bool known = !charArgs.empty();
+      for (unsigned i : charArgs) {
+        if (i + 1 >= call.arg_size() ||
+            !call.getOperand(i)->getType()->isPointerTy() ||
+            !call.getOperand(i + 1)->getType()->isIntegerTy()) {
+          known = false;
+          break;
+        }
+      }
+      if (known) {
+        // The bytes per character: OutputCharacter and InputCharacter take
+        // the kind as their last argument, the others are default kind.
+        uint64_t kind = 1;
+        if (io == "OutputCharacter" || io == "InputCharacter") {
+          auto *ckind = call.arg_size() > 3
+                            ? dyn_cast<ConstantInt>(call.getOperand(3))
+                            : nullptr;
+          kind = ckind ? ckind->getLimitedValue() : 0;
+        }
+        for (unsigned i : charArgs) {
+          // Only the characters are typed: a CHARACTER item may be a
+          // component at the start of a derived type with other components
+          // (e.g. pointers) behind it. A length or kind that is not a
+          // constant types just the pointer.
+          TypeTree chars;
+          chars.insert({-1}, BaseType::Pointer);
+          if (auto *len = dyn_cast<ConstantInt>(call.getOperand(i + 1))) {
+            uint64_t n =
+                std::min(len->getLimitedValue(), (uint64_t)MaxTypeOffset) *
+                kind;
+            for (uint64_t b = 0; b < n && b < (uint64_t)MaxTypeOffset; b++)
+              chars.insert({-1, (int)b}, BaseType::Integer);
+          }
+          updateAnalysis(call.getOperand(i), chars, &call);
+          updateAnalysis(call.getOperand(i + 1),
+                         TypeTree(BaseType::Integer).Only(-1, &call), &call);
+        }
+        return;
+      }
     }
 
     if (funcName == "memcpy" || funcName == "memmove") {

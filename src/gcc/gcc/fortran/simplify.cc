@@ -5032,6 +5032,18 @@ gfc_simplify_len (gfc_expr *e, gfc_expr *kind)
   if (k == -1)
     return &gfc_bad_expr;
 
+  /* Catch parameterized strings of nested PDTs and let the expansion occur
+     downstream in trans-array.cc(structure_alloc_comps).  */
+  if (e->expr_type == EXPR_VARIABLE && IS_PDT (e->symtree->n.sym)
+      && !e->param_list && e->ref)
+    {
+      gfc_ref *r = e->ref;
+      for (; r; r = r->next)
+	if (r->type == REF_COMPONENT
+	    && (IS_PDT (r->u.c.component) || IS_CLASS_PDT (r->u.c.component)))
+	  return NULL;
+    }
+
   if (e->expr_type == EXPR_CONSTANT
       || substring_has_constant_len (e))
     {
@@ -5060,35 +5072,67 @@ gfc_simplify_len (gfc_expr *e, gfc_expr *kind)
 	   component the last _data ref needs to be stripped and a ref to the
 	   _len component added.  */
 	return gfc_get_len_component (e->symtree->n.sym->assoc->target, k);
-      else if (e->symtree->n.sym->ts.type == BT_DERIVED
-	       && e->ref && e->ref->type == REF_COMPONENT
-	       && e->ref->u.c.component->attr.pdt_string
-	       && e->ref->u.c.component->ts.type == BT_CHARACTER
-	       && e->ref->u.c.component->ts.u.cl->length)
+      else if (gfc_expr_attr (e).pdt_string
+	       && e->ts.u.cl->length->expr_type == EXPR_VARIABLE)
 	{
+	  const char *name = e->ts.u.cl->length->symtree->name;
 	  if (gfc_init_expr_flag)
 	    {
 	      gfc_expr* tmp;
 	      tmp = gfc_pdt_find_component_copy_initializer (e->symtree->n.sym,
-							     e->ref->u.c
-							     .component->ts.u.cl
-							     ->length->symtree
-							     ->name);
+							     name);
 	      if (tmp)
 		return tmp;
 	    }
 	  else
 	    {
+	      /* Replace the string component and what follows it by the
+		 LEN parameter, keeping the array reference of the base,
+		 which resolution makes scalar.  */
 	      gfc_expr *len_expr = gfc_copy_expr (e);
-	      gfc_free_ref_list (len_expr->ref);
-	      len_expr->ref = NULL;
-	      gfc_find_component (len_expr->symtree->n.sym->ts.u.derived, e->ref
-				  ->u.c.component->ts.u.cl->length->symtree
-				  ->name,
-				  false, true, &len_expr->ref);
-	      len_expr->ts = len_expr->ref->u.c.component->ts;
+	      gfc_ref **ref = &len_expr->ref;
+	      while (*ref && (*ref)->type == REF_ARRAY)
+		ref = &(*ref)->next;
+	      gfc_free_ref_list (*ref);
+	      *ref = NULL;
+	      gfc_find_component (len_expr->symtree->n.sym->ts.u.derived,
+				  name, false, true, ref);
+	      len_expr->ts = (*ref)->u.c.component->ts;
+	      gfc_free_shape (&len_expr->shape, len_expr->rank);
+	      if (!gfc_resolve_ref (len_expr))
+		{
+		  gfc_free_expr (len_expr);
+		  return NULL;
+		}
+	      gfc_expression_rank (len_expr);
+	      if (len_expr->ts.kind != k)
+		{
+		  gfc_typespec ts;
+		  gfc_clear_ts (&ts);
+		  ts.type = BT_INTEGER;
+		  ts.kind = k;
+		  gfc_convert_type_warn (len_expr, &ts, 2, 0);
+		}
 	      return len_expr;
 	    }
+	}
+      else if (gfc_expr_attr (e).pdt_string)
+	{
+	  gfc_actual_arglist *parms;
+	  gfc_expr *len_expr;
+
+	  len_expr = gfc_copy_expr (e->ts.u.cl->length);
+	  parms = e->param_list ? e->param_list :
+				  e->symtree->n.sym->param_list;
+	  if (parms)
+	    gfc_insert_parameter_exprs (len_expr, parms);
+
+	  if (e->ts.u.cl->length->expr_type != EXPR_VARIABLE
+	      && gfc_simplify_expr (len_expr, 0)
+	      && gfc_is_constant_expr (len_expr))
+	    return len_expr;
+
+	  gfc_free_expr (len_expr);
 	}
     }
   else if (e->expr_type == EXPR_ARRAY && e->ts.type == BT_CHARACTER
@@ -7389,7 +7433,9 @@ gfc_simplify_is_contiguous (gfc_expr *array)
   if (gfc_is_simply_contiguous (array, false, true))
     return gfc_get_logical_expr (gfc_default_logical_kind, &array->where, 1);
 
-  if (gfc_is_not_contiguous (array))
+  /* F2023 8.5.7 does not make a section with a vector subscript
+     contiguous, so say it is not.  */
+  if (gfc_is_not_contiguous (array) || gfc_has_vector_subscript (array))
     return gfc_get_logical_expr (gfc_default_logical_kind, &array->where, 0);
 
   return NULL;
@@ -9087,7 +9133,6 @@ gfc_simplify_transfer (gfc_expr *source, gfc_expr *mold, gfc_expr *size)
   size_t source_size;
   size_t result_size;
   size_t buffer_size;
-  mpz_t tmp;
   unsigned char *buffer;
   size_t result_length;
 
@@ -9104,12 +9149,33 @@ gfc_simplify_transfer (gfc_expr *source, gfc_expr *mold, gfc_expr *size)
     return NULL;
 
   /* Calculate the size of the source.  */
-  if (source->expr_type == EXPR_ARRAY && !gfc_array_size (source, &tmp))
-    gfc_internal_error ("Failure getting length of a constant array.");
+  if (source->expr_type == EXPR_ARRAY)
+    {
+      mpz_t tmp;
 
-  /* Create an empty new expression with the appropriate characteristics.  */
-  result = gfc_get_constant_expr (mold->ts.type, mold->ts.kind,
-				  &source->where);
+      if (!gfc_array_size (source, &tmp))
+	gfc_internal_error ("Failure getting length of a constant array.");
+      mpz_clear (tmp);
+    }
+
+  /* Set the number of elements in the result, and determine its size.  */
+
+  if (mold->expr_type == EXPR_ARRAY || mold->rank || size)
+    {
+      result = gfc_get_array_expr (mold->ts.type, mold->ts.kind,
+				   &source->where);
+      result->rank = 1;
+      result->shape = gfc_get_shape (1);
+      mpz_init_set_ui (result->shape[0], result_length);
+    }
+  else
+    {
+      /* Create an empty expression with the appropriate characteristics.  */
+      result = gfc_get_constant_expr (mold->ts.type, mold->ts.kind,
+				      &source->where);
+      result->rank = 0;
+    }
+
   result->ts = mold->ts;
 
   mold_element = (mold->expr_type == EXPR_ARRAY && mold->value.constructor)
@@ -9132,18 +9198,6 @@ gfc_simplify_transfer (gfc_expr *source, gfc_expr *mold, gfc_expr *size)
 	  gfc_get_int_expr (gfc_charlen_int_kind, NULL,
 			    mold_element->value.character.length);
     }
-
-  /* Set the number of elements in the result, and determine its size.  */
-
-  if (mold->expr_type == EXPR_ARRAY || mold->rank || size)
-    {
-      result->expr_type = EXPR_ARRAY;
-      result->rank = 1;
-      result->shape = gfc_get_shape (1);
-      mpz_init_set_ui (result->shape[0], result_length);
-    }
-  else
-    result->rank = 0;
 
   /* Allocate the buffer to store the binary version of the source.  */
   buffer_size = MAX (source_size, result_size);

@@ -1262,10 +1262,14 @@ USE({SPC}FOR)?		{ return USE; }
 			  //  the literal except as the rightmost character."
 			  size_t len = strlen(s);
 			  assert(len);
-			  if( s[--len] == '.' ) {
-			    s[len] = '\0';
+			  if( s[len - 1] == '.' ) {
+			    s[--len] = '\0';
 			    myless(len);
 			  }
+                          if( ! is_numeric_literal(len, s) ) {
+                            ydflval.string = yylval.string = s;
+                            return NAME;
+                          }
 			  numstr_of(s); free(s);
 			  return NUMSTR;
 			}
@@ -2797,6 +2801,7 @@ BASIS		{ yy_push_state(basis); return BASIS; }
   ^[ ]*[$]{OBLANK}SET({SPC}CONSTANT)? {
 				  dialect_ok(yylloc, MfCdfDollar, yytext);
 				  PUSH_CDF_STATE; return CDF_DEFINE; }
+  ^[ ]*[#]DEFLIT		{ PUSH_CDF_STATE; return CDF_DEFINE; }
   ^[ ]*[$]{OBLANK}DISPLAY 	{ dialect_ok(yylloc, MfCdfDollar, yytext);
 				  PUSH_CDF_STATE; return CDF_DISPLAY; }
 
@@ -2914,7 +2919,12 @@ BASIS		{ yy_push_state(basis); return BASIS; }
   <<EOF>> 	{
 		    error_msg(yylloc, "syntax error: unterminated string %<%s%>",
 			     tmpstring);
-		    return NO_CONDITION;
+                    // No token remains to recover from at physical EOF.
+                    // Leave the quote state so subsequent requests cannot
+                    // report the same unterminated literal indefinitely.
+                    tmpstring = NULL;
+                    yy_pop_state();
+                    return YYEOF;
 		}
 }
 

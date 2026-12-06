@@ -59,6 +59,7 @@
 #include <stdbool.h>
 #include <stdlib.h>
 #include <stdarg.h>
+#include <limits.h>
 
 /* Needed for memset in priority_queue.c.  */
 #if _LIBGOMP_CHECKING_
@@ -152,7 +153,7 @@ team_malloc (size_t size)
 static inline void * __attribute__((malloc))
 team_malloc_cleared (size_t size)
 {
-  char *result = team_malloc (size);
+  void *result = team_malloc (size);
 
   /* Clear the allocated memory.  */
   __builtin_memset (result, 0, size);
@@ -200,9 +201,56 @@ extern void gomp_vfatal (const char *, va_list)
 extern void gomp_fatal (const char *, ...)
 	__attribute__ ((noreturn, format (printf, 1, 2)));
 
+#if _LIBGOMP_CHECKING_
+#define gomp_assert(EXPR, MSG, ...)					       \
+  do									       \
+    {									       \
+      if (!(EXPR))							       \
+	gomp_fatal ("%s:%d " MSG, __FILE__, __LINE__, ##__VA_ARGS__);	       \
+    }									       \
+  while (0)
+#else
+#define gomp_assert(...)						       \
+  do									       \
+    {									       \
+    }									       \
+  while (0)
+#endif
+
 struct gomp_task;
 struct gomp_taskgroup;
 struct htab;
+
+struct gomp_barrier_extra_alloc_needs
+{
+  size_t size;
+  size_t align;
+};
+
+enum gomp_barrier_type
+{
+  GOMP_TREE_BARRIER,
+  GOMP_FLAT_BARRIER,
+  GOMP_CENTRALIZED_BARRIER,
+  GOMP_BARRIER_BY_SPINCOUNT
+};
+extern enum gomp_barrier_type gomp_barrier_request;
+extern enum gomp_barrier_type gomp_forkjoin_barrier_request;
+
+extern unsigned long long gomp_spin_count_var, gomp_throttled_spin_count_var;
+extern unsigned long gomp_available_cpus, gomp_managed_threads;
+
+static inline unsigned long long
+spin_count ()
+{
+  unsigned long long count = gomp_spin_count_var;
+  if (__builtin_expect (__atomic_load_n (&gomp_managed_threads,
+					 MEMMODEL_RELAXED)
+			  > gomp_available_cpus,
+			0))
+    count = gomp_throttled_spin_count_var;
+  return count;
+}
 
 #include "priority_queue.h"
 #include "sem.h"
@@ -458,7 +506,7 @@ struct gomp_team_state
 
 struct target_mem_desc;
 
-enum gomp_icvs
+enum gomp_icvs : uint8_t
 {
    GOMP_ICV_NTEAMS = 1,
    GOMP_ICV_SCHEDULE = 2,
@@ -603,11 +651,10 @@ extern struct gomp_task_icv gomp_global_icv;
 #ifndef HAVE_SYNC_BUILTINS
 extern gomp_mutex_t gomp_managed_threads_lock;
 #endif
+/* Included here for the variables.  */
 extern bool gomp_cancel_var;
 extern enum gomp_target_offload_t gomp_target_offload_var;
 extern int gomp_max_task_priority_var;
-extern unsigned long long gomp_spin_count_var, gomp_throttled_spin_count_var;
-extern unsigned long gomp_available_cpus, gomp_managed_threads;
 extern unsigned long *gomp_nthreads_var_list, gomp_nthreads_var_list_len;
 extern char *gomp_bind_var_list;
 extern unsigned long gomp_bind_var_list_len;
@@ -894,7 +941,28 @@ struct gomp_team
 #ifdef __AMDGCN__
   /* Used on AMD GCN to inform threads how to launch in a team.  */
   struct gomp_thread_start_data thr_start_data;
+#elif LIBGOMP_USE_PTHREADS
+  /* Cache to help initialise each secondary threads `task` when re-using a
+     team very many times.  This allows each secondary thread to perform the
+     re-initialisation instead of having the primary thread need to perform
+     that initialisation.  */
+  struct thread_init {
+    struct gomp_task_icv task_icv_init;
+    struct gomp_task *task_parent_init;
+    struct gomp_taskgroup *task_taskgroup;
+    uintptr_t def_allocator;
+    unsigned int num_teams;
+    unsigned int team_num;
+    void (*fn) (void *data);
+    void *data;
+  } ti;
+  struct prev_place_vars {
+    unsigned int place_partition_off;
+    unsigned int place_partition_len;
+    char bind;
+  } ppv;
 #endif
+  bool reused;
 
   /* This array contains structures for implicit tasks.  */
   struct gomp_task implicit_task[];
@@ -908,6 +976,7 @@ struct gomp_thread
   /* This is the function that the thread should run upon launch.  */
   void (*fn) (void *data);
   void *data;
+  bool exit;
 
 #ifdef __AMDGCN__
   /* And these are the parameters it should set.  */
@@ -970,6 +1039,7 @@ struct gomp_thread_pool
 
   /* This barrier holds and releases threads waiting in thread pools.  */
   gomp_simple_barrier_t threads_dock;
+  gomp_barrier_t *prev_barrier;
 };
 
 enum gomp_cancel_kind
@@ -1020,7 +1090,7 @@ static inline struct gomp_thread *gomp_thread (void)
 extern pthread_key_t gomp_tls_key;
 static inline struct gomp_thread *gomp_thread (void)
 {
-  return pthread_getspecific (gomp_tls_key);
+  return (struct gomp_thread *) pthread_getspecific (gomp_tls_key);
 }
 #endif
 
@@ -1076,7 +1146,8 @@ extern void gomp_display_string (char *, size_t, size_t *, const char *,
 #ifdef LIBGOMP_USE_PTHREADS
 typedef pthread_t gomp_thread_handle;
 #else
-typedef struct {} gomp_thread_handle;
+/* Placeholder; not meaningful for '!LIBGOMP_USE_PTHREADS'.  */
+typedef int gomp_thread_handle;
 #endif
 extern size_t gomp_display_affinity (char *, size_t, const char *,
 				     gomp_thread_handle,
@@ -1143,7 +1214,8 @@ extern unsigned gomp_dynamic_max_threads (void);
 extern void gomp_init_task (struct gomp_task *, struct gomp_task *,
 			    struct gomp_task_icv *);
 extern void gomp_end_task (void);
-extern void gomp_barrier_handle_tasks (gomp_barrier_state_t);
+extern void gomp_barrier_handle_tasks (gomp_barrier_state_t, gomp_barrier_t *,
+				       unsigned);
 extern void gomp_task_maybe_wait_for_dependencies (void **);
 extern bool gomp_create_target_task (struct gomp_device_descr *,
 				     void (*) (void *), size_t, void **,
@@ -1460,6 +1532,7 @@ struct gomp_device_descr
   __typeof (GOMP_OFFLOAD_get_numa_node) *get_numa_node_func;
   __typeof (GOMP_OFFLOAD_supported_teams_dim) *supported_teams_dim_func;
   __typeof (GOMP_OFFLOAD_supported_threads_dim) *supported_threads_dim_func;
+  __typeof (GOMP_OFFLOAD_get_gprivate_limit) *get_gprivate_limit_func;
   __typeof (GOMP_OFFLOAD_get_caps) *get_caps_func;
   __typeof (GOMP_OFFLOAD_get_dev_caps) *get_dev_caps_func;
   __typeof (GOMP_OFFLOAD_get_type) *get_type_func;
@@ -1523,7 +1596,8 @@ struct gomp_device_descr
    ALLOC. */
 #define gomp_offload_session_new(devicep, alloc)		\
   ({								\
-    void *session = alloc (devicep->session.size);	\
+    struct gomp_offload_session *session			\
+      = (struct gomp_offload_session *) alloc (devicep->session.size); \
     devicep->session.start_func (session, devicep->target_id);	\
     session;							\
   })
@@ -1742,7 +1816,7 @@ gomp_thread_to_pthread_t (struct gomp_thread *thr)
 static inline gomp_thread_handle
 gomp_thread_self (void)
 {
-  return (gomp_thread_handle) {};
+  return 0;
 }
 
 static inline gomp_thread_handle

@@ -89,6 +89,13 @@
       integer omp_event_handle_kind
       integer omp_interop_kind, omp_interop_fr_kind
       integer omp_interop_property_kind, omp_interop_rc_kind
+
+      integer omp_access_kind
+      parameter (omp_access_kind = 4)
+      integer (omp_access_kind) omp_access_cgroup
+      integer (omp_access_kind) omp_access_pteam
+      parameter (omp_access_cgroup = 0)
+      parameter (omp_access_pteam = 1)
       integer omp_control_tool_kind
       integer omp_control_tool_result_kind
       parameter (omp_allocator_handle_kind = @INTPTR_T_KIND@)
@@ -185,12 +192,14 @@
       integer (omp_memspace_handle_kind) omp_const_mem_space
       integer (omp_memspace_handle_kind) omp_high_bw_mem_space
       integer (omp_memspace_handle_kind) omp_low_lat_mem_space
+      integer (omp_memspace_handle_kind) omp_cgroup_mem_space
       integer (omp_memspace_handle_kind) ompx_gnu_managed_mem_space
       parameter (omp_default_mem_space = 0)
       parameter (omp_large_cap_mem_space = 1)
       parameter (omp_const_mem_space = 2)
       parameter (omp_high_bw_mem_space = 3)
       parameter (omp_low_lat_mem_space = 4)
+      parameter (omp_cgroup_mem_space = 5)
       parameter (ompx_gnu_managed_mem_space = 200)
       integer omp_initial_device, omp_invalid_device, omp_default_device
       parameter (omp_initial_device = -1)
@@ -365,12 +374,30 @@
       end interface
 
       interface
+!       Use bind(C) for simplicity; will fail with default-kind-8 integer
+        function omp_get_device_teams_thread_limit (device_num) bind(C)
+          use iso_c_binding, only: c_int
+          integer (c_int), value :: device_num
+          integer (c_int) :: omp_get_device_teams_thread_limit
+        end function omp_get_device_teams_thread_limit
+      end interface
+
+      interface
 !       Implementation choice: bind(C) and no default-kind-8 integer
         function omp_get_num_teams_dim (dim) bind(C)
           use, intrinsic :: iso_c_binding, only : c_int
           integer (c_int) :: omp_get_num_teams_dim
           integer (c_int), value :: dim
         end function omp_get_num_teams_dim
+      end interface
+
+      interface
+!       Use bind(C) for simplicity; will fail with default-kind-8 integer
+        function omp_get_device_num_teams (device_num) bind(C)
+          use iso_c_binding, only: c_int
+          integer (c_int), value :: device_num
+          integer (c_int) :: omp_get_device_num_teams
+        end function omp_get_device_num_teams
       end interface
 
       interface
@@ -396,6 +423,24 @@
       external omp_set_num_teams, omp_set_teams_thread_limit
       external omp_get_max_teams, omp_get_teams_thread_limit
       integer(4) omp_get_max_teams, omp_get_teams_thread_limit
+
+      interface
+!       Use bind(C) for simplicity; will fail with default-kind-8 integer
+        subroutine omp_set_device_num_teams (num_teams, device_num)             &
+     &      bind(C)
+          use iso_c_binding, only: c_int
+          integer (c_int), value, intent (in) :: num_teams, device_num
+        end subroutine omp_set_device_num_teams
+      end interface
+
+      interface
+!       Use bind(C) for simplicity; will fail with default-kind-8 integer
+        subroutine omp_set_device_teams_thread_limit (thread_limit,             &
+     &      device_num) bind(C)
+          use iso_c_binding, only: c_int
+          integer (c_int), value, intent (in) :: thread_limit,device_num
+        end subroutine omp_set_device_teams_thread_limit
+      end interface
 
       external omp_fulfill_event
 
@@ -771,6 +816,15 @@
         end function omp_get_supported_threads_dim
       end interface
 
+      interface
+        integer (kind=c_size_t) function omp_get_gprivate_limit (               &
+     &      device_num, access_group)
+          use, intrinsic :: iso_c_binding, only : c_size_t, c_int
+          import :: omp_access_kind
+          integer (kind=c_int), value :: device_num
+          integer (kind=omp_access_kind),value,optional :: access_group
+        end function omp_get_gprivate_limit
+      end interface
 
       interface
 !       This function only supports integer(4) for simplicity.

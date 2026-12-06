@@ -122,7 +122,8 @@ to a computed goto.  To avoid @math{O(N^2)} behavior in a number of
 passes, GCC factors computed gotos early in the compilation process,
 and unfactors them as late as possible.  Only computed jumps at the
 end of a basic blocks with no more than @code{max-goto-duplication-insns} are
-unfactored.
+unfactored.  With @option{-fduplicate-switch-dispatch}, the same limit applies
+to switch dispatches.
 
 @paindex max-delay-slot-insn-search
 @item max-delay-slot-insn-search
@@ -1889,6 +1890,11 @@ the value as unknown.
 The maximum number of infeasible edges to reject before declaring
 a diagnostic as infeasible.
 
+@paindex analyzer-max-macro-alias-depth
+@item analyzer-max-macro-alias-depth
+The maximum number of macro aliases to follow when resolving named constants
+in the analyzer.
+
 @paindex gimple-fe-computed-hot-bb-threshold
 @item gimple-fe-computed-hot-bb-threshold
 The number of executions of a basic block that is considered hot.
@@ -2083,7 +2089,9 @@ rates into account when deciding whether a loop should be vectorized
 using SVE, vectorized using Advanced SIMD, or not vectorized at all.
 If this parameter is set to @var{n}, GCC does not use this heuristic
 for loops that are known to execute in fewer than @var{n} Advanced
-SIMD iterations.
+SIMD iterations.  For such loops, GCC also ignores the latency of
+dot-product reductions when deciding how much to unroll the vectorized
+loop.
 
 @paindex aarch64-vect-unroll-limit
 @item aarch64-vect-unroll-limit

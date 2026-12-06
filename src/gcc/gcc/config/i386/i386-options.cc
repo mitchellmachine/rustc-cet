@@ -276,7 +276,8 @@ static struct ix86_target_opts isa2_opts[] =
   { "-mamx-movrs",	OPTION_MASK_ISA2_AMX_MOVRS },
   { "-mavx512bmm",	OPTION_MASK_ISA2_AVX512BMM },
   { "-mavx10v2aux",	OPTION_MASK_ISA2_AVX10V2AUX },
-  { "-macev1",		OPTION_MASK_ISA2_ACEV1 }
+  { "-macev1",		OPTION_MASK_ISA2_ACEV1 },
+  { "-mavx10v1aux",	OPTION_MASK_ISA2_AVX10V1AUX }
 };
 static struct ix86_target_opts isa_opts[] =
 {
@@ -718,14 +719,11 @@ ix86_function_specific_save (struct cl_target_option *ptr,
   ptr->x_ix86_arch_string = opts->x_ix86_arch_string;
   ptr->x_ix86_tune_string = opts->x_ix86_tune_string;
   ptr->x_ix86_asm_dialect = opts->x_ix86_asm_dialect;
-  ptr->x_ix86_branch_cost = opts->x_ix86_branch_cost;
   ptr->x_ix86_dump_tunes = opts->x_ix86_dump_tunes;
-  ptr->x_ix86_force_align_arg_pointer = opts->x_ix86_force_align_arg_pointer;
   ptr->x_ix86_force_drap = opts->x_ix86_force_drap;
   ptr->x_ix86_recip_name = opts->x_ix86_recip_name;
   ptr->x_ix86_section_threshold = opts->x_ix86_section_threshold;
   ptr->x_ix86_sse2avx = opts->x_ix86_sse2avx;
-  ptr->x_ix86_stack_protector_guard = opts->x_ix86_stack_protector_guard;
   ptr->x_ix86_stringop_alg = opts->x_ix86_stringop_alg;
   ptr->x_ix86_tls_dialect = opts->x_ix86_tls_dialect;
   ptr->x_ix86_tune_ctrl_string = opts->x_ix86_tune_ctrl_string;
@@ -867,14 +865,11 @@ ix86_function_specific_restore (struct gcc_options *opts,
   opts->x_ix86_arch_string = ptr->x_ix86_arch_string;
   opts->x_ix86_tune_string = ptr->x_ix86_tune_string;
   opts->x_ix86_asm_dialect = ptr->x_ix86_asm_dialect;
-  opts->x_ix86_branch_cost = ptr->x_ix86_branch_cost;
   opts->x_ix86_dump_tunes = ptr->x_ix86_dump_tunes;
-  opts->x_ix86_force_align_arg_pointer = ptr->x_ix86_force_align_arg_pointer;
   opts->x_ix86_force_drap = ptr->x_ix86_force_drap;
   opts->x_ix86_recip_name = ptr->x_ix86_recip_name;
   opts->x_ix86_section_threshold = ptr->x_ix86_section_threshold;
   opts->x_ix86_sse2avx = ptr->x_ix86_sse2avx;
-  opts->x_ix86_stack_protector_guard = ptr->x_ix86_stack_protector_guard;
   opts->x_ix86_stringop_alg = ptr->x_ix86_stringop_alg;
   opts->x_ix86_tls_dialect = ptr->x_ix86_tls_dialect;
   opts->x_ix86_tune_ctrl_string = ptr->x_ix86_tune_ctrl_string;
@@ -1143,6 +1138,7 @@ ix86_valid_target_attribute_inner_p (tree fndecl, tree args, char *p_strings[],
     IX86_ATTR_ISA ("avx512bmm", OPT_mavx512bmm),
     IX86_ATTR_ISA ("avx10v2aux", OPT_mavx10v2aux),
     IX86_ATTR_ISA ("acev1", OPT_macev1),
+    IX86_ATTR_ISA ("avx10v1aux", OPT_mavx10v1aux),
 
     /* enum options */
     IX86_ATTR_ENUM ("fpmath=",	OPT_mfpmath_),
@@ -2833,6 +2829,10 @@ ix86_option_override_internal (bool main_args_p,
 
       case ix86_veclibabi_type_aocl:
 	ix86_veclib_handler = &ix86_veclibabi_aocl;
+	break;
+
+      case ix86_veclibabi_type_hvml:
+	ix86_veclib_handler = &ix86_veclibabi_hvml;
 	break;
 
       default:
