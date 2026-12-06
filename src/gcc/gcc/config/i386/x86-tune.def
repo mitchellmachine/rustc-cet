@@ -362,6 +362,12 @@ DEF_TUNE (X86_TUNE_USE_BT, "use_bt",
 	  | m_AMD_MULTIPLE | m_ZHAOXIN | m_GOLDMONT | m_GOLDMONT_PLUS
 	  | m_TREMONT | m_CORE_HYBRID | m_CORE_ATOM | m_C86_4G | m_GENERIC)
 
+/* X86_TUNE_AVOID_FALSE_DEP_FOR_BSR: Avoid false dependency for bsr
+   (and bsf when tzcnt is not used) instructions.  */
+DEF_TUNE (X86_TUNE_AVOID_FALSE_DEP_FOR_BSR, "avoid_false_dep_for_bsr",
+	  m_NEHALEM | m_SANDYBRIDGE | m_CORE_AVX2 | m_TREMONT | m_CORE_HYBRID
+	  | m_CORE_ATOM | m_ZNVER4 | m_ZNVER5 | m_ZNVER6 | m_GENERIC)
+
 /* X86_TUNE_AVOID_FALSE_DEP_FOR_BMI: Avoid false dependency
    for bit-manipulation instructions.  */
 DEF_TUNE (X86_TUNE_AVOID_FALSE_DEP_FOR_BMI, "avoid_false_dep_for_bmi",
@@ -378,6 +384,14 @@ DEF_TUNE (X86_TUNE_AVOID_FALSE_DEP_FOR_TZCNT, "avoid_false_dep_for_tzcnt",
    for blsi, blsr and blsmsk instructions.  */
 DEF_TUNE (X86_TUNE_AVOID_FALSE_DEP_FOR_BLS, "avoid_false_dep_for_bls",
 	  m_ZNVER5)
+
+/* X86_TUNE_AVOID_FALSE_DEP_FOR_XCHG: Avoid xchg reg,reg.  Each result of
+   a register swap really depends on only one of the inputs, but xchg
+   reg,reg makes both results wait for both inputs, so a swap can delay
+   the half whose input was ready early.  Emit the swap as three moves
+   through a free scratch register instead.  */
+DEF_TUNE (X86_TUNE_AVOID_FALSE_DEP_FOR_XCHG, "avoid_false_dep_for_xchg",
+	  m_CORE_ALL | m_CORE_HYBRID)
 
 /* X86_TUNE_ADJUST_UNROLL: This enables adjusting the unroll factor based
    on hardware capabilities. Bdver3 hardware has a loop buffer which makes

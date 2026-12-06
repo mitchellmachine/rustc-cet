@@ -203,6 +203,8 @@
 ;; otherwise handled by altivec (v2df, v2di, ti)
 (define_mode_iterator VM [V4SI
 			  V8HI
+			  V8BF
+			  V8HF
 			  V16QI
 			  V4SF
 			  V2DF
@@ -215,6 +217,8 @@
 ;; Like VM, except don't do TImode
 (define_mode_iterator VM2 [V4SI
 			   V8HI
+			   V8BF
+			   V8HF
 			   V16QI
 			   V4SF
 			   V2DF
@@ -234,18 +238,38 @@
 			       V1TI
 			       TI])
 
-(define_mode_attr VI_char [(V2DI "d") (V4SI "w") (V8HI "h") (V16QI "b")])
-(define_mode_attr VI_scalar [(V2DI "DI") (V4SI "SI") (V8HI "HI") (V16QI "QI")])
+(define_mode_attr VI_char [(V2DI "d")
+			   (V4SI "w")
+			   (V8HI "h")
+			   (V8BF "h")
+			   (V8HF "h")
+			   (V16QI "b")])
+(define_mode_attr VI_scalar [(V2DI "DI")
+			     (V4SI "SI")
+			     (V8HI "HI")
+			     (V8BF "BF")
+			     (V8HF "HF")
+			     (V16QI "QI")])
 (define_mode_attr VI_unit [(V16QI "VECTOR_UNIT_ALTIVEC_P (V16QImode)")
 			   (V8HI "VECTOR_UNIT_ALTIVEC_P (V8HImode)")
+			   (V8BF "VECTOR_UNIT_ALTIVEC_P (V8BFmode)")
+			   (V8HF "VECTOR_UNIT_ALTIVEC_P (V8HFmode)")
 			   (V4SI "VECTOR_UNIT_ALTIVEC_P (V4SImode)")
 			   (V2DI "VECTOR_UNIT_P8_VECTOR_P (V2DImode)")])
 
 ;; Vector pack/unpack
 (define_mode_iterator VP [V2DI V4SI V8HI])
-(define_mode_attr VP_small [(V2DI "V4SI") (V4SI "V8HI") (V8HI "V16QI")])
-(define_mode_attr VP_small_lc [(V2DI "v4si") (V4SI "v8hi") (V8HI "v16qi")])
-(define_mode_attr VU_char [(V2DI "w") (V4SI "h") (V8HI "b")])
+(define_mode_attr VP_small [(V2DI "V4SI")
+			    (V4SI "V8HI")
+			    (V8HI "V16QI")])
+(define_mode_attr VP_small_lc [(V2DI "v4si")
+			       (V4SI "v8hi")
+			       (V8HI "v16qi")])
+(define_mode_attr VU_char [(V2DI "w")
+			   (V4SI "h")
+			   (V8HI "b")
+			   (V8BF "b")
+			   (V8HF "b")])
 
 ;; Vector negate
 (define_mode_iterator VNEG [V4SI V2DI])
@@ -2017,6 +2041,20 @@
     return "vpku<VI_char>um %0,%2,%1";
 }
   [(set_attr "type" "vecperm")])
+
+;; -mcpu=future adds a vector rotate left word variant.  There is no vector
+;; byte/half-word/double-word/quad-word rotate left.  This insn occurs before
+;; altivec_vrl<VI_char> and will match for -mcpu=future, while other cpus will
+;; match the generic insn.
+(define_insn "*xvrlw"
+  [(set (match_operand:V4SI 0 "register_operand" "=v,wa")
+	(rotate:V4SI (match_operand:V4SI 1 "register_operand" "v,wa")
+		     (match_operand:V4SI 2 "register_operand" "v,wa")))]
+  "TARGET_XVRLW"
+  "@
+   vrlw %0,%1,%2
+   xvrlw %x0,%x1,%x2"
+  [(set_attr "type" "vecsimple")])
 
 (define_insn "altivec_vrl<VI_char>"
   [(set (match_operand:VI2 0 "register_operand" "=v")
@@ -4567,7 +4605,7 @@
 
 ;; Due to saturating semantics, we can't combine the sum-across
 ;; with the vector accumulate in vsum4ubs.  A vadduwm is needed.
-(define_expand "usadv16qi"
+(define_expand "usadv4siv16qi"
   [(use (match_operand:V4SI 0 "register_operand"))
    (use (match_operand:V16QI 1 "register_operand"))
    (use (match_operand:V16QI 2 "register_operand"))
@@ -4588,7 +4626,7 @@
 ;; Since vsum4shs is saturating and further performs signed
 ;; arithmetic, we can't combine the sum-across with the vector
 ;; accumulate in vsum4shs.  A vadduwm is needed.
-(define_expand "usadv8hi"
+(define_expand "usadv4siv8hi"
   [(use (match_operand:V4SI 0 "register_operand"))
    (use (match_operand:V8HI 1 "register_operand"))
    (use (match_operand:V8HI 2 "register_operand"))

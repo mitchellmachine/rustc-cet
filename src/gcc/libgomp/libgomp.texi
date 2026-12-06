@@ -170,7 +170,7 @@ See also @ref{OpenMP Implementation Status}.
 * OpenMP 5.1:: Feature completion status to 5.1 specification
 * OpenMP 5.2:: Feature completion status to 5.2 specification
 * OpenMP 6.0:: Feature completion status to 6.0 specification
-* OpenMP Technical Report 15:: Feature completion status to second 6.1 preview
+* OpenMP 6.1:: Feature completion status to 6.1 specification
 @end menu
 
 The @code{_OPENMP} preprocessor macro and Fortran's @code{openmp_version}
@@ -232,8 +232,8 @@ The OpenMP 4.5 specification is fully supported.
 @item Predefined memory spaces, memory allocators, allocator traits
       @tab Y @tab See also @ref{Memory allocation}
 @item Memory management routines @tab Y @tab
-@item @code{allocate} directive @tab P
-      @tab C++ unsupported; see also @ref{Memory allocation}
+@item @code{allocate} directive @tab Y
+      @tab C++ minor edge cases disabled; see also @ref{Memory allocation}
 @item @code{allocate} clause @tab Y @tab
 @item @code{use_device_addr} clause on @code{target data} @tab Y @tab
 @item @code{ancestor} modifier on @code{device} clause @tab Y @tab
@@ -305,8 +305,7 @@ The OpenMP 4.5 specification is fully supported.
 @item Loop transformation constructs @tab Y @tab
 @item @code{strict} modifier in the @code{grainsize} and @code{num_tasks}
       clauses of the @code{taskloop} construct @tab Y @tab
-@item @code{align} clause in @code{allocate} directive @tab P
-      @tab Only C and Fortran
+@item @code{align} clause in @code{allocate} directive @tab Y
 @item @code{align} modifier in @code{allocate} clause @tab Y @tab
 @item @code{thread_limit} clause to @code{target} construct @tab Y @tab
 @item @code{has_device_addr} clause to @code{target} construct @tab Y @tab
@@ -605,7 +604,7 @@ to address of matching mapped list item per 5.1, Sect. 2.21.7.2 @tab N @tab
       @tab Y @tab
 @item @code{omp_get_device_num_teams}, @code{omp_set_device_num_teams},
       @code{omp_get_device_teams_thread_limit}, and
-      @code{omp_set_device_teams_thread_limit} routines @tab N @tab
+      @code{omp_set_device_teams_thread_limit} routines @tab Y @tab
 @item @code{omp_target_memset} and @code{omp_target_memset_async} routines
       @tab Y @tab
 @item Fortran version of the interop runtime routines @tab Y @tab
@@ -656,16 +655,14 @@ to address of matching mapped list item per 5.1, Sect. 2.21.7.2 @tab N @tab
 @end multitable
 
 
-@node OpenMP Technical Report 15
-@section OpenMP Technical Report 15
-
-Technical Report (TR) 15 is the second preview for OpenMP 6.1.
+@node OpenMP 6.1
+@section OpenMP 6.1
 
 @unnumberedsubsec New features listed in Appendix B of the OpenMP specification
 @multitable @columnfractions .60 .10 .25
-@item Spatial ICVs and the @code{dim} modifier for spatial dimensions @tab N @tab
+@item Spatial ICVs and the @code{dims} modifier for spatial dimensions @tab N @tab
 @item Spatial-dimension API routines @tab Y
-      @tab Single active dimension until @code{dim} modifier is supported
+      @tab Single active dimension until @code{dims} modifier is supported
 @item In the @code{OMP_PLACES} env var, support extended syntax with abstract names
       @tab N @tab
 @item In the @code{OMP_PLACES} env var, support hierarchical place groups
@@ -674,14 +671,20 @@ Technical Report (TR) 15 is the second preview for OpenMP 6.1.
       @tab N @tab
 @item @code{reset} and @code{noreset} modifiers to the @code{OMP_PROC_BIND}
       env var @tab N @tab
+@item C++ handing of ::: regarding scope id and separator was specified
+      @tab P @tab Initial support
 @item @code{optional} modifier to the @code{default} and @code{defaultmap}
       clauses for Fortran @tab N @tab
-@item @code{implicit} modifier to the @code{default} and @code{defaultmap}
-      clauses @tab N @tab
 @item Type conversion in atomic structured blocks @tab N @tab
 @item The @code{depth} clause to @code{fuse} directive @tab N @tab
+@item @code{implicit} and @code{default} behavior to the @code{default}
+      and @code{defaultmap} clauses @tab N @tab
+@item @code{reduction_kind} clause and the @code{noncommutative} modifier
+      to @code{reduction} clause @tab N @tab
 @item The @code{per_thread} modifier to the @code{reduction} clause @tab N @tab
 @item Mapping polymorphic variables in Fortran @tab N @tab
+@item Error termination for @code{present} but unmapped assumed-size
+      arrays @tab N @tab
 @item The @code{attach} modifier to the @code{map} clause @tab N @tab
 @item The @code{dyn_groupprivate} clause and the
       @code{omp_get_dyn_groupprivate_ptr}, @code{omp_get_dyn_groupprivate_size},
@@ -692,13 +695,20 @@ Technical Report (TR) 15 is the second preview for OpenMP 6.1.
 @item @code{shift} clause to the @code{tile} construct @tab N @tab
 @item @code{grid} and @code{tile} modifier to the @code{size} clause @tab N @tab
 @item New @code{flatten} loop-transforming directive @tab N @tab
+@item @code{relaxed} modifier to @code{num_threads} @tab N @tab
+@item @code{relaxed} modifier to @code{grainsize} and @code{num_tasks} @tab N @tab
+@item @code{relaxed} and @code{strict} modifier to @code{thread_limit} @tab N @tab
+@item @code{message} clause to @code{target} and @code{teams} @tab N @tab
 @item @code{scaled} modifier to @code{simdlen} clause @tab N @tab
+      (@uref{https://gcc.gnu.org/PR127723,PR127723})
 @item Lifted restriction on the first chunk size for the @code{schedule} clause
       with @code{simd} modifier @tab N @tab
 @item Change to the used chunk-size with the @code{schedule} clause and no
       specified @var{chunk_size} @tab N @tab
 @item Clarified behavior of Fortran type-bound procedures inside @code{target}
       regions @tab N @tab
+@item @code{taskwait} being an explicit-task-generating construct
+      @tab N @tab
 @item @code{taskwait} construct's implicit task-dependencies rules update
       @tab N @tab
 @item @code{depobj} and @code{loc} modifiers to the @code{depend} clause
@@ -706,6 +716,8 @@ Technical Report (TR) 15 is the second preview for OpenMP 6.1.
 @item New @code{omp_default_device} identifier as conforming device number
       @tab Y @tab
 @item @code{user_mem} class template added to the @code{omp::allocator} namespace
+      @tab Y @tab See also @ref{Memory allocation}
+@item @code{omp-tools.h} providing types to avoid @code{omp.h} for tools
       @tab N @tab
 @item @code{omp_get_filtered_devices} API routines @tab N @tab
 @item @code{omp_get_device_distances} API routines @tab Y @tab
@@ -868,7 +880,8 @@ that does not use the clause @code{num_threads}.
 @end multitable
 
 @item @emph{See also}:
-@ref{omp_set_num_threads}, @ref{omp_set_dynamic}, @ref{omp_get_thread_limit}
+@ref{omp_set_num_threads}, @ref{omp_set_dynamic}, @ref{omp_get_thread_limit},
+@ref{omp_get_teams_thread_limit}
 
 @item @emph{Reference}:
 @uref{https://www.openmp.org, OpenMP specification v4.5}, Section 3.2.3.
@@ -1181,7 +1194,8 @@ each team created by a teams construct.
 @end multitable
 
 @item @emph{See also}:
-@ref{omp_set_teams_thread_limit}, @ref{OMP_TEAMS_THREAD_LIMIT}
+@ref{omp_set_teams_thread_limit}, @ref{OMP_TEAMS_THREAD_LIMIT},
+@ref{omp_get_device_teams_thread_limit}
 
 @item @emph{Reference}:
 @uref{https://www.openmp.org, OpenMP specification v5.1}, Section 3.4.6.
@@ -1452,7 +1466,8 @@ region.  They have C linkage and do not throw exceptions.
 @subsection @code{omp_get_num_teams} -- Number of teams
 @table @asis
 @item @emph{Description}:
-Returns the number of teams in the current team region.
+Returns the number of teams in the current team region and one if not inside
+a teams region.
 
 @item @emph{C/C++}:
 @multitable @columnfractions .20 .80
@@ -1465,7 +1480,8 @@ Returns the number of teams in the current team region.
 @end multitable
 
 @item @emph{See also}:
-@ref{omp_get_num_teams_dim}, @ref{OMP_NUM_TEAMS}, @ref{omp_get_team_num}
+@ref{omp_get_num_teams_dim}, @ref{OMP_NUM_TEAMS}, @ref{omp_get_team_num},
+@ref{omp_get_device_num_teams}
 
 @item @emph{Reference}:
 @uref{https://www.openmp.org, OpenMP specification v4.5}, Section 3.2.32.
@@ -1504,7 +1520,10 @@ Returns the team number of the calling thread.
 @item @emph{Description}:
 Specifies the upper bound for number of teams created by the teams construct
 which does not specify a @code{num_teams} clause.  The
-argument of @code{omp_set_num_teams} shall be a positive integer.
+argument of @code{omp_set_num_teams} shall be a non-negative integer; the value
+zero implies an implementation defined number of teams.  This routine may only
+be called on the host, strictly nested in the implicit parallel region of the
+OpenMP program.
 
 @item @emph{C/C++}:
 @multitable @columnfractions .20 .80
@@ -1518,7 +1537,8 @@ argument of @code{omp_set_num_teams} shall be a positive integer.
 @end multitable
 
 @item @emph{See also}:
-@ref{OMP_NUM_TEAMS}, @ref{omp_get_num_teams}, @ref{omp_get_max_teams}
+@ref{OMP_NUM_TEAMS}, @ref{omp_get_num_teams}, @ref{omp_get_max_teams},
+@ref{omp_set_device_num_teams}
 
 @item @emph{Reference}:
 @uref{https://www.openmp.org, OpenMP specification v5.1}, Section 3.4.3.
@@ -1559,7 +1579,9 @@ that does not use the clause @code{num_teams}.
 Specifies the upper bound for number of threads that are available
 for each team created by the teams construct which does not specify a
 @code{thread_limit} clause.  The argument of
-@code{omp_set_teams_thread_limit} shall be a positive integer.
+@code{omp_set_teams_thread_limit} shall be a positive integer.  This routine may
+only be called on the host, strictly nested in the implicit parallel region of
+the OpenMP program.
 
 @item @emph{C/C++}:
 @multitable @columnfractions .20 .80
@@ -1573,7 +1595,8 @@ for each team created by the teams construct which does not specify a
 @end multitable
 
 @item @emph{See also}:
-@ref{OMP_TEAMS_THREAD_LIMIT}, @ref{omp_get_teams_thread_limit}, @ref{omp_get_thread_limit}
+@ref{OMP_TEAMS_THREAD_LIMIT}, @ref{omp_get_teams_thread_limit}, @ref{omp_get_thread_limit},
+@ref{omp_set_device_teams_thread_limit}
 
 @item @emph{Reference}:
 @uref{https://www.openmp.org, OpenMP specification v5.1}, Section 3.4.5.
@@ -1675,8 +1698,7 @@ arguments with @code{-fdefault-integer-8}.
 @ref{omp_get_supported_active_league_dims}
 
 @item @emph{Reference}:
-@c TODO: Update once OpenMP 6.1 is released
-@uref{https://www.openmp.org, OpenMP Technical Report 15}, Section 29.1
+@uref{https://www.openmp.org, OpenMP specification v6.1}, Section 29.1
 @end table
 
 
@@ -1712,8 +1734,7 @@ arguments with @code{-fdefault-integer-8}.
 @ref{omp_get_thread_num}, @ref{omp_get_num_threads_dim}
 
 @item @emph{Reference}:
-@c TODO: Update once OpenMP 6.1 is released
-@uref{https://www.openmp.org, OpenMP Technical Report 15}, Section 29.2
+@uref{https://www.openmp.org, OpenMP specification v6.1}, Section 29.2
 @end table
 
 
@@ -1747,8 +1768,7 @@ arguments with @code{-fdefault-integer-8}.
 
 
 @item @emph{reference}:
-@c TODO: Update once OpenMP 6.1 is released
-@uref{https://www.openmp.org, OpenMP Technical Report 15}, Section 29.3
+@uref{https://www.openmp.org, OpenMP specification v6.1}, Section 29.3
 @end table
 
 
@@ -1784,8 +1804,7 @@ arguments with @code{-fdefault-integer-8}.
 @ref{omp_get_team_num_dim}, @ref{OMP_NUM_TEAMS}, @ref{omp_get_num_teams_dim}
 
 @item @emph{reference}:
-@c TODO: Update once OpenMP 6.1 is released
-@uref{https://www.openmp.org, OpenMP Technical Report 15}, Section 29.4
+@uref{https://www.openmp.org, OpenMP specification v6.1}, Section 29.4
 @end table
 
 
@@ -1819,8 +1838,7 @@ arguments with @code{-fdefault-integer-8}.
 @ref{omp_get_max_threads}, @ref{OMP_THREAD_LIMIT}
 
 @item @emph{Reference}:
-@c TODO: Update once OpenMP 6.1 is released
-@uref{https://www.openmp.org, OpenMP Technical Report 15}, Section 29.5
+@uref{https://www.openmp.org, OpenMP specification v6.1}, Section 29.5
 @end table
 
 
@@ -1855,8 +1873,7 @@ arguments with @code{-fdefault-integer-8}.
 @ref{omp_get_supported_teams_dim}, @ref{omp_get_num_teams_dim}, @ref{OMP_NUM_TEAMS}
 
 @item @emph{Reference}:
-@c TODO: Update once OpenMP 6.1 is released
-@uref{https://www.openmp.org, OpenMP Technical Report 15}, Section 29.6
+@uref{https://www.openmp.org, OpenMP specification v6.1}, Section 29.6
 @end table
 
 
@@ -1893,8 +1910,7 @@ arguments with @code{-fdefault-integer-8}.
 @ref{omp_get_num_teams_dim}, @ref{OMP_THREAD_LIMIT}
 
 @item @emph{Reference}:
-@c TODO: Update once OpenMP 6.1 is released
-@uref{https://www.openmp.org, OpenMP Technical Report 15}, Section 29.7
+@uref{https://www.openmp.org, OpenMP specification v6.1}, Section 29.7
 @end table
 
 
@@ -1934,8 +1950,7 @@ arguments with @code{-fdefault-integer-8}.
 
 
 @item @emph{Reference}:
-@c TODO: Update once OpenMP 6.1 is released
-@uref{https://www.openmp.org, OpenMP Technical Report 15}, Section 29.8
+@uref{https://www.openmp.org, OpenMP specification v6.1}, Section 29.8
 @end table
 
 
@@ -1972,8 +1987,7 @@ arguments with @code{-fdefault-integer-8}.
 @ref{omp_get_supported_active_team_dims}, @ref{omp_get_num_teams_dim}, @ref{OMP_NUM_TEAMS}
 
 @item @emph{Reference}:
-@c TODO: Update once OpenMP 6.1 is released
-@uref{https://www.openmp.org, OpenMP Technical Report 15}, Section 29.9
+@uref{https://www.openmp.org, OpenMP specification v6.1}, Section 29.9
 @end table
 
 
@@ -2157,10 +2171,10 @@ They have C linkage and do not throw exceptions.
 * omp_get_uid_from_device::     Obtain the unique id of a device
 * omp_is_initial_device::       Whether executing on the host device
 * omp_get_initial_device::      Device number of host device
-@c * omp_get_device_num_teams::  <fixme>/TR13
-@c * omp_set_device_num_teams::  <fixme>/TR13
-@c * omp_get_device_teams_thread_limit::  <fixme>/TR13
-@c * omp_set_device_teams_thread_limit::  <fixme>/TR13
+* omp_get_device_num_teams::    Number of teams of a device
+* omp_set_device_num_teams::    Set upper teams limit on a device
+* omp_get_device_teams_thread_limit:: Get upper thread limit of a device
+* omp_set_device_teams_thread_limit:: Set upper thread limit of a device
 * omp_get_device_distances:: Obtain the NUMA distance of a device
 @end menu
 
@@ -2440,6 +2454,153 @@ to @code{omp_initial_device}; and otherwise it is replaced with a call to
 @end table
 
 
+
+@node omp_get_device_num_teams
+@subsection @code{omp_get_device_num_teams} -- Number of teams of a device
+@table @asis
+@item @emph{Description}:
+Returns the value of the @emph{nteams-var} ICV for the specified device number,
+which is used to determine the number of teams for a @code{teams} region on
+the device specified by the @var{device_num} argument, unless overridden by
+a @code{num_teams} clause on the construct.  If the @var{device_num} argument
+denotes the host device, the routine returns the same value as
+@code{omp_get_num_teams}.  If the @var{device_num} argument specifies a
+non-conforming device number or @code{omp_invalid_device}, the value zero is
+returned.  Invoking this routine on a non-host device has unspecified behavior.
+
+@item @emph{C/C++}:
+@multitable @columnfractions .20 .80
+@item @emph{Prototype}: @tab @code{int omp_get_device_num_teams(int device_num)}
+@end multitable
+
+@item @emph{Fortran}:
+@multitable @columnfractions .20 .80
+@item @emph{Interface}: @tab @code{integer function omp_get_device_num_teams(device_num)}
+@item                   @tab @code{integer, intent(in) :: device_num}
+@end multitable
+
+@item @emph{See also}:
+@ref{omp_set_device_num_teams}. @ref{omp_get_num_teams},
+@ref{omp_get_num_teams_dim}, @ref{OMP_NUM_TEAMS},
+
+@item @emph{Reference}:
+@uref{https://www.openmp.org, OpenMP specification v6.0}, Section 24.11
+@end table
+
+
+
+@node omp_set_device_num_teams
+@subsection @code{omp_set_device_num_teams} -- Set upper teams limit on a device
+@table @asis
+@item @emph{Description}:
+Sets the value of the @emph{nteams-var} ICV for the specified device number, which
+specifies the upper bound for number of teams created by a @code{teams} construct
+on the device specified by the @var{device_num} argument; this value is used if
+no @code{num_teams} clause is specified on the @code{teams} directive.  The
+@var{num_teams} argument shall be a non-negative integer; the value zero implies
+an implementation defined number of teams.  If the @var{device_num} argument
+denotes the host device, the routine is identical to the @code{omp_set_num_teams}
+routine.  The @var{device_num} argument must be a conforming device number other
+than @code{omp_invalid_device}, else error termination is performed.  Invoking
+this routine on a non-host device has unspecified behavior.  When the
+@code{device_num} arguments denotes the host, the @code{omp_set_device_num_teams}
+region must be strictly nested in the implicit parallel region of the OpenMP
+program.
+
+@item @emph{C/C++}:
+@multitable @columnfractions .20 .80
+@item @emph{Prototype}: @tab @code{void omp_set_device_num_teams(int num_teams, int device_num)}
+@end multitable
+
+@item @emph{Fortran}:
+@multitable @columnfractions .20 .80
+@item @emph{Interface}: @tab @code{subroutine omp_set_device_num_teams(num_teams, device_num)}
+@item                   @tab @code{integer, intent(in) :: num_teams, device_num}
+@end multitable
+
+@item @emph{See also}:
+@ref{omp_get_device_num_teams}, @ref{omp_set_num_teams}, @ref{omp_get_num_teams},
+@ref{omp_get_max_teams}, @ref{omp_get_supported_teams_dim}, @ref{OMP_NUM_TEAMS}
+
+@item @emph{Reference}:
+@uref{https://www.openmp.org, OpenMP specification v6.0}, Section 24.12
+@end table
+
+
+
+@node omp_get_device_teams_thread_limit
+@subsection @code{omp_get_device_teams_thread_limit} -- Get upper thread limit of a device
+@table @asis
+@item @emph{Description}:
+Returns the value of the @emph{teams-thread-limit-var} ICV for the specified
+device number, which is used to limits the number of threads that participate
+in each team created by a @code{teams} construct.  If the @var{device_num} argument
+denotes the host device, the routine returns the same value as
+@code{omp_get_teams_thread_limit}.  If the @var{device_num} argument specifies a
+non-conforming device number or @code{omp_invalid_device}, the value zero is
+returned.  Invoking this routine on a non-host device has unspecified behavior.
+When the @code{device_num} arguments denotes the host, the
+@code{omp_get_device_teams_thread_limit} region must be strictly nested in the
+implicit parallel region of the OpenMP program.
+
+@item @emph{C/C++}:
+@multitable @columnfractions .20 .80
+@item @emph{Prototype}: @tab @code{int omp_get_device_teams_thread_limit(int device_num)}
+@end multitable
+
+@item @emph{Fortran}:
+@multitable @columnfractions .20 .80
+@item @emph{Interface}: @tab @code{integer function omp_get_device_teams_thread_limit(device_num)}
+@item                   @tab @code{integer, intent(in) :: device_num}
+@end multitable
+
+@item @emph{See also}:
+@ref{omp_get_device_teams_thread_limit}, @ref{omp_get_teams_thread_limit},
+@ref{OMP_TEAMS_THREAD_LIMIT}, @ref{OMP_THREAD_LIMIT}
+
+@item @emph{Reference}:
+@uref{https://www.openmp.org, OpenMP specification v6.0}, Section 24.13
+@end table
+
+
+
+@node omp_set_device_teams_thread_limit
+@subsection @code{omp_set_device_teams_thread_limit} -- Set upper thread limit of a device
+@table @asis
+@item @emph{Description}:
+Sets the value of the @emph{teams-thread-limit-var} ICV for the specified device
+number, which specifies the upper bound for number of teams created by a
+@code{teams} construct on the device specified by the @var{device_num} argument.
+The @var{thread_limit} argument shall be positive integer.  If the @var{device_num}
+argument denotes the host device, the routine is identical to the
+@code{omp_set_teams_thread_limit} routine.  The @var{device_num} argument must be a
+conforming device number other than @code{omp_invalid_device}, else error
+termination is performed.  Invoking this routine on a non-host device has
+unspecified behavior.
+
+@item @emph{C/C++}:
+@multitable @columnfractions .20 .80
+@item @emph{Prototype}: @tab @code{void omp_set_device_teams_thread_limit(int thread_limit, device_num)}
+@end multitable
+
+@item @emph{Fortran}:
+@multitable @columnfractions .20 .80
+@item @emph{Interface}: @tab @code{subroutine omp_set_device_teams_thread_limit(thread_limit, device_num)}
+@item                   @tab @code{integer, intent(in) :: thread_limit, device_num}
+@end multitable
+
+@item @emph{See also}:
+@ref{omp_get_device_teams_thread_limit}, @ref{omp_set_teams_thread_limit},
+@ref{omp_get_teams_thread_limit},
+@ref{omp_get_thread_limit}, @ref{omp_get_supported_threads_dim},
+@ref{OMP_TEAMS_THREAD_LIMIT}, @ref{OMP_THREAD_LIMIT}
+
+@item @emph{Reference}:
+@uref{https://www.openmp.org, OpenMP specification v6.0}, Section 24.14
+@end table
+
+
+
 @node omp_get_device_distances
 @subsection @code{omp_get_device_distances} -- Obtain the NUMA distance of a device
 @table @asis
@@ -2484,8 +2645,7 @@ arguments with @code{-fdefault-integer-8}.
 @ref{omp_get_num_devices}
 
 @item @emph{Reference}:
-@c TODO: Update once OpenMP 6.1 is released
-@uref{https://www.openmp.org, OpenMP Technical Report 15}, Section 31.16
+@uref{https://www.openmp.org, OpenMP specification v6.1}, Section 31.16
 @end table
 
 
@@ -3954,7 +4114,7 @@ They have C linkage and do not throw exceptions.
 @c * omp_get_dyn_gprivate_nofb_ptr:: <fixme>/TR15
 @c * omp_get_dyn_gprivate_size:: <fixme>/TR15
 @c * omp_get_dyn_gprivate_memspace:: <fixme>/TR15
-@c * omp_get_gprivate_limit:: <fixme>/TR15
+* omp_get_gprivate_limit:: Absolute limit of groupprivate memory
 @end menu
 
 
@@ -4417,6 +4577,48 @@ was already deallocated or when the used allocator has already been destroyed.
 
 
 
+@node omp_get_gprivate_limit
+@subsection @code{omp_get_gprivate_limit} -- Absolute limit of groupprivate memory
+@table @asis
+@item @emph{Description}:
+The @code{omp_get_gprivate_limit} routine returns the maximally possible limit
+on groupprivate memory, which consists of memory allocatable via the
+@code{dyn_groupprivate} clause and of variables that appear in the
+@code{groupprivate} directive.  @var{device_num} must be a conforming device
+number and @var{access_group} takes @code{omp_access_cgroup} as argument.  The
+effect of running this routine in a @code{target} region is unspecified.
+
+@item @emph{C}:
+@multitable @columnfractions .20 .80
+@item @emph{Prototype}: @tab @code{size_t omp_get_gprivate_limit(int *dev_num,}
+@item                   @tab @code{  omp_access_t access_group)}
+@end multitable
+
+@item @emph{C++}:
+@multitable @columnfractions .20 .80
+@item @emph{Prototype}: @tab @code{size_t omp_get_gprivate_limit(int *dev_num,}
+@item                   @tab @code{  omp_access_t access_group = omp_access_cgroup)}
+@end multitable
+
+@item @emph{Fortran}:
+@multitable @columnfractions .20 .80
+@item @emph{Interface}: @tab @code{integer (kind=c_size_t) function omp_get_gprivate_limit( &}
+@item                   @tab @code{  device_num, access_group)}
+@item                   @tab @code{use, intrinsic :: iso_c_binding, only : c_size_t, c_int}
+@item                   @tab @code{integer (kind=c_int), value :: device_num}
+@item                   @tab @code{integer (kind=omp_access_kind), value, optional :: access_group}
+@end multitable
+
+@c @item @emph{See also}:
+@c @ref{omp_alloc}, @ref{omp_aligned_alloc}, @ref{omp_calloc},
+@c @ref{omp_aligned_calloc}, @ref{omp_realloc}
+
+@item @emph{Reference}:
+@uref{https://www.openmp.org, OpenMP specification v6.1}, Section 34.13.5
+@end table
+
+
+
 @node Tool Control Routine
 @section Tool Control Routine
 
@@ -4623,32 +4825,34 @@ host and non-host devices for which a more specific corresponding environment
 variable is not set.
 
 @menu
-* OMP_ALLOCATOR::           Set the default allocator
-* OMP_AFFINITY_FORMAT::     Set the format string used for affinity display
-* OMP_CANCELLATION::        Set whether cancellation is activated
-* OMP_DISPLAY_AFFINITY::    Display thread affinity information
-* OMP_DISPLAY_ENV::         Show OpenMP version and environment variables
-* OMP_DEFAULT_DEVICE::      Set the device used in target regions
-* OMP_DYNAMIC::             Dynamic adjustment of threads
-* OMP_MAX_ACTIVE_LEVELS::   Set the maximum number of nested parallel regions
-* OMP_MAX_TASK_PRIORITY::   Set the maximum task priority value
-* OMP_NESTED::              Nested parallel regions
-* OMP_NUM_TEAMS::           Specifies the number of teams to use by teams region
-* OMP_NUM_THREADS::         Specifies the number of threads to use
-* OMP_PROC_BIND::           Whether threads may be moved between CPUs
-* OMP_PLACES::              Specifies on which CPUs the threads should be placed
-* OMP_STACKSIZE::           Set default thread stack size
-* OMP_SCHEDULE::            How threads are scheduled
-* OMP_TARGET_OFFLOAD::      Controls offloading behavior
-* OMP_TEAMS_THREAD_LIMIT::  Set the maximum number of threads imposed by teams
-* OMP_THREAD_LIMIT::        Set the maximum number of threads
-* OMP_WAIT_POLICY::         How waiting threads are handled
-* GOMP_CPU_AFFINITY::       Bind threads to specific CPUs
-* GOMP_DEBUG::              Enable debugging output
-* GOMP_RUNTIME_USM::        Control runtime Unified Shared Memory application
-* GOMP_STACKSIZE::          Set default thread stack size
-* GOMP_SPINCOUNT::          Set the busy-wait spin count
-* GOMP_RTEMS_THREAD_POOLS:: Set the RTEMS specific thread pools
+* OMP_ALLOCATOR::              Set the default allocator
+* OMP_AFFINITY_FORMAT::        Set the format string used for affinity display
+* OMP_CANCELLATION::           Set whether cancellation is activated
+* OMP_DISPLAY_AFFINITY::       Display thread affinity information
+* OMP_DISPLAY_ENV::            Show OpenMP version and environment variables
+* OMP_DEFAULT_DEVICE::         Set the device used in target regions
+* OMP_DYNAMIC::                Dynamic adjustment of threads
+* OMP_MAX_ACTIVE_LEVELS::      Set the maximum number of nested parallel regions
+* OMP_MAX_TASK_PRIORITY::      Set the maximum task priority value
+* OMP_NESTED::                 Nested parallel regions
+* OMP_NUM_TEAMS::              Specifies the number of teams to use by teams region
+* OMP_NUM_THREADS::            Specifies the number of threads to use
+* OMP_PROC_BIND::              Whether threads may be moved between CPUs
+* OMP_PLACES::                 Specifies on which CPUs the threads should be placed
+* OMP_STACKSIZE::              Set default thread stack size
+* OMP_SCHEDULE::               How threads are scheduled
+* OMP_TARGET_OFFLOAD::         Controls offloading behavior
+* OMP_TEAMS_THREAD_LIMIT::     Set the maximum number of threads imposed by teams
+* OMP_THREAD_LIMIT::           Set the maximum number of threads
+* OMP_WAIT_POLICY::            How waiting threads are handled
+* GOMP_BARRIER_TYPE::          Choose barrier algorithm
+* GOMP_FORKJOIN_BARRIER_TYPE:: Choose parallel region implicit barrier algorithm
+* GOMP_CPU_AFFINITY::          Bind threads to specific CPUs
+* GOMP_DEBUG::                 Enable debugging output
+* GOMP_RUNTIME_USM::           Control runtime Unified Shared Memory application
+* GOMP_STACKSIZE::             Set default thread stack size
+* GOMP_SPINCOUNT::             Set the busy-wait spin count
+* GOMP_RTEMS_THREAD_POOLS::    Set the RTEMS specific thread pools
 @end menu
 
 
@@ -4961,7 +5165,7 @@ be a positive integer.  If undefined it defaults to 0 which means
 implementation defined upper bound.
 
 @item @emph{See also}:
-@ref{omp_set_num_teams}
+@ref{omp_set_num_teams}, @ref{omp_set_device_num_teams}
 
 @item @emph{Reference}: 
 @uref{https://www.openmp.org, OpenMP specification v5.1}, Section 6.23
@@ -5180,7 +5384,8 @@ the value of 0 is used which stands for an implementation defined upper
 limit.
 
 @item @emph{See also}:
-@ref{OMP_THREAD_LIMIT}, @ref{omp_set_teams_thread_limit}
+@ref{OMP_THREAD_LIMIT}, @ref{omp_set_teams_thread_limit},
+@ref{omp_set_device_teams_thread_limit}
 
 @item @emph{Reference}: 
 @uref{https://www.openmp.org, OpenMP specification v5.1}, Section 6.24
@@ -5224,6 +5429,59 @@ before waiting passively.
 
 @item @emph{Reference}: 
 @uref{https://www.openmp.org, OpenMP specification v4.5}, Section 4.8
+@end table
+
+
+
+@node GOMP_BARRIER_TYPE
+@section @env{GOMP_BARRIER_TYPE} -- Choose barrier algorithm
+@cindex Environment Variable
+@cindex Implementation specific setting
+@table @asis
+@item @emph{Description}:
+Choose barrier algorithm.
+This variable should be set to one of @code{flat}, @code{tree},
+@code{centralized}, or @code{auto}.  This choice is only effective on targets
+which have the @code{futex_waitv} syscall.  As a rule of thumb, @code{flat} and
+@code{tree} are faster when @env{GOMP_SPINCOUNT} is high enough that no thread
+waits passively for some variable to change while @code{centralized} is faster
+when some threads do wait passively.  Accordingly @code{auto} chooses between
+@code{flat} and @code{centralized} based on the spin count.  However the
+microarchitecture of the base CPU and the work a user's program is running both
+matter so this is not a hard rule.
+
+If this is set and @env{GOMP_FORKJOIN_BARRIER_TYPE} is not set, then
+@env{GOMP_FORKJOIN_BARRIER_TYPE} takes its value from this.
+
+@item @emph{See also}:
+@ref{OMP_WAIT_POLICY}, @ref{GOMP_SPINCOUNT}, @ref{GOMP_FORKJOIN_BARRIER_TYPE}
+@end table
+
+
+
+@node GOMP_FORKJOIN_BARRIER_TYPE
+@section @env{GOMP_FORKJOIN_BARRIER_TYPE} -- Choose parallel region implicit barrier algorithm
+@cindex Environment Variable
+@cindex Implementation specific setting
+@table @asis
+@item @emph{Description}:
+Choose barrier algorithm for the implicit barrier at the end/start of
+parallel regions.  This variable should be set to one of @code{flat},
+@code{tree}, @code{centralized}, or @code{auto}.  This choice is only effective
+on targets which have the @code{futex_waitv} syscall.  As a rule of thumb,
+@code{flat} and @code{tree} are faster when @env{GOMP_SPINCOUNT} is high
+enough that no thread waits passively for some variable to change @emph{or}
+when there are no tasks executed at this barrier.  @code{centralized} is faster
+when neither of these constraints holds.  Accordingly @code{auto} chooses
+between @code{tree} and @code{flat} based on spin count.  However the
+microarchitecture of the host CPU and the work a user's program is running both
+matter so this is not a hard rule.
+
+If this is not set and @env{GOMP_BARRIER_TYPE} is set, then
+@env{GOMP_FORKJOIN_BARRIER_TYPE} takes its value from @env{GOMP_BARRIER_TYPE}.
+
+@item @emph{See also}:
+@ref{OMP_WAIT_POLICY}, @ref{GOMP_SPINCOUNT}, @ref{GOMP_BARRIER_TYPE}
 @end table
 
 
@@ -5292,26 +5550,26 @@ to make use of Unified Shared Memory if the device claims to support it.
 For general caveats around Unified Shared Memory, please consult the relevant
 sections in @ref{Offload-Target Specifics}.
 
-When Unified Shared Memory is enabled by this environment variable, the
-following is currently @emph{unsupported}: using a global static variable,
-specified in an @code{enter} clause on a @code{declare target}, in a
-@code{map} clause with @code{always} modifier on either a @code{target} or
-a @code{target data} directive.  When the unsupported case is encountered,
-the program aborts with an error message.
+When Unified Shared Memory is enabled by this environment variable, it is
+unsupported to specify a global static variable (that appeared in an
+@code{enter} clause on a @code{declare target}) in a @code{map} clause with
+@code{always} modifier on either a @code{target} or a @code{target data}
+directive.  When the unsupported case is encountered, the program aborts
+with an error message.
 @c FIXME: This is tracked in PR libgomp/127186
 
 When specifying the @code{unified_shared_memory} or @code{self_maps} clauses
 with the @code{requires} directive causes that behavior to take precedence
 over the behavior set by this environment variable.
 
-OpenACC is unaffected by the value of this environment variable, however,
+OpenACC is unaffected by the value of this environment variable; however,
 hybrid usage of OpenMP and OpenACC offloading results in the first used
 framework taking precedent.  As an example, if one uses OpenMP offloading and
 then later OpenACC offloading, the capabilities the device possesses reflect
 the original OpenMP model.
 
 @item @emph{See also}:
-@ref{Offload-Target Specifics}, @ref{AMD Radeon}
+@ref{Offload-Target Specifics}, @ref{AMD Radeon}, @ref{nvptx}
 @end table
 
 
@@ -7519,7 +7777,8 @@ The description below applies to:
       @code{omp_default_mem_alloc} and no @code{align} clause has been
       specified. (In that case, the normal allocation is used: stack allocation
       and, sometimes for Fortran, also @code{malloc} [depending on flags such as
-      @option{-fstack-arrays}].)
+      @option{-fstack-arrays}].)  In C++, static variables in an implicit
+      constexpr function are not supported.
 @item In Fortran, the @code{allocators} directive and the executable
       @code{allocate} directive for Fortran pointers and allocatables is
       supported, but requires that files containing those directives has to be
@@ -7543,9 +7802,9 @@ GCC supports the following predefined allocators and predefined memory spaces:
 @item omp_const_mem_alloc       @tab omp_const_mem_space
 @item omp_high_bw_mem_alloc     @tab omp_high_bw_mem_space
 @item omp_low_lat_mem_alloc     @tab omp_low_lat_mem_space
-@item omp_cgroup_mem_alloc      @tab omp_low_lat_mem_space (implementation defined)
-@item omp_pteam_mem_alloc       @tab omp_low_lat_mem_space (implementation defined)
-@item omp_thread_mem_alloc      @tab omp_low_lat_mem_space (implementation defined)
+@item omp_cgroup_mem_alloc      @tab omp_cgroup_mem_space
+@item omp_pteam_mem_alloc       @tab omp_cgroup_mem_space (implementation defined)
+@item omp_thread_mem_alloc      @tab omp_cgroup_mem_space (implementation defined)
 @item ompx_gnu_pinned_mem_alloc @tab omp_default_mem_space (GNU extension)
 @item ompx_gnu_managed_mem_alloc @tab ompx_gnu_managed_mem_space (GNU extension)
 @end multitable
@@ -7577,6 +7836,18 @@ The following allocator templates are supported:
 @item ompx_gnu_pinned_mem_alloc @tab ompx::allocator::gnu_pinned_mem
 @item ompx_gnu_managed_mem_alloc @tab ompx::allocator::gnu_managed_mem
 @end multitable
+
+For user-defined allocators, the class template @code{user_mem} can
+be used as in the following example:
+
+@smallexample
+omp_allocator_handle_t my_alloc /* = omp_init_allocator (...) */ ;
+
+omp::allocator::user_mem<int> my_alloc_class(my_alloc);
+std::vector<int, decltype (my_alloc_class)> vec1 (my_alloc_class);
+
+std::vector<int, omp::allocator::user_mem<int>> vec2 (@{omp::allocator::user_mem<int>(my_alloc)@});
+@end smallexample
 
 The following traits are available when constructing a new allocator;
 if a trait is not specified or with the value @code{default}, the
@@ -7629,8 +7900,9 @@ For the memory spaces, the following applies:
 @itemize
 @item @code{omp_default_mem_space} is supported
 @item @code{omp_const_mem_space} maps to @code{omp_default_mem_space}
-@item @code{omp_low_lat_mem_space} is only available on supported devices,
-      and maps to @code{omp_default_mem_space} otherwise.
+@item @code{omp_low_lat_mem_space} and @code{omp_cgroup_mem_space} are only
+      available on supported devices, and maps to @code{omp_default_mem_space}
+      otherwise.
 @item @code{omp_large_cap_mem_space} maps to @code{omp_default_mem_space},
       unless the memkind library is available
 @item @code{omp_high_bw_mem_space} maps to @code{omp_default_mem_space},
@@ -7797,8 +8069,12 @@ The implementation remark:
 @item The MI100 (gfx908) and gfx902 are not supported with the
       @code{GOMP_RUNTIME_USM} environment variable.
 @item The available stack size can be changed using the @code{GCN_STACK_SIZE}
-      environment variable; the default is 32 kiB per thread.
-@item Low-latency memory (@code{omp_low_lat_mem_space}) is supported when the
+      environment variable; the default is 32 kiB per thread.  The size is
+      rounded up to an odd multiple of 4 kiB (so the default becomes 36 kiB)
+      because placing the stacks at a large power-of-two stride harms memory
+      performance.
+@item Low-latency memory (@code{omp_low_lat_mem_space}) and contention-group
+      memory (@code{omp_cgroup_mem_space}) are supported when the
       the @code{access} trait is set to @code{cgroup}.  The default pool size
       is automatically scaled to share the 64 kiB LDS memory between the number
       of teams configured to run on each compute-unit, but may be adjusted at
@@ -7981,7 +8257,8 @@ The implementation remark:
       possibly leaving only the initial device (``host fallback'').
 @item The default per-warp stack size is 128 kiB; see also @code{-msoft-stack}
       in the GCC manual.
-@item Low-latency memory (@code{omp_low_lat_mem_space}) is supported when the
+@item Low-latency memory (@code{omp_low_lat_mem_space}) and contention-group
+      memory (@code{omp_cgroup_mem_space}) are supported when the
       the @code{access} trait is set to @code{cgroup}, and libgomp has
       been built for PTX ISA version 4.1 or higher (such as in GCC's
       default configuration).  @c -mptx=4.1

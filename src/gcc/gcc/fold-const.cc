@@ -197,8 +197,8 @@ static tree fold_negate_expr (location_t, tree);
    The form is "(exp0 CMP cst1) ? exp0 : cst2". */
 tree_code
 minmax_from_comparison (tree_code cmp, tree exp0,
-			const widest_int cst1,
-			const widest_int cst2)
+			const widest_int &cst1,
+			const widest_int &cst2)
 {
   if (cst1 == cst2)
     {
@@ -1506,10 +1506,14 @@ const_binop (enum tree_code code, tree arg1, tree arg2)
       /* Don't constant fold this floating point operation if the
 	 result may dependent upon the run-time rounding mode and
 	 flag_rounding_math is set, or if GCC's software emulation
-	 is unable to accurately represent the result.  */
+	 is unable to accurately represent the result.  When the
+	 result is known to be exactly zero, rounding may affect
+	 the sign for modes that support signed zeros.  */
       if ((flag_rounding_math
 	   || (MODE_COMPOSITE_P (mode) && !flag_unsafe_math_optimizations))
-	  && (inexact || !real_identical (&result, &value)))
+	  && (inexact
+	      || !real_identical (&result, &value)
+	      || (real_iszero (&value) && HONOR_SIGNED_ZEROS (mode))))
 	return NULL_TREE;
 
       t = build_real (type, result);
@@ -3010,13 +3014,21 @@ inverse_conditions_p (const_tree cond1, const_tree cond2)
 
 enum tree_code
 combine_comparisons (enum tree_code code, enum tree_code lcode,
-		       enum tree_code rcode, tree truth_type,
-		       bool honor_nans, tree *res)
+		     enum tree_code rcode, tree truth_type,
+		     tree inner_truth_type,
+		     bool honor_nans, tree *res)
 {
   enum comparison_code lcompcode = comparison_to_compcode (lcode);
   enum comparison_code rcompcode = comparison_to_compcode (rcode);
   int compcode;
   *res = NULL_TREE;
+  if (TREE_CODE (inner_truth_type) == VECTOR_TYPE)
+    inner_truth_type = TREE_TYPE (inner_truth_type);
+  bool signed_bool = false;
+  if (TYPE_SIGN (inner_truth_type) == SIGNED
+      && (TREE_CODE (inner_truth_type) == BOOLEAN_TYPE
+          || TYPE_PRECISION (inner_truth_type) == 1))
+    signed_bool = true;
 
   switch (code)
     {
@@ -3039,24 +3051,40 @@ combine_comparisons (enum tree_code code, enum tree_code lcode,
       compcode = ~(lcompcode ^ rcompcode);
       break;
 
-    //`bool0 < bool1` is `!bool0 & bool1`
+    //`bool0 < bool1` is `!bool0 & bool1` for unsigned
+    //`bool0 < bool1` is `bool0 & !bool1` for signed
     case LT_EXPR:
-      compcode = ~lcompcode & rcompcode;
+      if (signed_bool)
+        compcode = lcompcode & ~rcompcode;
+      else
+        compcode = ~lcompcode & rcompcode;
       break;
 
-    //`bool0 > bool1` is `bool0 & !bool1`
+    //`bool0 > bool1` is `bool0 & !bool1` for unsigned
+    //`bool0 > bool1` is `!bool0 & bool1` for signed
     case GT_EXPR:
-      compcode = lcompcode & ~rcompcode;
+      if (signed_bool)
+        compcode = ~lcompcode & rcompcode;
+      else
+        compcode = lcompcode & ~rcompcode;
       break;
 
-    // `bool0 <= bool1` as !bool0 | bool1
+    // `bool0 <= bool1` as !bool0 | bool1 for unsigned
+    // `bool0 <= bool1` as bool0 | !bool1 for signed
     case LE_EXPR:
-      compcode = ~lcompcode | rcompcode;
+      if (signed_bool)
+        compcode = lcompcode | ~rcompcode;
+      else
+        compcode = ~lcompcode | rcompcode;
       break;
 
-    //`bool0 >= bool1` is `bool0 | !bool1`
+    //`bool0 >= bool1` is `bool0 | !bool1` for unsigned
+    //`bool0 >= bool1` is `bool0 | !bool1` for signed
     case GE_EXPR:
-      compcode = lcompcode | ~rcompcode;
+      if (signed_bool)
+        compcode = ~lcompcode | rcompcode;
+      else
+        compcode = lcompcode | ~rcompcode;
       break;
 
     default:
@@ -3136,12 +3164,14 @@ tree
 combine_comparisons (location_t loc,
 		     enum tree_code code, enum tree_code lcode,
 		     enum tree_code rcode, tree truth_type,
+		     tree inner_truth_type,
 		     tree ll_arg, tree lr_arg)
 {
   bool honor_nans = HONOR_NANS (ll_arg);
   tree_code rescode;
   tree res;
-  rescode = combine_comparisons (code, lcode, rcode, truth_type,
+  rescode = combine_comparisons (code, lcode, rcode,
+				 truth_type, inner_truth_type, 
 				 honor_nans, &res);
   if (rescode == ERROR_MARK)
     return NULL_TREE;
@@ -6060,7 +6090,6 @@ fold_cond_expr_with_comparison (location_t loc, tree type,
 				enum tree_code comp_code,
 				tree arg00, tree arg01, tree arg1, tree arg2)
 {
-  tree arg1_type = TREE_TYPE (arg1);
   tree tem;
 
   STRIP_NOPS (arg1);
@@ -6103,8 +6132,8 @@ fold_cond_expr_with_comparison (location_t loc, tree type,
       {
       case EQ_EXPR:
       case UNEQ_EXPR:
-	tem = fold_convert_loc (loc, arg1_type, arg1);
-	return fold_convert_loc (loc, type, negate_expr (tem));
+	/* Reuse the negate/minus expression for overflow reasons. */
+	return fold_convert_loc (loc, type, arg2);
       case NE_EXPR:
       case LTGT_EXPR:
 	return fold_convert_loc (loc, type, arg1);
@@ -6504,7 +6533,8 @@ fold_truth_andor_1 (location_t loc, enum tree_code code, tree truth_type,
           && operand_equal_p (lr_arg, rr_arg, 0))
 	{
           result = combine_comparisons (loc, code, lcode, rcode,
-					truth_type, ll_arg, lr_arg);
+					truth_type, TREE_TYPE (lhs),
+					ll_arg, lr_arg);
 	  if (result)
 	    return result;
 	}
@@ -6513,7 +6543,8 @@ fold_truth_andor_1 (location_t loc, enum tree_code code, tree truth_type,
 	{
           result = combine_comparisons (loc, code, lcode,
 					swap_tree_comparison (rcode),
-					truth_type, ll_arg, lr_arg);
+					truth_type,  TREE_TYPE (lhs),
+					ll_arg, lr_arg);
 	  if (result)
 	    return result;
 	}
@@ -7013,6 +7044,11 @@ fold_binary_op_with_conditional_arg (location_t loc,
   if (TREE_CODE (cond) == COND_EXPR
       || TREE_CODE (cond) == VEC_COND_EXPR)
     {
+      /* Do not sink an operation with a scalar result, such as an
+	 equality comparison of two vectors, into the arms of a
+	 VEC_COND_EXPR.  */
+      if (TREE_CODE (cond) == VEC_COND_EXPR && !VECTOR_TYPE_P (type))
+	return NULL_TREE;
       test = TREE_OPERAND (cond, 0);
       true_value = TREE_OPERAND (cond, 1);
       false_value = TREE_OPERAND (cond, 2);
@@ -7138,9 +7174,10 @@ fold_real_zero_addition_p (const_tree type, const_tree arg,
    due to truncation/rounding.
 */
 bool
-fold_cmp_float_cst_p (wide_int lo, wide_int hi, enum tree_code cmp,
+fold_cmp_float_cst_p (const wide_int &lo, const wide_int &hi,
+		      enum tree_code cmp,
 		      const REAL_VALUE_TYPE *r, format_helper fmt,
-		      wide_int i, signop isign)
+		      const wide_int &i, signop isign)
 {
   REAL_VALUE_TYPE raw;
   REAL_VALUE_TYPE rnd;
@@ -9122,6 +9159,18 @@ fold_view_convert_vector_encoding (tree type, tree expr)
 
   poly_uint64 type_units = TYPE_VECTOR_SUBPARTS (type);
   poly_uint64 expr_units = TYPE_VECTOR_SUBPARTS (expr_type);
+
+  /* Vectors with container padding (such as AVX512 2-lane or 4-lane masks
+     where TYPE_SIZE is 8 bits but only 2 or 4 bits are used) cannot be
+     represented safely by operating directly on the vector encoding.
+     Let the general VIEW_CONVERT handling cope with that case.  */
+  if (VECTOR_BOOLEAN_TYPE_P (type)
+      && maybe_ne (type_bits, type_units * TYPE_PRECISION (TREE_TYPE (type))))
+    return NULL_TREE;
+  if (VECTOR_BOOLEAN_TYPE_P (expr_type)
+      && maybe_ne (expr_bits, expr_units * TYPE_PRECISION (TREE_TYPE (expr_type))))
+    return NULL_TREE;
+
   unsigned int type_elt_bits = vector_element_size (type_bits, type_units);
   unsigned int expr_elt_bits = vector_element_size (expr_bits, expr_units);
 
@@ -14417,6 +14466,13 @@ tree_expr_maybe_signaling_nan_p (const_tree x)
     {
     case REAL_CST:
       return real_issignaling_nan (TREE_REAL_CST_PTR (x));
+    case PLUS_EXPR:
+    case MINUS_EXPR:
+    case MULT_EXPR:
+    case RDIV_EXPR:
+    case MIN_EXPR:
+    case MAX_EXPR:
+    case FIX_TRUNC_EXPR:
     case FLOAT_EXPR:
       return false;
     case ABS_EXPR:
@@ -14425,10 +14481,6 @@ tree_expr_maybe_signaling_nan_p (const_tree x)
     case NON_LVALUE_EXPR:
     case SAVE_EXPR:
       return tree_expr_maybe_signaling_nan_p (TREE_OPERAND (x, 0));
-    case MIN_EXPR:
-    case MAX_EXPR:
-      return tree_expr_maybe_signaling_nan_p (TREE_OPERAND (x, 0))
-	     || tree_expr_maybe_signaling_nan_p (TREE_OPERAND (x, 1));
     case COND_EXPR:
       return tree_expr_maybe_signaling_nan_p (TREE_OPERAND (x, 1))
 	     || tree_expr_maybe_signaling_nan_p (TREE_OPERAND (x, 2));
@@ -14438,12 +14490,44 @@ tree_expr_maybe_signaling_nan_p (const_tree x)
 	CASE_CFN_FABS:
 	CASE_CFN_FABS_FN:
 	  return tree_expr_maybe_signaling_nan_p (CALL_EXPR_ARG (x, 0));
+	CASE_CFN_COPYSIGN:
+	CASE_CFN_COPYSIGN_FN:
+	  return tree_expr_maybe_signaling_nan_p (CALL_EXPR_ARG (x, 0));
+	CASE_CFN_ATAN:
+	CASE_CFN_ATAN_FN:
+	CASE_CFN_CEIL:
+	CASE_CFN_CEIL_FN:
+	CASE_CFN_COS:
+	CASE_CFN_COS_FN:
+	CASE_CFN_ERF:
+	CASE_CFN_ERF_FN:
+	CASE_CFN_EXP:
+	CASE_CFN_EXP_FN:
+	CASE_CFN_FLOOR:
+	CASE_CFN_FLOOR_FN:
 	CASE_CFN_FMAX:
 	CASE_CFN_FMAX_FN:
 	CASE_CFN_FMIN:
 	CASE_CFN_FMIN_FN:
-	  return tree_expr_maybe_signaling_nan_p (CALL_EXPR_ARG (x, 0))
-		 || tree_expr_maybe_signaling_nan_p (CALL_EXPR_ARG (x, 1));
+	CASE_CFN_FMOD:
+	CASE_CFN_FMOD_FN:
+	CASE_CFN_HYPOT:
+	CASE_CFN_HYPOT_FN:
+	CASE_CFN_MODF:
+	CASE_CFN_MODF_FN:
+	CASE_CFN_POW:
+	CASE_CFN_POW_FN:
+	CASE_CFN_ROUND:
+	CASE_CFN_ROUND_FN:
+	CASE_CFN_SIN:
+	CASE_CFN_SIN_FN:
+	CASE_CFN_SQRT:
+	CASE_CFN_SQRT_FN:
+	CASE_CFN_TAN:
+	CASE_CFN_TAN_FN:
+	CASE_CFN_TRUNC:
+	CASE_CFN_TRUNC_FN:
+	  return false;
 	default:
 	  return true;
 	}
@@ -14856,6 +14940,9 @@ tree_call_nonnegative_p (tree type, combined_fn fn, tree arg0, tree arg1,
     CASE_CFN_CLRSB:
     CASE_CFN_BSWAP:
     CASE_CFN_BITREVERSE:
+    case CFN_CLMUL:
+    case CFN_BITCOMPRESS:
+    case CFN_BITEXPAND:
       /* Always true.  */
       return true;
 

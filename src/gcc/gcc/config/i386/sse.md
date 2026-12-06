@@ -414,11 +414,6 @@
   [V32QI V16QI V16HI V8HI V8SI V4SI V4DI V2DI V2TI V1TI
    V16HF V8HF V8SF V4SF V4DF V2DF])
 
-;; All 512bit vector modes
-(define_mode_iterator V_512
-  [V64QI V32HI V16SI V8DI
-   V16SF V8DF V32HF V32BF])
-
 ;; All 256bit and 512bit vector modes
 (define_mode_iterator V_256_512
   [V32QI V16HI V16HF V16BF V8SI V4DI V8SF V4DF
@@ -493,9 +488,6 @@
 (define_mode_iterator VF1_128_256
   [(V8SF "TARGET_AVX") V4SF])
 
-(define_mode_iterator VF1_128_256VL
-  [V8SF (V4SF "TARGET_AVX512VL")])
-
 ;; All DFmode vector float modes
 (define_mode_iterator VF2
   [(V8DF "TARGET_AVX512F") (V4DF "TARGET_AVX") V2DF])
@@ -507,10 +499,6 @@
    (V16HF "TARGET_AVX512FP16 && TARGET_AVX512VL")
    (V8HF "TARGET_AVX512FP16 && TARGET_AVX512VL")
    (V8DF "TARGET_AVX512F") (V4DF "TARGET_AVX") V2DF])
-
-;; 128- and 256-bit DF vector modes
-(define_mode_iterator VF2_128_256
-  [(V4DF "TARGET_AVX") V2DF])
 
 (define_mode_iterator VF2_512_256
   [(V8DF "TARGET_AVX512F") V4DF])
@@ -679,15 +667,9 @@
 (define_mode_iterator VI1_AVX512F
   [(V64QI "TARGET_AVX512F") (V32QI "TARGET_AVX") V16QI])
 
-(define_mode_iterator VI1_AVX512VNNI
-  [(V64QI "TARGET_AVX512VNNI") (V32QI "TARGET_AVX2") V16QI])
-
 (define_mode_iterator VI12_256_512_AVX512VL
   [V64QI (V32QI "TARGET_AVX512VL")
    V32HI (V16HI "TARGET_AVX512VL")])
-
-(define_mode_iterator VI2_AVX2
-  [(V16HI "TARGET_AVX2") V8HI])
 
 (define_mode_iterator VI2_AVX2_AVX512BW
   [(V32HI "TARGET_AVX512BW") (V16HI "TARGET_AVX2") V8HI])
@@ -695,8 +677,8 @@
 (define_mode_iterator VI2_AVX512F
   [(V32HI "TARGET_AVX512F") (V16HI "TARGET_AVX2") V8HI])
 
-(define_mode_iterator VI2_AVX10_2
-  [(V32HI "TARGET_AVX10_2") (V16HI "TARGET_AVX2") V8HI])
+(define_mode_iterator VI2_AVX10V1AUX
+  [(V32HI "TARGET_AVX10V1AUX") (V16HI "TARGET_AVX2") V8HI])
 
 (define_mode_iterator VI2_AVX512VNNIBW
   [(V32HI "TARGET_AVX512BW || TARGET_AVX512VNNI")
@@ -716,6 +698,9 @@
 
 (define_mode_iterator VI4_AVX10_2
   [(V16SI "TARGET_AVX10_2") V8SI V4SI])
+
+(define_mode_iterator VI4_AVX10V1AUX
+  [(V16SI "TARGET_AVX10V1AUX") V8SI V4SI])
 
 (define_mode_iterator VI48_AVX512F_AVX512VL
   [V4SI V8SI (V16SI "TARGET_AVX512F")
@@ -806,10 +791,6 @@
    V16SI (V8SI "TARGET_AVX512VL") (V4SI "TARGET_AVX512VL")
    V8DI (V4DI "TARGET_AVX512VL") (V2DI "TARGET_AVX512VL")])
 
-(define_mode_iterator VI48_AVX2
-  [(V8SI "TARGET_AVX2") V4SI
-   (V4DI "TARGET_AVX2") V2DI])
-
 (define_mode_iterator VI248_AVX2
   [(V16HI "TARGET_AVX2") V8HI
    (V8SI "TARGET_AVX2") V4SI
@@ -858,7 +839,7 @@
 
 
 (define_mode_iterator VF4_128_8_256
-  [V4DF V4SF])
+  [(V4DF "TARGET_AVX512FP16 && TARGET_AVX512VL") V4SF])
 
 (define_mode_attr avx512
   [(V16QI "avx512vl") (V32QI "avx512vl") (V64QI "avx512bw")
@@ -912,12 +893,6 @@
    (V8SF "avx") (V4DF "avx")
    (V4SI "avx2") (V2DI "avx2")
    (V8SI "avx2") (V4DI "avx2")])
-
-(define_mode_attr vec_avx2
-  [(V16QI "vec") (V32QI "avx2")
-   (V8HI "vec") (V16HI "avx2")
-   (V4SI "vec") (V8SI "avx2")
-   (V2DI "vec") (V4DI "avx2")])
 
 (define_mode_attr avx2_avx512
   [(V4SI "avx2") (V8SI "avx2") (V16SI "avx512f")
@@ -1006,7 +981,6 @@
 (define_mode_iterator VI48_256 [V8SI V4DI])
 (define_mode_iterator VI48_512
   [V16SI V8DI])
-(define_mode_iterator VI4_256_8_512 [V8SI V8DI])
 (define_mode_iterator VI_AVX512BW
   [V16SI V8DI
    (V32HI "TARGET_AVX512BW") (V64QI "TARGET_AVX512BW")])
@@ -1030,7 +1004,8 @@
    (V8DI "TARGET_AVX512F") (V8DF "TARGET_AVX512F")
    (V4DI "TARGET_AVX512VL") (V4DF  "TARGET_AVX512VL")])
 (define_mode_iterator VF48H_AVX512VL
-  [V8DF V16SF (V8SF "TARGET_AVX512VL")])
+  [(V8DF "TARGET_AVX512FP16") (V16SF "TARGET_AVX512F")
+   (V8SF "TARGET_F16C || TARGET_AVX512VL")])
 
 (define_mode_iterator VF48_128
   [V2DF V4SF])
@@ -1267,7 +1242,8 @@
    (V4TI "V16SF") (V2TI "V8SF") (V1TI "V4SF")
    (V8SF "V8SF") (V4SF "V4SF")
    (V4DF "V8SF") (V2DF "V4SF")
-   (V32HF "V16SF") (V16HF "V8SF") (V8HF "V4SF")])
+   (V32HF "V16SF") (V16HF "V8SF") (V8HF "V4SF")
+   (V32BF "V16SF") (V16BF "V8SF") (V8BF "V4SF")])
 
 (define_mode_attr ssePSmodelower
   [(V16SI "v16sf") (V8DF "v16sf")
@@ -1279,7 +1255,8 @@
    (V4TI "v16sf") (V2TI "v8sf") (V1TI "v4sf")
    (V8SF "v8sf") (V4SF "v4sf")
    (V4DF "v8sf") (V2DF "v4sf")
-   (V32HF "v16sf") (V16HF "v8sf") (V8HF "v4sf")])
+   (V32HF "v16sf") (V16HF "v8sf") (V8HF "v4sf")
+   (V32BF "v16sf") (V16BF "v8sf") (V8BF "v4sf")])
 
 (define_mode_attr ssePSmode2
   [(V8DI "V8SF") (V4DI "V4SF")])
@@ -1591,7 +1568,7 @@
 	(match_operand:VMOVE 1 "int_float_vector_all_ones_operand" "<sseconstm1>"))
    (unspec [(match_operand:VMOVE 2 "register_operand" "0")] UNSPEC_INSN_FALSE_DEP)]
    "TARGET_AVX512VL || <MODE_SIZE> == 64"
-   "vpternlogd\t{$0xFF, %0, %0, %0|%0, %0, %0, 0xFF}"
+   "vpternlogd\t{$255, %0, %0, %0|%0, %0, %0, 255}"
   [(set_attr "type" "sselog1")
    (set_attr "prefix" "evex")
    (set (attr "mode")
@@ -1958,7 +1935,7 @@
       if (TARGET_SSE4_1)
         emit_insn (gen_sse4_1_pinsrd (operands[0], operands[0],
 				      gen_highpart (SImode, operands[1]),
-				      GEN_INT (2)));
+				      const2_rtx));
       else
 	{
 	  emit_insn (gen_sse2_loadld (operands[2], CONST0_RTX (V4SImode),
@@ -2662,7 +2639,8 @@
   [(set (match_operand:VFB 0 "register_operand" "=x,x,v,v")
 	(absneg:VFB
 	  (match_operand:VFB 1 "vector_operand" "0,xBm,v,m")))
-   (use (match_operand:VFB 2 "vector_operand" "xBm,0,vm,v"))]
+   (use (unspec:VFB [(match_operand:VFB 2 "vector_operand" "xBm,0,vm,v")]
+		    <absneg_mask>))]
   "TARGET_SSE"
   "#"
   "&& reload_completed"
@@ -2687,7 +2665,8 @@
 	(neg:VF
 	  (abs:VF
 	    (match_operand:VF 1 "vector_operand" "0,xBm,v,m"))))
-   (use (match_operand:VF 2 "vector_operand" "xBm,0,vm,v"))]
+   (use (unspec:VF [(match_operand:VF 2 "vector_operand" "xBm,0,vm,v")]
+		   UNSPEC_NEG_MASK))]
   "TARGET_SSE"
   "#"
   "&& reload_completed"
@@ -2706,6 +2685,19 @@
    }
 }
   [(set_attr "isa" "noavx,noavx,avx,avx")])
+
+;; -(-fabs (x)): combine simplifies the NEG of *nabs<mode>2 into an ABS,
+;; but keeps the USE of the sign mask of the NEG.  Expand it again as an
+;; ABS, with its own mask.
+(define_insn_and_split "*abs<mode>2_neg_mask"
+  [(set (match_operand:VFB 0 "register_operand")
+	(abs:VFB (match_operand:VFB 1 "vector_operand")))
+   (use (unspec:VFB [(match_operand:VFB 2)] UNSPEC_NEG_MASK))]
+  "TARGET_SSE && ix86_pre_reload_split ()"
+  "#"
+  "&& 1"
+  [(const_int 0)]
+  "ix86_expand_fp_absneg_operator (ABS, <MODE>mode, operands); DONE;")
 
 (define_expand "cond_<insn><mode>"
   [(set (match_operand:VFH 0 "register_operand")
@@ -3444,7 +3436,7 @@
    operands[6] = gen_rtx_UNSPEC (<MODE>mode, v, u);
  })
 
-(define_insn_and_split "*minmax<mode>3_2"
+(define_insn_and_split "*minmax<mode>3_2<blendv_or_movcc>"
   [(set (match_operand:VF_128_256 0 "register_operand")
 	(unspec:VF_128_256
 	  [(match_operand:VF_128_256 1 "nonimmediate_operand")
@@ -3452,7 +3444,7 @@
 	   (lt:VF_128_256
 	     (match_operand:VF_128_256 3 "nonimmediate_operand")
 	     (match_operand:VF_128_256 4 "nonimmediate_operand"))]
-	     UNSPEC_BLENDV))]
+	     BLENDV_OR_MOVCC))]
   "TARGET_SSE && ix86_pre_reload_split ()
    && ((rtx_equal_p (operands[1], operands[3])
 	&& rtx_equal_p (operands[2], operands[4]))
@@ -3468,10 +3460,38 @@
 
    if (MEM_P (operands[2]))
      operands[2] = force_reg (<MODE>mode, operands[2]);
+   /* ieee_<ieee_maxmin><mode>3 takes a vector_operand here, which rejects
+      a misaligned MEM without AVX.  Use a register in that case.  */
+   if (!vector_operand (operands[1], <MODE>mode))
+     operands[1] = force_reg (<MODE>mode, operands[1]);
    rtvec v = gen_rtvec (2, operands[2], operands[1]);
    operands[5] = gen_rtx_UNSPEC (<MODE>mode, v, u);
  })
 
+
+;; A vector conditional move on a target that avoids blendv
+;; (see ix86_expand_sse_movcc).  It is kept as one insn so that combine
+;; can turn it into a min or max, and is split into
+;; (op3 & op2) | (~op3 & op1) otherwise by ix86_expand_sse_movcc_logic.
+;; Constant arms are accepted so that a constant that only becomes known
+;; after expand (e.g. a zero arm after if-conversion) still gets the
+;; shorter sequences there.
+(define_insn_and_split "*sse_movcc_logic<mode>"
+  [(set (match_operand:VF_128_256 0 "register_operand")
+	(unspec:VF_128_256
+	  [(match_operand:VF_128_256 1 "vector_or_const_vector_operand")
+	   (match_operand:VF_128_256 2 "vector_or_const_vector_operand")
+	   (match_operand:VF_128_256 3 "register_operand")]
+	  UNSPEC_SSE_MOVCC))]
+  "TARGET_SSE && ix86_pre_reload_split ()"
+  "#"
+  "&& 1"
+  [(const_int 0)]
+{
+  ix86_expand_sse_movcc_logic (operands[0], operands[3], operands[2],
+			       operands[1]);
+  DONE;
+})
 
 (define_insn_and_split "*minmax<mode>3_3"
   [(set (match_operand:VF_128_256 0 "register_operand")
@@ -3492,6 +3512,10 @@
      u = UNSPEC_IEEE_MAX;
 
    rtx tmp = force_reg (<MODE>mode, operands[3]);
+   /* ieee_<ieee_maxmin><mode>3 takes a vector_operand here, which rejects
+      a misaligned MEM without AVX.  Use a register in that case.  */
+   if (!vector_operand (operands[2], <MODE>mode))
+     operands[2] = force_reg (<MODE>mode, operands[2]);
    rtvec v = gen_rtvec (2, tmp, operands[2]);
    operands[5] = gen_rtx_UNSPEC (<MODE>mode, v, u);
  })
@@ -6411,15 +6435,7 @@
 	  (match_operand:<avx512fmaskmode> 1 "register_operand")))]
   "TARGET_AVX512F"
 {
-  rtx tmp = gen_reg_rtx (<MODE>mode);
-  emit_insn (gen_fma<mode>4 (tmp,
-			     operands[2],
-			     operands[3],
-			     operands[4]));
-  emit_move_insn (operands[0], gen_rtx_VEC_MERGE (<MODE>mode,
-						  tmp,
-						  operands[5],
-						  operands[1]));
+  ix86_expand_cond_fma (operands, false, false);
   DONE;
 })
 
@@ -6516,15 +6532,7 @@
 	  (match_operand:<avx512fmaskmode> 1 "register_operand")))]
   "TARGET_AVX512F"
 {
-  rtx tmp = gen_reg_rtx (<MODE>mode);
-  emit_insn (gen_fms<mode>4 (tmp,
-			     operands[2],
-			     operands[3],
-			     operands[4]));
-  emit_move_insn (operands[0], gen_rtx_VEC_MERGE (<MODE>mode,
-						  tmp,
-						  operands[5],
-						  operands[1]));
+  ix86_expand_cond_fma (operands, false, true);
   DONE;
 })
 
@@ -6623,15 +6631,7 @@
 	  (match_operand:<avx512fmaskmode> 1 "register_operand")))]
   "TARGET_AVX512F"
 {
-  rtx tmp = gen_reg_rtx (<MODE>mode);
-  emit_insn (gen_fnma<mode>4 (tmp,
-			      operands[2],
-			      operands[3],
-			      operands[4]));
-  emit_move_insn (operands[0], gen_rtx_VEC_MERGE (<MODE>mode,
-						  tmp,
-						  operands[5],
-						  operands[1]));
+  ix86_expand_cond_fma (operands, true, false);
   DONE;
 })
 
@@ -6733,15 +6733,7 @@
 	  (match_operand:<avx512fmaskmode> 1 "register_operand")))]
   "TARGET_AVX512F"
 {
-  rtx tmp = gen_reg_rtx (<MODE>mode);
-  emit_insn (gen_fnms<mode>4 (tmp,
-			      operands[2],
-			      operands[3],
-			      operands[4]));
-  emit_move_insn (operands[0], gen_rtx_VEC_MERGE (<MODE>mode,
-						  tmp,
-						  operands[5],
-						  operands[1]));
+  ix86_expand_cond_fma (operands, true, true);
   DONE;
 })
 
@@ -8010,13 +8002,19 @@
 (define_mode_attr vunpck_extract_mode
   [(V32HF "v32hf") (V16HF "v16hf") (V8HF "v16hf")])
 
+;; HFmode vectors that can be unpacked to float by vcvtph2ps.
+(define_mode_iterator VHF_F16C
+  [(V32HF "TARGET_AVX512F")
+   (V16HF "TARGET_F16C || TARGET_AVX512VL")
+   (V8HF "TARGET_F16C || TARGET_AVX512VL")])
+
 (define_expand "vec_unpacks_lo_<mode>"
   [(match_operand:<ssePSmode> 0 "register_operand")
-   (match_operand:VHF_AVX512VL 1 "register_operand")]
-  "TARGET_AVX512FP16"
+   (match_operand:VHF_F16C 1 "register_operand")]
+  ""
 {
-  rtx tem = operands[1];
-  rtx (*gen) (rtx, rtx);
+  rtx tem;
+  rtx_insn *(*gen) (rtx, rtx);
   if (<MODE>mode != V8HFmode)
     {
       tem = gen_reg_rtx (<ssehalfvecmode>mode);
@@ -8025,7 +8023,11 @@
       gen = gen_extend<ssehalfvecmodelower><ssePSmodelower>2;
     }
   else
-    gen = gen_avx512fp16_float_extend_phv4sf2;
+    {
+      tem = force_reg (V8HFmode, operands[1]);
+      tem = lowpart_subreg (V4HFmode, tem, V8HFmode);
+      gen = gen_insn_extendv4hfv4sf2;
+    }
 
   emit_insn (gen (operands[0], tem));
   DONE;
@@ -8033,11 +8035,11 @@
 
 (define_expand "vec_unpacks_hi_<mode>"
   [(match_operand:<ssePSmode> 0 "register_operand")
-   (match_operand:VHF_AVX512VL 1 "register_operand")]
-  "TARGET_AVX512FP16"
+   (match_operand:VHF_F16C 1 "register_operand")]
+  ""
 {
-  rtx tem = operands[1];
-  rtx (*gen) (rtx, rtx);
+  rtx tem;
+  rtx_insn *(*gen) (rtx, rtx);
   if (<MODE>mode != V8HFmode)
     {
       tem = gen_reg_rtx (<ssehalfvecmode>mode);
@@ -8054,8 +8056,9 @@
 
       rtx selector = gen_rtx_PARALLEL (VOIDmode, tmp);
       emit_move_insn (tem,
-		     gen_rtx_VEC_SELECT (V8HFmode, operands[1], selector));
-      gen = gen_avx512fp16_float_extend_phv4sf2;
+		      gen_rtx_VEC_SELECT (V8HFmode, operands[1], selector));
+      tem = lowpart_subreg (V4HFmode, tem, V8HFmode);
+      gen = gen_insn_extendv4hfv4sf2;
     }
 
   emit_insn (gen (operands[0], tem));
@@ -8504,7 +8507,27 @@
   [(set (match_operand:VF48H_AVX512VL 0 "register_operand")
 	(float_extend:VF48H_AVX512VL
 	  (match_operand:<ssePHmode> 1 "nonimmediate_operand")))]
-  "TARGET_AVX512FP16")
+  "TARGET_F16C || TARGET_AVX512F"
+{
+  if (!TARGET_AVX512FP16
+      || (<MODE>mode == V8SFmode && !TARGET_AVX512VL))
+    {
+      rtx tem = force_reg (<ssePHmode>mode, operands[1]);
+      if (<MODE>mode == V8SFmode)
+	emit_insn (gen_vcvtph2ps256 (operands[0],
+				     lowpart_subreg (V8HImode, tem,
+						     V8HFmode)));
+      else
+	emit_insn (gen_avx512f_vcvtph2ps512_mask (operands[0],
+						  lowpart_subreg (V16HImode,
+								  tem,
+								  V16HFmode),
+						  CONST0_RTX (V16SFmode),
+						  force_reg (HImode,
+							     constm1_rtx)));
+      DONE;
+    }
+})
 
 (define_insn "avx512fp16_float_extend_ph<mode>2<mask_name><round_saeonly_name>"
   [(set (match_operand:VF48H_AVX512VL 0 "register_operand" "=v")
@@ -8520,15 +8543,29 @@
   [(set (match_operand:VF4_128_8_256 0 "register_operand")
 	(float_extend:VF4_128_8_256
 	  (match_operand:V4HF 1 "nonimmediate_operand")))]
-  "TARGET_AVX512FP16 && TARGET_AVX512VL"
+  "TARGET_F16C || TARGET_AVX512VL"
 {
   if (!MEM_P (operands[1]))
     {
+      if (!(TARGET_AVX512FP16 && TARGET_AVX512VL))
+	{
+	  rtx tem = force_reg (V4HFmode, operands[1]);
+	  tem = lowpart_subreg (V4HImode, tem, V4HFmode);
+	  tem = lowpart_subreg (V8HImode, force_reg (V4HImode, tem), V4HImode);
+	  emit_insn (gen_vcvtph2ps (operands[0], tem));
+	  DONE;
+	}
       operands[1] = lowpart_subreg (V8HFmode,
 				    force_reg (V4HFmode, operands[1]),
 				    V4HFmode);
       emit_insn (gen_avx512fp16_float_extend_ph<mode>2
 		 (operands[0], operands[1]));
+      DONE;
+    }
+  else if (!(TARGET_AVX512FP16 && TARGET_AVX512VL))
+    {
+      rtx mem = adjust_address_nv (operands[1], V4HImode, 0);
+      emit_insn (gen_vcvtph2ps_load (operands[0], mem));
       DONE;
     }
 })
@@ -8598,7 +8635,35 @@
   [(set (match_operand:<ssePHmode> 0 "register_operand")
 	(float_truncate:<ssePHmode>
 	  (match_operand:VF48H_AVX512VL 1 "nonimmediate_operand")))]
-  "TARGET_AVX512FP16")
+  "TARGET_F16C || TARGET_AVX512F"
+{
+  if (!TARGET_AVX512FP16
+      || (<MODE>mode == V8SFmode && !TARGET_AVX512VL))
+    {
+      rtx tem;
+      if (<MODE>mode == V8SFmode)
+	{
+	  tem = gen_reg_rtx (V8HImode);
+	  emit_insn (gen_vcvtps2ph256 (tem, force_reg (<MODE>mode,
+						       operands[1]),
+				       GEN_INT (4)));
+	}
+      else
+	{
+	  tem = gen_reg_rtx (V16HImode);
+	  emit_insn (gen_avx512f_vcvtps2ph512_mask (tem,
+						    force_reg (<MODE>mode,
+							       operands[1]),
+						    GEN_INT (4),
+						    CONST0_RTX (V16HImode),
+						    force_reg (HImode,
+							       constm1_rtx)));
+	}
+      emit_move_insn (operands[0], lowpart_subreg (<ssePHmode>mode, tem,
+						   GET_MODE (tem)));
+      DONE;
+    }
+})
 
 (define_insn "avx512fp16_vcvt<castmode>2ph_<mode><mask_name><round_name>"
   [(set (match_operand:<ssePHmode> 0 "register_operand" "=v")
@@ -8610,14 +8675,37 @@
    (set_attr "prefix" "evex")
    (set_attr "mode" "<sseinsnmode>")])
 
+;; V4SF -> V8HF, upper half zero.  Shared by truncv4sfv4hf2 and
+;; vec_pack_trunc_v4sf so neither needs to go through V4HFmode.
+(define_expand "f16c_truncv4sfv8hf2"
+  [(match_operand:V8HF 0 "register_operand")
+   (match_operand:V4SF 1 "vector_operand")]
+  "TARGET_F16C || TARGET_AVX512VL"
+{
+  if (TARGET_AVX512FP16 && TARGET_AVX512VL)
+    emit_insn (gen_avx512fp16_truncv4sfv4hf2 (operands[0], operands[1]));
+  else
+    {
+      rtx tem = gen_reg_rtx (V8HImode);
+      emit_insn (gen_vcvtps2ph (tem, force_reg (V4SFmode, operands[1]),
+				GEN_INT (4)));
+      emit_move_insn (operands[0], lowpart_subreg (V8HFmode, tem, V8HImode));
+    }
+  DONE;
+})
+
 (define_expand "trunc<mode>v4hf2"
   [(set (match_operand:V4HF 0 "register_operand")
 	(float_truncate:V4HF (match_operand:VF4_128_8_256 1 "vector_operand")))]
-  "TARGET_AVX512FP16 && TARGET_AVX512VL"
+  "TARGET_F16C || TARGET_AVX512VL"
 {
   rtx dest = gen_reg_rtx (V8HFmode);
 
-  emit_insn (gen_avx512fp16_trunc<mode>v4hf2 (dest, operands[1]));
+  if (<MODE>mode == V4SFmode)
+    emit_insn (gen_f16c_truncv4sfv8hf2 (dest, operands[1]));
+  else
+    emit_insn (gen_avx512fp16_trunc<mode>v4hf2 (dest, operands[1]));
+
   emit_move_insn (operands[0], lowpart_subreg (V4HFmode, dest, V8HFmode));
   DONE;
 })
@@ -9963,12 +10051,12 @@
 {
   rtx r1 = gen_reg_rtx (<vpckfloat_temp_mode>mode);
   rtx r2 = gen_reg_rtx (<vpckfloat_temp_mode>mode);
-  rtx (*gen) (rtx, rtx);
+  rtx_insn *(*gen) (rtx, rtx);
 
   if (<MODE>mode == V2DImode)
     gen = gen_avx512dq_float<floatunssuffix>v2div2sf2;
   else
-    gen = gen_float<floatunssuffix><mode><vpckfloat_op_mode>2;
+    gen = gen_insn_float<floatunssuffix><mode><vpckfloat_op_mode>2;
   emit_insn (gen (r1, operands[1]));
   emit_insn (gen (r2, operands[2]));
   if (<MODE>mode == V2DImode)
@@ -9988,12 +10076,12 @@
 {
   rtx r1 = gen_reg_rtx (<vpckfloat_temp_mode>mode);
   rtx r2 = gen_reg_rtx (<vpckfloat_temp_mode>mode);
-  rtx (*gen) (rtx, rtx);
+  rtx_insn *(*gen) (rtx, rtx);
 
   if (<MODE>mode == V4SImode)
     gen = gen_avx512fp16_float<floatunssuffix>v4siv4hf2;
   else
-    gen = gen_float<floatunssuffix><mode><vpckfloat_op_mode>2;
+    gen = gen_insn_float<floatunssuffix><mode><vpckfloat_op_mode>2;
   emit_insn (gen (r1, operands[1]));
   emit_insn (gen (r2, operands[2]));
   if (<MODE>mode == V4SImode)
@@ -10144,15 +10232,6 @@
   [(set_attr "type" "ssecvt")
    (set_attr "prefix" "<mask_prefix>")
    (set_attr "mode" "OI")])
-
-(define_expand "avx_cvtpd2dq256_2"
-  [(set (match_operand:V8SI 0 "register_operand")
-	(vec_concat:V8SI
-	  (unspec:V4SI [(match_operand:V4DF 1 "nonimmediate_operand")]
-		       UNSPEC_FIX_NOTRUNC)
-	  (match_dup 2)))]
-  "TARGET_AVX"
-  "operands[2] = CONST0_RTX (V4SImode);")
 
 (define_insn "*avx_cvtpd2dq256_2"
   [(set (match_operand:V8SI 0 "register_operand" "=v")
@@ -10529,17 +10608,17 @@
   "TARGET_AVX512DQ"
 {
   rtx tem = operands[1];
-  rtx (*gen) (rtx, rtx);
+  rtx_insn *(*gen) (rtx, rtx);
 
   if (<MODE>mode != V4SFmode)
     {
       tem = gen_reg_rtx (<ssehalfvecmode>mode);
       emit_insn (gen_vec_extract_lo_<vunpckfixt_extract_mode> (tem,
 							       operands[1]));
-      gen = gen_fix<fixunssuffix>_trunc<ssehalfvecmodelower><vunpckfixt_model>2;
+gen = gen_insn_fix<fixunssuffix>_trunc<ssehalfvecmodelower><vunpckfixt_model>2;
     }
   else
-    gen = gen_avx512dq_fix<fixunssuffix>_truncv2sfv2di2;
+    gen = gen_insn_avx512dq_fix<fixunssuffix>_truncv2sfv2di2;
 
   emit_insn (gen (operands[0], tem));
   DONE;
@@ -10552,20 +10631,20 @@
   "TARGET_AVX512DQ"
 {
   rtx tem;
-  rtx (*gen) (rtx, rtx);
+  rtx_insn *(*gen) (rtx, rtx);
 
   if (<MODE>mode != V4SFmode)
     {
       tem = gen_reg_rtx (<ssehalfvecmode>mode);
       emit_insn (gen_vec_extract_hi_<vunpckfixt_extract_mode> (tem,
 							       operands[1]));
-      gen = gen_fix<fixunssuffix>_trunc<ssehalfvecmodelower><vunpckfixt_model>2;
+gen = gen_insn_fix<fixunssuffix>_trunc<ssehalfvecmodelower><vunpckfixt_model>2;
     }
   else
     {
       tem = gen_reg_rtx (V4SFmode);
       emit_insn (gen_avx_vpermilv4sf (tem, operands[1], GEN_INT (0x4e)));
-      gen = gen_avx512dq_fix<fixunssuffix>_truncv2sfv2di2;
+      gen = gen_insn_avx512dq_fix<fixunssuffix>_truncv2sfv2di2;
     }
 
   emit_insn (gen (operands[0], tem));
@@ -10579,16 +10658,16 @@
   "TARGET_AVX512FP16"
 {
   rtx tem = operands[1];
-  rtx (*gen) (rtx, rtx);
+  rtx_insn *(*gen) (rtx, rtx);
   if (<MODE>mode != V8HFmode)
     {
       tem = gen_reg_rtx (<ssehalfvecmode>mode);
       emit_insn (gen_vec_extract_lo_<vunpckfixt_extract_mode> (tem,
 							       operands[1]));
-      gen = gen_fix<fixunssuffix>_trunc<ssehalfvecmodelower><vunpckfixt_model>2;
+gen = gen_insn_fix<fixunssuffix>_trunc<ssehalfvecmodelower><vunpckfixt_model>2;
     }
   else
-    gen = gen_avx512fp16_fix<fixunssuffix>_trunc<vunpckfixt_model>2;
+    gen = gen_insn_avx512fp16_fix<fixunssuffix>_trunc<vunpckfixt_model>2;
 
   emit_insn (gen (operands[0], tem));
   DONE;
@@ -10601,13 +10680,13 @@
   "TARGET_AVX512FP16"
 {
   rtx tem = operands[1];
-  rtx (*gen) (rtx, rtx);
+  rtx_insn *(*gen) (rtx, rtx);
   if (<MODE>mode != V8HFmode)
     {
       tem = gen_reg_rtx (<ssehalfvecmode>mode);
       emit_insn (gen_vec_extract_hi_<vunpckfixt_extract_mode> (tem,
 							       operands[1]));
-      gen = gen_fix<fixunssuffix>_trunc<ssehalfvecmodelower><vunpckfixt_model>2;
+gen = gen_insn_fix<fixunssuffix>_trunc<ssehalfvecmodelower><vunpckfixt_model>2;
     }
   else
     {
@@ -10619,7 +10698,7 @@
       rtx selector = gen_rtx_PARALLEL (VOIDmode, tmp);
       emit_move_insn (tem,
 		     gen_rtx_VEC_SELECT (V8HFmode, operands[1], selector));
-      gen = gen_avx512fp16_fix<fixunssuffix>_trunc<vunpckfixt_model>2;
+      gen = gen_insn_avx512fp16_fix<fixunssuffix>_trunc<vunpckfixt_model>2;
     }
 
   emit_insn (gen (operands[0], tem));
@@ -10646,14 +10725,6 @@
   [(set_attr "type" "ssecvt")
    (set_attr "prefix" "evex")
    (set_attr "mode" "<sseintvecmode2>")])
-
-(define_expand "avx_cvttpd2dq256_2"
-  [(set (match_operand:V8SI 0 "register_operand")
-	(vec_concat:V8SI
-	  (fix:V4SI (match_operand:V4DF 1 "nonimmediate_operand"))
-	  (match_dup 2)))]
-  "TARGET_AVX"
-  "operands[2] = CONST0_RTX (V4SImode);")
 
 (define_insn "unspec_sse2_cvttpd2dq<mask_name>"
   [(set (match_operand:V4SI 0 "register_operand" "=v")
@@ -11046,7 +11117,7 @@
   "TARGET_AVX512F"
   "@
    vpmovm2<ssemodesuffix>\t{%1, %0|%0, %1}
-   vpternlog<ssemodesuffix>\t{$0x81, %0, %0, %0%{%1%}%{z%}|%0%{%1%}%{z%}, %0, %0, 0x81}"
+   vpternlog<ssemodesuffix>\t{$129, %0, %0, %0%{%1%}%{z%}|%0%{%1%}%{z%}, %0, %0, 129}"
   "&& !TARGET_AVX512DQ && reload_completed
    && optimize_function_for_speed_p (cfun)"
   [(set (match_dup 0) (match_dup 4))
@@ -11089,7 +11160,7 @@
 	  (match_operand:<avx512fmaskmode> 1 "register_operand" "Yk")))
    (unspec [(match_operand:VI48_AVX512VL 4 "register_operand" "0")] UNSPEC_INSN_FALSE_DEP)]
   "TARGET_AVX512F && !TARGET_AVX512DQ"
-  "vpternlog<ssemodesuffix>\t{$0x81, %0, %0, %0%{%1%}%{z%}|%0%{%1%}%{z%}, %0, %0, 0x81}"
+  "vpternlog<ssemodesuffix>\t{$129, %0, %0, %0%{%1%}%{z%}|%0%{%1%}%{z%}, %0, %0, 129}"
   [(set_attr "length_immediate" "1")
    (set_attr "prefix" "evex")
    (set_attr "mode" "<sseinsnmode>")])
@@ -11514,18 +11585,24 @@
   operands[4] = gen_reg_rtx (<sf2dfmode>mode);
 })
 
+;; HFmode vectors that can be packed from float by vcvtps2ph.
+(define_mode_iterator VF1_F16C
+  [(V16SF "TARGET_AVX512F")
+   (V8SF "TARGET_F16C || TARGET_AVX512VL")
+   (V4SF "TARGET_F16C || TARGET_AVX512VL")])
+
 (define_expand "vec_pack_trunc_<mode>"
   [(match_operand:<ssepackPHmode> 0 "register_operand")
-   (match_operand:VF1_AVX512VL 1 "register_operand")
-   (match_operand:VF1_AVX512VL 2 "register_operand")]
-  "TARGET_AVX512FP16"
+   (match_operand:VF1_F16C 1 "register_operand")
+   (match_operand:VF1_F16C 2 "register_operand")]
+  ""
 {
   rtx r1 = gen_reg_rtx (<vpckfloat_temp_mode>mode);
   rtx r2 = gen_reg_rtx (<vpckfloat_temp_mode>mode);
-  rtx (*gen) (rtx, rtx);
+  rtx_insn *(*gen) (rtx, rtx);
 
   if (<MODE>mode == V4SFmode)
-    gen = gen_avx512fp16_truncv4sfv4hf2;
+    gen = gen_f16c_truncv4sfv8hf2;
   else
     gen = gen_trunc<mode><vpckfloat_op_mode>2;
   emit_insn (gen (r1, operands[1]));
@@ -11536,7 +11613,6 @@
     emit_insn (gen_avx_vec_concat<vpckfloat_concat_mode> (operands[0],
 							  r1, r2));
   DONE;
-
 })
 
 (define_expand "vec_pack_trunc_v2df"
@@ -13506,7 +13582,7 @@
    (match_operand:QI 4 "register_operand")]
   "TARGET_AVX512F"
 {
-  rtx (*insn)(rtx, rtx, rtx, rtx);
+  rtx_insn *(*insn)(rtx, rtx, rtx, rtx);
   rtx dest = operands[0];
 
   if (MEM_P (dest) && !rtx_equal_p (dest, operands[3]))
@@ -13515,10 +13591,10 @@
   switch (INTVAL (operands[2]))
     {
     case 0:
-      insn = gen_vec_extract_lo_<mode>_mask;
+      insn = gen_insn_vec_extract_lo_<mode>_mask;
       break;
     case 1:
-      insn = gen_vec_extract_hi_<mode>_mask;
+      insn = gen_insn_vec_extract_hi_<mode>_mask;
       break;
     default:
       gcc_unreachable ();
@@ -13658,7 +13734,7 @@
    (match_operand:QI 4 "register_operand")]
   "TARGET_AVX512VL"
 {
-  rtx (*insn)(rtx, rtx, rtx, rtx);
+  rtx_insn *(*insn)(rtx, rtx, rtx, rtx);
   rtx dest = operands[0];
 
   if (MEM_P (dest)
@@ -13675,10 +13751,10 @@
   switch (INTVAL (operands[2]))
     {
     case 0:
-      insn = gen_vec_extract_lo_<mode>_mask;
+      insn = gen_insn_vec_extract_lo_<mode>_mask;
       break;
     case 1:
-      insn = gen_vec_extract_hi_<mode>_mask;
+      insn = gen_insn_vec_extract_hi_<mode>_mask;
       break;
     default:
       gcc_unreachable ();
@@ -13696,15 +13772,15 @@
    (match_operand:SI 2 "const_0_to_1_operand")]
   "TARGET_AVX"
 {
-  rtx (*insn)(rtx, rtx);
+  rtx_insn *(*insn)(rtx, rtx);
 
   switch (INTVAL (operands[2]))
     {
     case 0:
-      insn = gen_vec_extract_lo_<mode>;
+      insn = gen_insn_vec_extract_lo_<mode>;
       break;
     case 1:
-      insn = gen_vec_extract_hi_<mode>;
+      insn = gen_insn_vec_extract_hi_<mode>;
       break;
     default:
       gcc_unreachable ();
@@ -14162,7 +14238,7 @@
 	(vec_select:<ssescalarmode>
 	  (match_operand:VHFBF 1 "nonimmediate_operand" "vm,v,m")
 	  (parallel [(const_int 0)])))]
-  "TARGET_AVX512F && !(MEM_P (operands[0]) && MEM_P (operands[1]))"
+  "TARGET_AVX512BW && !(MEM_P (operands[0]) && MEM_P (operands[1]))"
   "#"
   "&& reload_completed"
   [(set (match_dup 0) (match_dup 1))]
@@ -14171,7 +14247,7 @@
 (define_insn "*vec_extract<mode>"
   [(set (match_operand:HFBF 0 "register_sse4nonimm_operand" "=?r,jm,m,x,Yw")
 	(vec_select:HFBF
-	  (match_operand:<ssevecmode> 1 "register_operand" "v,x,v,0,YW")
+	  (match_operand:<ssevecmode> 1 "register_operand" "YW,x,YW,0,YW")
 	  (parallel
 	    [(match_operand:SI 2 "const_0_to_7_operand")])))]
   "TARGET_SSE2"
@@ -14665,20 +14741,6 @@
 	  UNSPEC_VTERNLOG))]
   "substitute_vpternlog_operands (operands);")
 
-;; There must be lots of other combinations like
-;;
-;; (any_logic:V
-;;   (any_logic:V op1 op2)
-;;   (any_logic:V op1 op3))
-;;
-;; (any_logic:V
-;;   (any_logic:V
-;;     (any_logic:V op1, op2)
-;;     op3)
-;;   op1)
-;;
-;; and so on.
-
 (define_insn_and_split "*<avx512>_vpternlog<mode>_0"
   [(set (match_operand:V 0 "register_operand")
 	(match_operand:V 1 "ternlog_operand"))]
@@ -14698,226 +14760,6 @@
 		       operands[0]);
   DONE;
 })
-
-(define_code_iterator any_logic1 [and ior xor])
-(define_code_iterator any_logic2 [and ior xor])
-(define_code_attr logic_op [(and "&") (ior "|") (xor "^")])
-
-(define_insn_and_split "*<avx512>_vpternlog<mode>_1"
-  [(set (match_operand:V 0 "register_operand")
-	(any_logic:V
-	  (any_logic1:V
-	    (match_operand:V 1 "regmem_or_bitnot_regmem_operand")
-	    (match_operand:V 2 "regmem_or_bitnot_regmem_operand"))
-	  (any_logic2:V
-	    (match_operand:V 3 "regmem_or_bitnot_regmem_operand")
-	    (match_operand:V 4 "regmem_or_bitnot_regmem_operand"))))]
-  "(<MODE_SIZE> == 64 || TARGET_AVX512VL
-    || (TARGET_AVX512F && !TARGET_PREFER_AVX256))
-   && ix86_pre_reload_split ()
-   && (rtx_equal_p (STRIP_UNARY (operands[1]),
-		    STRIP_UNARY (operands[4]))
-       || rtx_equal_p (STRIP_UNARY (operands[2]),
-		       STRIP_UNARY (operands[4]))
-       || rtx_equal_p (STRIP_UNARY (operands[1]),
-		       STRIP_UNARY (operands[3]))
-       || rtx_equal_p (STRIP_UNARY (operands[2]),
-		       STRIP_UNARY (operands[3])))"
-  "#"
-  "&& 1"
-  [(set (match_dup 0)
-	(unspec:V
-	  [(match_dup 6)
-	   (match_dup 2)
-	   (match_dup 1)
-	   (match_dup 5)]
-	  UNSPEC_VTERNLOG))]
-{
-  /* VPTERNLOGD reg6, reg2, reg1, imm8.  */
-  int reg6 = 0xF0;
-  int reg2 = 0xCC;
-  int reg1 = 0xAA;
-  int reg3 = 0;
-  int reg4 = 0;
-  int reg_mask, tmp1, tmp2;
-  if (rtx_equal_p (STRIP_UNARY (operands[1]),
-		   STRIP_UNARY (operands[4])))
-    {
-      reg4 = reg1;
-      reg3 = reg6;
-      operands[6] = operands[3];
-    }
-  else if (rtx_equal_p (STRIP_UNARY (operands[2]),
-		       STRIP_UNARY (operands[4])))
-    {
-      reg4 = reg2;
-      reg3 = reg6;
-      operands[6] = operands[3];
-    }
-  else if (rtx_equal_p (STRIP_UNARY (operands[1]),
-			STRIP_UNARY (operands[3])))
-    {
-      reg4 = reg6;
-      reg3 = reg1;
-      operands[6] = operands[4];
-    }
-  else
-    {
-      reg4 = reg6;
-      reg3 = reg2;
-      operands[6] = operands[4];
-    }
-
-  reg1 = UNARY_P (operands[1]) ? ~reg1 : reg1;
-  reg2 = UNARY_P (operands[2]) ? ~reg2 : reg2;
-  reg3 = UNARY_P (operands[3]) ? ~reg3 : reg3;
-  reg4 = UNARY_P (operands[4]) ? ~reg4 : reg4;
-
-  tmp1 = reg1 <any_logic1:logic_op> reg2;
-  tmp2 = reg3 <any_logic2:logic_op> reg4;
-  reg_mask = tmp1  <any_logic:logic_op> tmp2;
-  reg_mask &= 0xFF;
-
-  operands[1] = STRIP_UNARY (operands[1]);
-  operands[2] = STRIP_UNARY (operands[2]);
-  operands[6] = STRIP_UNARY (operands[6]);
-  if (!register_operand (operands[2], <MODE>mode))
-     operands[2] = force_reg (<MODE>mode, operands[2]);
-  if (!register_operand (operands[6], <MODE>mode))
-     operands[6] = force_reg (<MODE>mode, operands[6]);
-  operands[5] = GEN_INT (reg_mask);
-})
-
-(define_insn_and_split "*<avx512>_vpternlog<mode>_2"
-  [(set (match_operand:V 0 "register_operand")
-	(any_logic:V
-	  (any_logic1:V
-	    (any_logic2:V
-	      (match_operand:V 1 "regmem_or_bitnot_regmem_operand")
-	      (match_operand:V 2 "regmem_or_bitnot_regmem_operand"))
-	    (match_operand:V 3 "regmem_or_bitnot_regmem_operand"))
-	  (match_operand:V 4 "regmem_or_bitnot_regmem_operand")))]
-  "(<MODE_SIZE> == 64 || TARGET_AVX512VL
-    || (TARGET_AVX512F && !TARGET_PREFER_AVX256))
-   && ix86_pre_reload_split ()
-   && (rtx_equal_p (STRIP_UNARY (operands[1]),
-		    STRIP_UNARY (operands[4]))
-       || rtx_equal_p (STRIP_UNARY (operands[2]),
-		       STRIP_UNARY (operands[4]))
-       || rtx_equal_p (STRIP_UNARY (operands[1]),
-		       STRIP_UNARY (operands[3]))
-       || rtx_equal_p (STRIP_UNARY (operands[2]),
-		       STRIP_UNARY (operands[3])))"
-  "#"
-  "&& 1"
-  [(set (match_dup 0)
-	(unspec:V
-	  [(match_dup 6)
-	   (match_dup 2)
-	   (match_dup 1)
-	   (match_dup 5)]
-	  UNSPEC_VTERNLOG))]
-{
-  /* VPTERNLOGD reg6, reg2, reg1, imm8.  */
-  int reg6 = 0xF0;
-  int reg2 = 0xCC;
-  int reg1 = 0xAA;
-  int reg3 = 0;
-  int reg4 = 0;
-  int reg_mask, tmp1, tmp2;
-  if (rtx_equal_p (STRIP_UNARY (operands[1]),
-		   STRIP_UNARY (operands[4])))
-    {
-      reg4 = reg1;
-      reg3 = reg6;
-      operands[6] = operands[3];
-    }
-  else if (rtx_equal_p (STRIP_UNARY (operands[2]),
-		       STRIP_UNARY (operands[4])))
-    {
-      reg4 = reg2;
-      reg3 = reg6;
-      operands[6] = operands[3];
-    }
-  else if (rtx_equal_p (STRIP_UNARY (operands[1]),
-			STRIP_UNARY (operands[3])))
-    {
-      reg4 = reg6;
-      reg3 = reg1;
-      operands[6] = operands[4];
-    }
-  else
-    {
-      reg4 = reg6;
-      reg3 = reg2;
-      operands[6] = operands[4];
-    }
-
-  reg1 = UNARY_P (operands[1]) ? ~reg1 : reg1;
-  reg2 = UNARY_P (operands[2]) ? ~reg2 : reg2;
-  reg3 = UNARY_P (operands[3]) ? ~reg3 : reg3;
-  reg4 = UNARY_P (operands[4]) ? ~reg4 : reg4;
-
-  tmp1 = reg1 <any_logic2:logic_op> reg2;
-  tmp2 = tmp1 <any_logic1:logic_op> reg3;
-  reg_mask = tmp2 <any_logic:logic_op> reg4;
-  reg_mask &= 0xFF;
-
-  operands[1] = STRIP_UNARY (operands[1]);
-  operands[2] = STRIP_UNARY (operands[2]);
-  operands[6] = STRIP_UNARY (operands[6]);
-  operands[5] = GEN_INT (reg_mask);
-  if (!register_operand (operands[2], <MODE>mode))
-    operands[2] = force_reg (<MODE>mode, operands[2]);
-  if (!register_operand (operands[6], <MODE>mode))
-    operands[6] = force_reg (<MODE>mode, operands[6]);
-
-})
-
-(define_insn_and_split "*<avx512>_vpternlog<mode>_3"
-  [(set (match_operand:V 0 "register_operand")
-	(any_logic:V
-	  (any_logic1:V
-	    (match_operand:V 1 "regmem_or_bitnot_regmem_operand")
-	    (match_operand:V 2 "regmem_or_bitnot_regmem_operand"))
-	  (match_operand:V 3 "regmem_or_bitnot_regmem_operand")))]
-  "(<MODE_SIZE> == 64 || TARGET_AVX512VL
-    || (TARGET_AVX512F && !TARGET_PREFER_AVX256))
-   && ix86_pre_reload_split ()"
-  "#"
-  "&& 1"
-  [(set (match_dup 0)
-	(unspec:V
-	  [(match_dup 3)
-	   (match_dup 2)
-	   (match_dup 1)
-	   (match_dup 4)]
-	  UNSPEC_VTERNLOG))]
-{
-  /* VPTERNLOGD reg3, reg2, reg1, imm8.  */
-  int reg3 = 0xF0;
-  int reg2 = 0xCC;
-  int reg1 = 0xAA;
-  int reg_mask, tmp1;
-
-  reg1 = UNARY_P (operands[1]) ? ~reg1 : reg1;
-  reg2 = UNARY_P (operands[2]) ? ~reg2 : reg2;
-  reg3 = UNARY_P (operands[3]) ? ~reg3 : reg3;
-
-  tmp1 = reg1 <any_logic1:logic_op> reg2;
-  reg_mask = tmp1 <any_logic:logic_op> reg3;
-  reg_mask &= 0xFF;
-
-  operands[1] = STRIP_UNARY (operands[1]);
-  operands[2] = STRIP_UNARY (operands[2]);
-  operands[3] = STRIP_UNARY (operands[3]);
-  operands[4] = GEN_INT (reg_mask);
-  if (!register_operand (operands[2], <MODE>mode))
-    operands[2] = force_reg (<MODE>mode, operands[2]);
-  if (!register_operand (operands[3], <MODE>mode))
-    operands[3] = force_reg (<MODE>mode, operands[3]);
-})
-
 
 (define_expand "<avx512>_vternlog<mode>_mask"
   [(set (match_operand:VI48_AVX512VL 0 "register_operand")
@@ -15015,10 +14857,16 @@
   if (byte_offset % 16 == 0)
     {
       operands[2] = GEN_INT (byte_offset / 16);
-      if (byte_offset / 16 == 1)
-	return "vextract<shuffletype><extract_suf>\t{%2, %t1, %x0|%x0, %t1, %2}";
-      else
-	return "vextract<shuffletype><extract_suf>\t{%2, %1, %x0|%x0, %1, %2}";
+      /* The 256-bit source form needs AVX512VL and the 64x2 forms need
+	 AVX512DQ.  An unmasked 32x4 extract gives the same result.  */
+      bool ymm_p = (byte_offset / 16 == 1) && TARGET_AVX512VL;
+      if (GET_MODE_UNIT_SIZE (<MODE>mode) == 8 && !TARGET_AVX512DQ)
+	return (ymm_p
+		? "vextract<shuffletype>32x4\t{%2, %t1, %x0|%x0, %t1, %2}"
+		: "vextract<shuffletype>32x4\t{%2, %1, %x0|%x0, %1, %2}");
+      return (ymm_p
+	      ? "vextract<shuffletype><extract_suf>\t{%2, %t1, %x0|%x0, %t1, %2}"
+	      : "vextract<shuffletype><extract_suf>\t{%2, %1, %x0|%x0, %1, %2}");
     }
   else
     return "valign<ternlogsuffix>\t{%2, %1, %1, %<xtg_mode>0|%<xtg_mode>0, %1, %1, %2}";
@@ -16882,7 +16730,7 @@
       rtx tmp = lowpart_subreg (V4SImode,
 				force_reg (V2DImode, operands[1]), V2DImode);
       rtx op0 = gen_reg_rtx (V4SImode);
-      emit_insn (gen_sse_shufps_v4si (op0, tmp, tmp, const0_rtx, GEN_INT (2),
+      emit_insn (gen_sse_shufps_v4si (op0, tmp, tmp, const0_rtx, const2_rtx,
 				      GEN_INT (6), GEN_INT (7)));
       emit_move_insn (operands[0], lowpart_subreg (V2SImode, op0, V4SImode));
     }
@@ -18031,7 +17879,7 @@
   ix86_fixup_binary_operands_no_copy (PLUS, <MODE>mode, operands);
 })
 
-(define_expand "usadv16qi"
+(define_expand "usadv4siv16qi"
   [(match_operand:V4SI 0 "register_operand")
    (match_operand:V16QI 1 "register_operand")
    (match_operand:V16QI 2 "vector_operand")
@@ -18046,7 +17894,7 @@
   DONE;
 })
 
-(define_expand "usadv32qi"
+(define_expand "usadv8siv32qi"
   [(match_operand:V8SI 0 "register_operand")
    (match_operand:V32QI 1 "register_operand")
    (match_operand:V32QI 2 "nonimmediate_operand")
@@ -18061,7 +17909,7 @@
   DONE;
 })
 
-(define_expand "usadv64qi"
+(define_expand "usadv16siv64qi"
   [(match_operand:V16SI 0 "register_operand")
    (match_operand:V64QI 1 "register_operand")
    (match_operand:V64QI 2 "nonimmediate_operand")
@@ -19373,9 +19221,9 @@
        || <ssescalarmode>mode == DImode)"
 {
   if (TARGET_AVX512VL)
-    return "vpternlog<ternlogsuffix>\t{$0x55, %1, %0, %0<mask_operand3>|%0<mask_operand3>, %0, %1, 0x55}";
+    return "vpternlog<ternlogsuffix>\t{$85, %1, %0, %0<mask_operand3>|%0<mask_operand3>, %0, %1, 85}";
   else
-    return "vpternlog<ternlogsuffix>\t{$0x55, %g1, %g0, %g0<mask_operand3>|%g0<mask_operand3>, %g0, %g1, 0x55}";
+    return "vpternlog<ternlogsuffix>\t{$85, %g1, %g0, %g0<mask_operand3>|%g0<mask_operand3>, %g0, %g1, 85}";
 }
   "&& reload_completed && !REG_P (operands[1]) && !<mask_applied>
    && optimize_insn_for_speed_p ()"
@@ -19437,9 +19285,9 @@
   "TARGET_AVX512F"
 {
   if (TARGET_AVX512VL)
-    return "vpternlog<ternlogsuffix>\t{$0x55, %1, %0, %0<mask_operand3>|%0<mask_operand3>, %0, %1, 0x55}";
+    return "vpternlog<ternlogsuffix>\t{$85, %1, %0, %0<mask_operand3>|%0<mask_operand3>, %0, %1, 85}";
   else
-    return "vpternlog<ternlogsuffix>\t{$0x55, %g1, %g0, %g0<mask_operand3>|%g0<mask_operand3>, %g0, %g1, 0x55}";
+    return "vpternlog<ternlogsuffix>\t{$85, %g1, %g0, %g0<mask_operand3>|%g0<mask_operand3>, %g0, %g1, 85}";
 }
   [(set_attr "type" "sselog")
    (set_attr "prefix" "evex")
@@ -19503,6 +19351,11 @@
   const char *ops;
   const char *tmp;
   const char *ssesuffix;
+  /* vpandn has no EVEX form, so an EGPR address needs vpandn[dq].  */
+  bool evex_p = (which_alternative == 2
+		 && (TARGET_AVX512VL
+		     || (MEM_P (operands[2])
+			 && x86_extended_rex2reg_mentioned_p (operands[2]))));
 
   switch (get_attr_mode (insn))
     {
@@ -19531,11 +19384,10 @@
 	case E_V4DImode:
 	case E_V4SImode:
 	case E_V2DImode:
-	  ssesuffix = (TARGET_AVX512VL && which_alternative == 2
-		       ? "<ssemodesuffix>" : "");
+	  ssesuffix = evex_p ? "<ssemodesuffix>" : "";
 	  break;
 	default:
-	  ssesuffix = TARGET_AVX512VL && which_alternative == 2 ? "q" : "";
+	  ssesuffix = evex_p ? "q" : "";
 	}
       break;
 
@@ -19569,9 +19421,9 @@
       tmp = "pternlog";
       ssesuffix = "<ternlogsuffix>";
       if (which_alternative != 4 || TARGET_AVX512VL)
-	ops = "v%s%s\t{$0x44, %%1, %%2, %%0|%%0, %%2, %%1, 0x44}";
+	ops = "v%s%s\t{$68, %%1, %%2, %%0|%%0, %%2, %%1, 68}";
       else
-	ops = "v%s%s\t{$0x44, %%g1, %%g2, %%g0|%%g0, %%g2, %%g1, 0x44}";
+	ops = "v%s%s\t{$68, %%g1, %%g2, %%g0|%%g0, %%g2, %%g1, 68}";
       break;
     default:
       gcc_unreachable ();
@@ -19962,98 +19814,6 @@
 {
   operands[2] = force_reg (V1TImode, CONSTM1_RTX (V1TImode));
 })
-
-(define_insn "*iornot<mode>3"
-  [(set (match_operand:VI 0 "register_operand" "=v,v,v,v")
-	(ior:VI
-	  (not:VI
-	    (match_operand:VI 1 "bcst_vector_operand" "0,m,  0,vBr"))
-	  (match_operand:VI 2 "bcst_vector_operand"   "m,0,vBr,  0")))]
-  "(<MODE_SIZE> == 64 || TARGET_AVX512VL
-    || (TARGET_AVX512F && !TARGET_PREFER_AVX256))
-   && (register_operand (operands[1], <MODE>mode)
-       || register_operand (operands[2], <MODE>mode))"
-{
-  if (!register_operand (operands[1], <MODE>mode))
-    {
-      if (TARGET_AVX512VL)
-	return "vpternlog<ternlogsuffix>\t{$0xdd, %1, %2, %0|%0, %2, %1, 0xdd}";
-      return "vpternlog<ternlogsuffix>\t{$0xdd, %g1, %g2, %g0|%g0, %g2, %g1, 0xdd}";
-    }
-  if (TARGET_AVX512VL)
-    return "vpternlog<ternlogsuffix>\t{$0xbb, %2, %1, %0|%0, %1, %2, 0xbb}";
-  return "vpternlog<ternlogsuffix>\t{$0xbb, %g2, %g1, %g0|%g0, %g1, %g2, 0xbb}";
-}
-  [(set_attr "type" "sselog")
-   (set_attr "length_immediate" "1")
-   (set_attr "prefix" "evex")
-   (set (attr "mode")
-        (if_then_else (match_test "TARGET_AVX512VL")
-		      (const_string "<sseinsnmode>")
-		      (const_string "XI")))
-   (set (attr "enabled")
-	(if_then_else (eq_attr "alternative" "0,1")
-		      (symbol_ref "<MODE_SIZE> == 64 || TARGET_AVX512VL")
-		      (const_string "*")))])
-
-(define_insn "*xnor<mode>3"
-  [(set (match_operand:VI 0 "register_operand" "=v,v")
-	(not:VI
-	  (xor:VI
-	    (match_operand:VI 1 "bcst_vector_operand" "%0, 0")
-	    (match_operand:VI 2 "bcst_vector_operand" " m,vBr"))))]
-  "(<MODE_SIZE> == 64 || TARGET_AVX512VL
-    || (TARGET_AVX512F && !TARGET_PREFER_AVX256))
-   && (register_operand (operands[1], <MODE>mode)
-       || register_operand (operands[2], <MODE>mode))"
-{
-  if (TARGET_AVX512VL)
-    return "vpternlog<ternlogsuffix>\t{$0x99, %2, %1, %0|%0, %1, %2, 0x99}";
-  else
-    return "vpternlog<ternlogsuffix>\t{$0x99, %g2, %g1, %g0|%g0, %g1, %g2, 0x99}";
-}
-  [(set_attr "type" "sselog")
-   (set_attr "length_immediate" "1")
-   (set_attr "prefix" "evex")
-   (set (attr "mode")
-        (if_then_else (match_test "TARGET_AVX512VL")
-		      (const_string "<sseinsnmode>")
-		      (const_string "XI")))
-   (set (attr "enabled")
-	(if_then_else (eq_attr "alternative" "0")
-		      (symbol_ref "<MODE_SIZE> == 64 || TARGET_AVX512VL")
-		      (const_string "*")))])
-
-(define_code_iterator andor [and ior])
-(define_code_attr nlogic [(and "nor") (ior "nand")])
-(define_code_attr ternlog_nlogic [(and "0x11") (ior "0x77")])
-
-(define_insn "*<nlogic><mode>3"
-  [(set (match_operand:VI 0 "register_operand" "=v,v")
-	(andor:VI
-	  (not:VI (match_operand:VI 1 "bcst_vector_operand" "%0, 0"))
-	  (not:VI (match_operand:VI 2 "bcst_vector_operand" "m,vBr"))))]
-  "(<MODE_SIZE> == 64 || TARGET_AVX512VL
-    || (TARGET_AVX512F && !TARGET_PREFER_AVX256))
-   && (register_operand (operands[1], <MODE>mode)
-       || register_operand (operands[2], <MODE>mode))"
-{
-  if (TARGET_AVX512VL)
-    return "vpternlog<ternlogsuffix>\t{$<ternlog_nlogic>, %2, %1, %0|%0, %1, %2, <ternlog_nlogic>}";
-  else
-    return "vpternlog<ternlogsuffix>\t{$<ternlog_nlogic>, %g2, %g1, %g0|%g0, %g1, %g2, <ternlog_nlogic>}";
-}
-  [(set_attr "type" "sselog")
-   (set_attr "length_immediate" "1")
-   (set_attr "prefix" "evex")
-   (set (attr "mode")
-        (if_then_else (match_test "TARGET_AVX512VL")
-		      (const_string "<sseinsnmode>")
-		      (const_string "XI")))
-   (set (attr "enabled")
-	(if_then_else (eq_attr "alternative" "0")
-		      (symbol_ref "<MODE_SIZE> == 64 || TARGET_AVX512VL")
-		      (const_string "*")))])
 
 (define_mode_iterator AVX512ZEXTMASK
   [(DI "TARGET_AVX512BW") (SI "TARGET_AVX512BW") HI])
@@ -22854,7 +22614,7 @@
   emit_insn (gen_vec_setv4si_0 (tmp1, CONST0_RTX (V4SImode), lo));
   rtx result = gen_reg_rtx (V4SImode);
   if (TARGET_SSE4_1)
-    emit_insn (gen_sse4_1_pinsrd (result, tmp1, hi, GEN_INT (2)));
+    emit_insn (gen_sse4_1_pinsrd (result, tmp1, hi, const2_rtx));
   else
     {
       rtx tmp2 = gen_reg_rtx (V4SImode);
@@ -28434,7 +28194,7 @@
   if (TARGET_XOP && <MODE>mode == V16QImode)
     {
       bool negate = false;
-      rtx (*gen) (rtx, rtx, rtx);
+      rtx_insn *(*gen) (rtx, rtx, rtx);
       rtx tmp, par;
       int i;
 
@@ -28456,7 +28216,9 @@
       if (negate)
         emit_insn (gen_negv16qi2 (tmp, tmp));
 
-      gen = (<CODE> == LSHIFTRT ? gen_xop_shlv16qi3 : gen_xop_shav16qi3);
+      gen = ((<CODE> == LSHIFTRT)
+	     ? gen_insn_xop_shlv16qi3
+	     : gen_insn_xop_shav16qi3);
       emit_insn (gen (operands[0], operands[1], tmp));
     }
   else if (TARGET_GFNI && CONST_INT_P (operands[2])
@@ -28799,6 +28561,49 @@
    (set_attr "prefix" "orig,vex,evex")
    (set_attr "c86_decode" "*,vector,vector")
    (set_attr "mode" "TI")])
+
+(define_expand "clmuldi3"
+  [(match_operand:DI 0 "register_operand")
+   (match_operand:DI 1 "register_operand")
+   (match_operand:DI 2 "register_operand")]
+  "TARGET_PCLMUL"
+{
+  rtx x = gen_reg_rtx (V2DImode);
+  rtx y = gen_reg_rtx (V2DImode);
+  rtx z = gen_reg_rtx (V2DImode);
+  emit_move_insn (x, gen_rtx_VEC_CONCAT (V2DImode, operands[1], const0_rtx));
+  emit_move_insn (y, gen_rtx_VEC_CONCAT (V2DImode, operands[2], const0_rtx));
+  emit_insn (gen_pclmulqdq (z, x, y, const0_rtx));
+  rtvec tmp = rtvec_alloc (1);
+  RTVEC_ELT (tmp, 0) = const0_rtx;
+  rtx selector = gen_rtx_PARALLEL (VOIDmode, tmp);
+  emit_move_insn (operands[0], gen_rtx_VEC_SELECT (DImode, z, selector));
+  DONE;
+})
+
+(define_expand "clmul_widendi3"
+  [(match_operand:DI 0 "register_operand")
+   (match_operand:DI 1 "register_operand")
+   (match_operand:DI 2 "register_operand")
+   (match_operand:DI 3 "register_operand")]
+  "TARGET_PCLMUL"
+{
+  rtx x = gen_reg_rtx (V2DImode);
+  rtx y = gen_reg_rtx (V2DImode);
+  rtx z = gen_reg_rtx (V2DImode);
+  emit_move_insn (x, gen_rtx_VEC_CONCAT (V2DImode, operands[2], const0_rtx));
+  emit_move_insn (y, gen_rtx_VEC_CONCAT (V2DImode, operands[3], const0_rtx));
+  emit_insn (gen_pclmulqdq (z, x, y, const0_rtx));
+  rtvec tmp = rtvec_alloc (1);
+  RTVEC_ELT (tmp, 0) = const0_rtx;
+  rtx selector = gen_rtx_PARALLEL (VOIDmode, tmp);
+  emit_move_insn (operands[0], gen_rtx_VEC_SELECT (DImode, z, selector));
+  tmp = rtvec_alloc (1);
+  RTVEC_ELT (tmp, 0) = const1_rtx;
+  selector = gen_rtx_PARALLEL (VOIDmode, tmp);
+  emit_move_insn (operands[1], gen_rtx_VEC_SELECT (DImode, z, selector));
+  DONE;
+})
 
 (define_expand "avx_vzeroall"
   [(match_par_dup 0 [(const_int 0)])]
@@ -29163,25 +28968,6 @@
    (set_attr "c86_attr" "perm")
    (set_attr "prefix" "<mask_prefix2>")
    (set_attr "mode" "<sseinsnmode>")])
-
-(define_expand "avx512f_perm<mode>"
-  [(match_operand:V8FI 0 "register_operand")
-   (match_operand:V8FI 1 "nonimmediate_operand")
-   (match_operand:SI 2 "const_0_to_255_operand")]
-  "TARGET_AVX512F"
-{
-  int mask = INTVAL (operands[2]);
-  emit_insn (gen_avx512f_perm<mode>_1 (operands[0], operands[1],
-				       GEN_INT ((mask >> 0) & 3),
-				       GEN_INT ((mask >> 2) & 3),
-				       GEN_INT ((mask >> 4) & 3),
-				       GEN_INT ((mask >> 6) & 3),
-				       GEN_INT (((mask >> 0) & 3) + 4),
-				       GEN_INT (((mask >> 2) & 3) + 4),
-				       GEN_INT (((mask >> 4) & 3) + 4),
-				       GEN_INT (((mask >> 6) & 3) + 4)));
-  DONE;
-})
 
 (define_expand "avx512f_perm<mode>_mask"
   [(match_operand:V8FI 0 "register_operand")
@@ -30001,15 +29787,15 @@
    (match_operand:<avx512fmaskmode> 5 "register_operand")]
   "TARGET_AVX512VL"
 {
-  rtx (*insn)(rtx, rtx, rtx, rtx, rtx);
+  rtx_insn *(*insn)(rtx, rtx, rtx, rtx, rtx);
 
   switch (INTVAL (operands[3]))
     {
     case 0:
-      insn = gen_vec_set_lo_<mode>_mask;
+      insn = gen_insn_vec_set_lo_<mode>_mask;
       break;
     case 1:
-      insn = gen_vec_set_hi_<mode>_mask;
+      insn = gen_insn_vec_set_hi_<mode>_mask;
       break;
     default:
       gcc_unreachable ();
@@ -30027,15 +29813,15 @@
    (match_operand:SI 3 "const_0_to_1_operand")]
   "TARGET_AVX"
 {
-  rtx (*insn)(rtx, rtx, rtx);
+  rtx_insn *(*insn)(rtx, rtx, rtx);
 
   switch (INTVAL (operands[3]))
     {
     case 0:
-      insn = gen_vec_set_lo_<mode>;
+      insn = gen_insn_vec_set_lo_<mode>;
       break;
     case 1:
-      insn = gen_vec_set_hi_<mode>;
+      insn = gen_insn_vec_set_hi_<mode>;
       break;
     default:
       gcc_unreachable ();
@@ -30641,6 +30427,14 @@
    (set_attr "prefix" "maybe_evex")
    (set_attr "mode" "<sseinsnmode>")])
 
+(define_mode_attr avx_vec_concat_isa
+  [(V32QI "avx512vl") (V16HI "avx512vl") (V16HF "avx512vl")
+   (V16BF "avx512vl") (V8SI "avx512vl") (V4DI "avx512vl")
+   (V8SF "avx512vl") (V4DF "avx512vl") (V64QI "avx512f")
+   (V32HI "avx512f") (V32HF "avx512f") (V32BF "avx512f")
+   (V16SI "avx512f") (V8DI "avx512f") (V16SF "avx512f")
+   (V8DF "avx512f")])
+
 (define_insn "avx_vec_concat<mode>"
   [(set (match_operand:V_256_512 0 "register_operand" "=x,v,x,Yv")
 	(vec_concat:V_256_512
@@ -30744,7 +30538,7 @@
       gcc_unreachable ();
     }
 }
-  [(set_attr "isa" "noavx512f,avx512f,*,*")
+  [(set_attr "isa" "no<avx_vec_concat_isa>,<avx_vec_concat_isa>,*,*")
    (set_attr "addr" "gpr16,*,*,*")
    (set_attr "type" "sselog,sselog,ssemov,ssemov")
    (set_attr "c86_attr" "insertx,insertx,*,*")
@@ -30784,7 +30578,7 @@
    (set_attr "prefix" "maybe_evex")
    (set_attr "mode" "V4SF")])
 
-(define_insn "*vcvtph2ps_load<mask_name>"
+(define_insn "vcvtph2ps_load<mask_name>"
   [(set (match_operand:V4SF 0 "register_operand" "=v")
 	(unspec:V4SF [(match_operand:V4HI 1 "memory_operand" "m")]
 		     UNSPEC_VCVTPH2PS))]
@@ -32939,6 +32733,18 @@
   "TARGET_AVX512BF16"
   "vdpbf16ps\t{%3, %2, %0%{%4%}|%0%{%4%}, %2, %3}")
 
+(define_expand "sdot_prod<ssePSmodelower><mode>"
+  [(match_operand:<ssePSmode> 0 "register_operand")
+   (match_operand:VF_AVX512BF16VL 1 "register_operand")
+   (match_operand:VF_AVX512BF16VL 2 "register_operand")
+   (match_operand:<ssePSmode> 3 "register_operand")]
+  "TARGET_AVX512BF16 && flag_unsafe_math_optimizations && !flag_rounding_math"
+{
+  emit_insn (gen_avx512f_dpbf16ps_<ssePSmodelower> (operands[0], operands[3],
+						    operands[1], operands[2]));
+  DONE;
+})
+
 ;; KEYLOCKER
 (define_insn "loadiwkey"
   [(unspec_volatile:V2DI [(match_operand:V2DI 0 "register_operand" "x")
@@ -33200,8 +33006,8 @@
    (match_operand:<ssedvecmode> 3 "register_operand")]
   "TARGET_SSE2"
 {
-  if ((<MODE_SIZE> == 64 && TARGET_AVX10_2)
-      || (<MODE_SIZE> < 64 && (TARGET_AVXVNNIINT8 || TARGET_AVX10_2)))
+  if ((<MODE_SIZE> == 64 && TARGET_AVX10V1AUX)
+      || (<MODE_SIZE> < 64 && (TARGET_AVXVNNIINT8 || TARGET_AVX10V1AUX)))
     {
       operands[1] = lowpart_subreg (<ssedvecmode>mode,
 				    force_reg (<MODE>mode, operands[1]),
@@ -33241,6 +33047,20 @@
   DONE;
 })
 
+(define_expand "sdot_prod<ssePSmodelower><mode>"
+  [(match_operand:<ssePSmode> 0 "register_operand")
+   (match_operand:VHF_AVX512VL 1 "register_operand")
+   (match_operand:VHF_AVX512VL 2 "register_operand")
+   (match_operand:<ssePSmode> 3 "register_operand")]
+  "TARGET_AVX10_2 && !flag_rounding_math"
+{
+  operands[1] = lowpart_subreg (<ssePSmode>mode, operands[1], <MODE>mode);
+  operands[2] = lowpart_subreg (<ssePSmode>mode, operands[2], <MODE>mode);
+  emit_insn (gen_vdpphps_<ssePSmodelower> (operands[0], operands[3],
+					   operands[1], operands[2]));
+  DONE;
+})
+
 (define_expand "udot_prod<ssedvecmodelower><mode>"
   [(match_operand:<ssedvecmode> 0 "register_operand")
    (match_operand:VI1_AVX512 1 "register_operand")
@@ -33248,8 +33068,8 @@
    (match_operand:<ssedvecmode> 3 "register_operand")]
   "TARGET_SSE2"
 {
-  if ((<MODE_SIZE> == 64 && TARGET_AVX10_2)
-      || (<MODE_SIZE> < 64 && (TARGET_AVXVNNIINT8 || TARGET_AVX10_2)))
+  if ((<MODE_SIZE> == 64 && TARGET_AVX10V1AUX)
+      || (<MODE_SIZE> < 64 && (TARGET_AVXVNNIINT8 || TARGET_AVX10V1AUX)))
     {
       operands[1] = lowpart_subreg (<ssedvecmode>mode,
 				    force_reg (<MODE>mode, operands[1]),
@@ -33296,11 +33116,11 @@
 	   (match_operand:VI4_AVX 2 "register_operand" "x,v")
 	   (match_operand:VI4_AVX 3 "nonimmediate_operand" "xjm,vm")]
 	  VPDOTPROD))]
-  "TARGET_AVXVNNIINT8 || TARGET_AVX10_2"
+  "TARGET_AVXVNNIINT8 || TARGET_AVX10V1AUX"
   "vpdp<vpdotprodtype>\t{%3, %2, %0|%0, %2, %3}"
    [(set_attr "prefix" "maybe_evex")
     (set_attr "addr" "gpr16,*")
-    (set_attr "isa" "avxvnniint8,avx10_2")])
+    (set_attr "isa" "avxvnniint8,avx10v1aux")])
 
 (define_insn "vpdp<vpdotprodtype>_v16si"
   [(set (match_operand:V16SI 0 "register_operand" "=v")
@@ -33309,48 +33129,48 @@
            (match_operand:V16SI 2 "register_operand" "v")
            (match_operand:V16SI 3 "nonimmediate_operand" "vm")]
           VPDOTPROD))]
-  "TARGET_AVX10_2"
+  "TARGET_AVX10V1AUX"
   "vpdp<vpdotprodtype>\t{%3, %2, %0|%0, %2, %3}"
    [(set_attr "prefix" "evex")])
 
 (define_insn "vpdp<vpdotprodtype>_<mode>_mask"
-  [(set (match_operand:VI4_AVX10_2 0 "register_operand" "=v")
-	(vec_merge:VI4_AVX10_2
-	  (unspec:VI4_AVX10_2
-	    [(match_operand:VI4_AVX10_2 1 "register_operand" "0")
-	     (match_operand:VI4_AVX10_2 2 "register_operand" "v")
-	     (match_operand:VI4_AVX10_2 3 "nonimmediate_operand" "vm")]
+  [(set (match_operand:VI4_AVX10V1AUX 0 "register_operand" "=v")
+	(vec_merge:VI4_AVX10V1AUX
+	  (unspec:VI4_AVX10V1AUX
+	    [(match_operand:VI4_AVX10V1AUX 1 "register_operand" "0")
+	     (match_operand:VI4_AVX10V1AUX 2 "register_operand" "v")
+	     (match_operand:VI4_AVX10V1AUX 3 "nonimmediate_operand" "vm")]
 	    VPDOTPROD)
 	  (match_dup 1)
 	  (match_operand:<avx512fmaskmode> 4 "register_operand" "Yk")))]
-  "TARGET_AVX10_2"
+  "TARGET_AVX10V1AUX"
   "vpdp<vpdotprodtype>\t{%3, %2, %0%{%4%}|%0%{%4%}, %2, %3}"
    [(set_attr "prefix" "evex")])
 
 (define_expand "vpdp<vpdotprodtype>_<mode>_maskz"
-  [(set (match_operand:VI4_AVX10_2 0 "register_operand")
-	(vec_merge:VI4_AVX10_2
-	  (unspec:VI4_AVX10_2
-	    [(match_operand:VI4_AVX10_2 1 "register_operand")
-	     (match_operand:VI4_AVX10_2 2 "register_operand")
-	     (match_operand:VI4_AVX10_2 3 "nonimmediate_operand")]
+  [(set (match_operand:VI4_AVX10V1AUX 0 "register_operand")
+	(vec_merge:VI4_AVX10V1AUX
+	  (unspec:VI4_AVX10V1AUX
+	    [(match_operand:VI4_AVX10V1AUX 1 "register_operand")
+	     (match_operand:VI4_AVX10V1AUX 2 "register_operand")
+	     (match_operand:VI4_AVX10V1AUX 3 "nonimmediate_operand")]
 	    VPDOTPROD)
 	  (match_dup 5)
 	  (match_operand:<avx512fmaskmode> 4 "register_operand")))]
-  "TARGET_AVX10_2"
+  "TARGET_AVX10V1AUX"
   "operands[5] = CONST0_RTX (<MODE>mode);")
 
 (define_insn "*vpdp<vpdotprodtype>_<mode>_maskz"
-  [(set (match_operand:VI4_AVX10_2 0 "register_operand" "=v")
-	(vec_merge:VI4_AVX10_2
-	  (unspec:VI4_AVX10_2
-	    [(match_operand:VI4_AVX10_2 1 "register_operand" "0")
-	     (match_operand:VI4_AVX10_2 2 "register_operand" "v")
-	     (match_operand:VI4_AVX10_2 3 "nonimmediate_operand" "vm")]
+  [(set (match_operand:VI4_AVX10V1AUX 0 "register_operand" "=v")
+	(vec_merge:VI4_AVX10V1AUX
+	  (unspec:VI4_AVX10V1AUX
+	    [(match_operand:VI4_AVX10V1AUX 1 "register_operand" "0")
+	     (match_operand:VI4_AVX10V1AUX 2 "register_operand" "v")
+	     (match_operand:VI4_AVX10V1AUX 3 "nonimmediate_operand" "vm")]
 	    VPDOTPROD)
-	  (match_operand:VI4_AVX10_2 5 "const0_operand" "C")
+	  (match_operand:VI4_AVX10V1AUX 5 "const0_operand" "C")
 	  (match_operand:<avx512fmaskmode> 4 "register_operand" "Yk")))]
-  "TARGET_AVX10_2"
+  "TARGET_AVX10V1AUX"
   "vpdp<vpdotprodtype>\t{%3, %2, %0%{%4%}%N5|%0%{%4%}%N5, %2, %3}"
    [(set_attr "prefix" "evex")])
 
@@ -33436,14 +33256,14 @@
    (set_attr "addr" "gpr16")
    (set_attr "mode" "<sseinsnmode>")])
 
-(define_insn "avx10_2_cvt2ps2phx_<mode><mask_name><round_name>"
+(define_insn "avx10v1aux_cvt2ps2phx_<mode><mask_name><round_name>"
   [(set (match_operand:VHF_AVX512VL 0 "register_operand" "=v")
 	(vec_concat:VHF_AVX512VL
 	  (float_truncate:<ssehalfvecmode>
 	    (match_operand:<ssePSmode> 2 "<round_nimm_predicate>" "<round_constraint>"))
 	  (float_truncate:<ssehalfvecmode>
 	    (match_operand:<ssePSmode> 1 "register_operand" "v"))))]
-  "TARGET_AVX10_2 && <round_mode512bit_condition>"
+  "TARGET_AVX10V1AUX && <round_mode512bit_condition>"
   "vcvt2ps2phx\t{<round_mask_op3>%2, %1, %0<mask_operand3>|%0<mask_operand3>, %1, %2<round_mask_op3>}")
 
 (define_mode_attr ssebvecmode
@@ -33465,7 +33285,7 @@
 	  [(match_operand:VHF_AVX512VL 1 "register_operand" "v")
 	   (match_operand:VHF_AVX512VL 2 "nonimmediate_operand" "vm")]
 	  UNSPEC_CONVERTFP8_PACK))]
-  "TARGET_AVX10_2"
+  "TARGET_AVX10V1AUX"
   "vcvt<convertfp8_pack>\t{%2, %1, %0<mask_operand3>|%0<mask_operand3>, %1, %2}"
   [(set_attr "prefix" "evex")])
 
@@ -33494,7 +33314,7 @@
 	     (match_operand:V8HF 2 "nonimmediate_operand")]
 	      UNSPEC_VCVTBIASPH2FP8_PACK)
 	  (match_dup 3)))]
-  "TARGET_AVX10_2"
+  "TARGET_AVX10V1AUX"
   "operands[3] = CONST0_RTX (V8QImode);")
 
 (define_insn "*vcvt<biasph2fp8_pack>v8hf"
@@ -33505,7 +33325,7 @@
 	     (match_operand:V8HF 2 "nonimmediate_operand" "vm")]
 	      UNSPEC_VCVTBIASPH2FP8_PACK)
 	  (match_operand:V8QI 3 "const0_operand")))]
-  "TARGET_AVX10_2"
+  "TARGET_AVX10V1AUX"
   "vcvt<biasph2fp8_pack>\t{%2, %1, %0|%0, %1, %2}"
   [(set_attr "prefix" "evex")
    (set_attr "mode" "HF")])
@@ -33526,7 +33346,7 @@
 			 (const_int 6) (const_int 7)]))
 	    (match_operand:QI 4 "register_operand" "C"))
 	  (match_dup 5)))]
-  "TARGET_AVX10_2"
+  "TARGET_AVX10V1AUX"
   "operands[5] = CONST0_RTX (V8QImode);")
 
 (define_insn "*vcvt<biasph2fp8_pack>v8hf_mask"
@@ -33545,25 +33365,22 @@
 			 (const_int 6) (const_int 7)]))
 	    (match_operand:QI 4 "register_operand" "Yk"))
 	  (match_operand:V8QI 5 "const0_operand")))]
-  "TARGET_AVX10_2"
+  "TARGET_AVX10V1AUX"
   "vcvt<biasph2fp8_pack>\t{%2, %1, %0%{%4%}%N3|%0%{%4%}%N3, %1, %2}"
   [(set_attr "prefix" "evex")])
 
-(define_mode_iterator VHF_AVX10_2_2
-  [V32HF V16HF])
+(define_mode_iterator VHF_256_512
+  [V16HF (V32HF "TARGET_AVX10V1AUX")])
 
 (define_insn "vcvt<biasph2fp8_pack><mode><mask_name>"
   [(set (match_operand:<ssebvecmode_2> 0 "register_operand" "=v")
 	(unspec:<ssebvecmode_2>
 	  [(match_operand:<ssebvecmode> 1 "register_operand" "v")
-	   (match_operand:VHF_AVX10_2_2 2 "nonimmediate_operand" "vm")]
+	   (match_operand:VHF_256_512 2 "nonimmediate_operand" "vm")]
 	  UNSPEC_VCVTBIASPH2FP8_PACK))]
-  "TARGET_AVX10_2"
+  "TARGET_AVX10V1AUX"
   "vcvt<biasph2fp8_pack>\t{%2, %1, %0<mask_operand3>|%0<mask_operand3>, %1, %2}"
   [(set_attr "prefix" "evex")])
-
-(define_mode_iterator VHF_256_512
-  [V16HF (V32HF "TARGET_AVX10_2")])
 
 (define_mode_attr ph2fp8suff
   [(V32HF "") (V16HF "{y}") (V8HF "{x}")])
@@ -33578,16 +33395,6 @@
     (UNSPEC_VCVTPH2HF8 "ph2hf8")
     (UNSPEC_VCVTPH2HF8S "ph2hf8s")])
 
-(define_expand "vcvt<convertph2fp8>v8hf"
-  [(set (match_operand:V16QI 0 "register_operand")
-	(vec_concat:V16QI
-	  (unspec:V8QI
-	    [(match_operand:V8HF 1 "nonimmediate_operand")]
-	      UNSPEC_CONVERTPH2FP8)
-	  (match_dup 2)))]
-  "TARGET_AVX10_2"
-  "operands[2] = CONST0_RTX (V8QImode);")
-
 (define_insn "*vcvt<convertph2fp8>v8hf"
   [(set (match_operand:V16QI 0 "register_operand" "=v")
 	(vec_concat:V16QI
@@ -33595,7 +33402,7 @@
 	    [(match_operand:V8HF 1 "nonimmediate_operand" "vm")]
 	      UNSPEC_CONVERTPH2FP8)
 	  (match_operand:V8QI 2 "const0_operand")))]
-  "TARGET_AVX10_2"
+  "TARGET_AVX10V1AUX"
   "vcvt<convertph2fp8>{x}\t{%1, %0|%0, %1}"
   [(set_attr "prefix" "evex")
    (set_attr "mode" "HF")])
@@ -33615,7 +33422,7 @@
 			 (const_int 6) (const_int 7)]))
 	    (match_operand:QI 3 "register_operand"))
 	  (match_dup 4)))]
-  "TARGET_AVX10_2"
+  "TARGET_AVX10V1AUX"
   "operands[4] = CONST0_RTX (V8QImode);")
 
 (define_insn "*vcvt<convertph2fp8>v8hf_mask"
@@ -33633,7 +33440,7 @@
 			 (const_int 6) (const_int 7)]))
 	    (match_operand:QI 3 "register_operand" "Yk"))
 	  (match_operand:V8QI 4 "const0_operand")))]
-  "TARGET_AVX10_2"
+  "TARGET_AVX10V1AUX"
   "vcvt<convertph2fp8>{x}\t{%1, %0%{%3%}%N2|%0%{%3%}%N2, %1}"
   [(set_attr "prefix" "evex")])
 
@@ -33642,7 +33449,7 @@
 	(unspec:<ssebvecmode_2>
 	  [(match_operand:VHF_256_512 1 "nonimmediate_operand" "vm")]
 	  UNSPEC_CONVERTPH2FP8))]
-  "TARGET_AVX10_2"
+  "TARGET_AVX10V1AUX"
   "vcvt<convertph2fp8><ph2fp8suff>\t{%1, %0<mask_operand2>|%0<mask_operand2>, %1}"
   [(set_attr "prefix" "evex")])
 
@@ -33651,7 +33458,7 @@
 	(unspec:VHF_AVX512VL
 	  [(match_operand:<ssebvecmode_2> 1 "nonimmediate_operand" "vm")]
 	  UNSPEC_VCVTHF82PH))]
-  "TARGET_AVX10_2"
+  "TARGET_AVX10V1AUX"
   "vcvthf82ph\t{%1, %0<mask_operand2>|%0<mask_operand2>, %<iptrssebvec_2>1}"
   [(set_attr "prefix" "evex")])
 
@@ -33670,10 +33477,10 @@
 
 (define_expand "usdot_prod<sseunpackmodelower><mode>"
   [(match_operand:<sseunpackmode> 0 "register_operand")
-   (match_operand:VI2_AVX10_2 1 "register_operand")
-   (match_operand:VI2_AVX10_2 2 "register_operand")
+   (match_operand:VI2_AVX10V1AUX 1 "register_operand")
+   (match_operand:VI2_AVX10V1AUX 2 "register_operand")
    (match_operand:<sseunpackmode> 3 "register_operand")]
-  "TARGET_AVXVNNIINT16 || TARGET_AVX10_2"
+  "TARGET_AVXVNNIINT16 || TARGET_AVX10V1AUX"
 {
   operands[1] = lowpart_subreg (<sseunpackmode>mode,
                                 force_reg (<MODE>mode, operands[1]),
@@ -33688,10 +33495,10 @@
 
 (define_expand "udot_prod<sseunpackmodelower><mode>"
   [(match_operand:<sseunpackmode> 0 "register_operand")
-   (match_operand:VI2_AVX10_2 1 "register_operand")
-   (match_operand:VI2_AVX10_2 2 "register_operand")
+   (match_operand:VI2_AVX10V1AUX 1 "register_operand")
+   (match_operand:VI2_AVX10V1AUX 2 "register_operand")
    (match_operand:<sseunpackmode> 3 "register_operand")]
-  "TARGET_AVXVNNIINT16 || TARGET_AVX10_2"
+  "TARGET_AVXVNNIINT16 || TARGET_AVX10V1AUX"
 {
   operands[1] = lowpart_subreg (<sseunpackmode>mode,
                                 force_reg (<MODE>mode, operands[1]),
@@ -33711,7 +33518,7 @@
 	   (match_operand:VI4_AVX 2 "register_operand" "v")
 	   (match_operand:VI4_AVX 3 "nonimmediate_operand" "vm")]
 	  VPDPWPROD))]
-  "TARGET_AVXVNNIINT16 || TARGET_AVX10_2"
+  "TARGET_AVXVNNIINT16 || TARGET_AVX10V1AUX"
   "vpdp<vpdpwprodtype>\t{%3, %2, %0|%0, %2, %3}"
    [(set_attr "prefix" "maybe_evex")])
 
@@ -33722,48 +33529,48 @@
            (match_operand:V16SI 2 "register_operand" "v")
            (match_operand:V16SI 3 "nonimmediate_operand" "vm")]
           VPDPWPROD))]
-  "TARGET_AVX10_2"
+  "TARGET_AVX10V1AUX"
   "vpdp<vpdpwprodtype>\t{%3, %2, %0|%0, %2, %3}"
   [(set_attr "prefix" "evex")])
 
 (define_insn "vpdp<vpdpwprodtype>_<mode>_mask"
-  [(set (match_operand:VI4_AVX10_2 0 "register_operand" "=v")
-	(vec_merge:VI4_AVX10_2
-	  (unspec:VI4_AVX10_2
-	    [(match_operand:VI4_AVX10_2 1 "register_operand" "0")
-	     (match_operand:VI4_AVX10_2 2 "register_operand" "v")
-	     (match_operand:VI4_AVX10_2 3 "nonimmediate_operand" "vm")]
+  [(set (match_operand:VI4_AVX10V1AUX 0 "register_operand" "=v")
+	(vec_merge:VI4_AVX10V1AUX
+	  (unspec:VI4_AVX10V1AUX
+	    [(match_operand:VI4_AVX10V1AUX 1 "register_operand" "0")
+	     (match_operand:VI4_AVX10V1AUX 2 "register_operand" "v")
+	     (match_operand:VI4_AVX10V1AUX 3 "nonimmediate_operand" "vm")]
 	    VPDPWPROD)
 	  (match_dup 1)
 	  (match_operand:<avx512fmaskmode> 4 "register_operand" "Yk")))]
-  "TARGET_AVX10_2"
+  "TARGET_AVX10V1AUX"
   "vpdp<vpdpwprodtype>\t{%3, %2, %0%{%4%}|%0%{%4%}, %2, %3}"
    [(set_attr "prefix" "evex")])
 
 (define_expand "vpdp<vpdpwprodtype>_<mode>_maskz"
-  [(set (match_operand:VI4_AVX10_2 0 "register_operand")
-	(vec_merge:VI4_AVX10_2
-	  (unspec:VI4_AVX10_2
-	    [(match_operand:VI4_AVX10_2 1 "register_operand")
-	     (match_operand:VI4_AVX10_2 2 "register_operand")
-	     (match_operand:VI4_AVX10_2 3 "nonimmediate_operand")]
+  [(set (match_operand:VI4_AVX10V1AUX 0 "register_operand")
+	(vec_merge:VI4_AVX10V1AUX
+	  (unspec:VI4_AVX10V1AUX
+	    [(match_operand:VI4_AVX10V1AUX 1 "register_operand")
+	     (match_operand:VI4_AVX10V1AUX 2 "register_operand")
+	     (match_operand:VI4_AVX10V1AUX 3 "nonimmediate_operand")]
 	    VPDPWPROD)
 	  (match_dup 5)
 	  (match_operand:<avx512fmaskmode> 4 "register_operand")))]
-  "TARGET_AVX10_2"
+  "TARGET_AVX10V1AUX"
   "operands[5] = CONST0_RTX (<MODE>mode);")
 
 (define_insn "*vpdp<vpdpwprodtype>_<mode>_maskz"
-  [(set (match_operand:VI4_AVX10_2 0 "register_operand" "=v")
-	(vec_merge:VI4_AVX10_2
-	  (unspec:VI4_AVX10_2
-	    [(match_operand:VI4_AVX10_2 1 "register_operand" "0")
-	     (match_operand:VI4_AVX10_2 2 "register_operand" "v")
-	     (match_operand:VI4_AVX10_2 3 "nonimmediate_operand" "vm")]
+  [(set (match_operand:VI4_AVX10V1AUX 0 "register_operand" "=v")
+	(vec_merge:VI4_AVX10V1AUX
+	  (unspec:VI4_AVX10V1AUX
+	    [(match_operand:VI4_AVX10V1AUX 1 "register_operand" "0")
+	     (match_operand:VI4_AVX10V1AUX 2 "register_operand" "v")
+	     (match_operand:VI4_AVX10V1AUX 3 "nonimmediate_operand" "vm")]
 	    VPDPWPROD)
-	  (match_operand:VI4_AVX10_2 5 "const0_operand" "C")
+	  (match_operand:VI4_AVX10V1AUX 5 "const0_operand" "C")
 	  (match_operand:<avx512fmaskmode> 4 "register_operand" "Yk")))]
-  "TARGET_AVX10_2"
+  "TARGET_AVX10V1AUX"
   "vpdp<vpdpwprodtype>\t{%3, %2, %0%{%4%}%N5|%0%{%4%}%N5, %2, %3}"
    [(set_attr "prefix" "evex")])
 
@@ -34493,6 +34300,16 @@
   [(set_attr "prefix" "evex")
    (set_attr "mode" "<sseinsnmode>")])
 
+(define_expand "bitreverse<mode>2"
+  [(set (match_operand:VI1_AVX512VL 0 "register_operand")
+	(bitreverse:VI1_AVX512VL
+	  (match_operand:VI1_AVX512VL 1 "nonimmediate_operand")))]
+  "TARGET_AVX512BMM"
+{
+  emit_insn (gen_avx512bmm_vbitrevb_<mode> (operands[0], operands[1]));
+  DONE;
+})
+
 ;; AVX10V2AUX instructions
 ;; FP32 to FP8 single-source converts (VCVTPS2BF8, VCVTPS2BF8S,
 ;; VCVTPS2HF8, VCVTPS2HF8S, VCVTROPS2HF8, VCVTROPS2HF8S)
@@ -34510,16 +34327,6 @@
    (UNSPEC_VCVTROPS2HF8 "rops2hf8")
    (UNSPEC_VCVTROPS2HF8S "rops2hf8s")])
 
-(define_expand "vcvt<convertps2fp8>v4sf"
-  [(set (match_operand:V16QI 0 "register_operand")
-	(vec_concat:V16QI
-	  (unspec:V4QI
-	    [(match_operand:V4SF 1 "nonimmediate_operand")]
-	    UNSPEC_CONVERTPS2FP8)
-	  (match_dup 2)))]
-  "TARGET_AVX10V2AUX"
-  "operands[2] = CONST0_RTX (V12QImode);")
-
 (define_insn "*vcvt<convertps2fp8>v4sf"
   [(set (match_operand:V16QI 0 "register_operand" "=v")
 	(vec_concat:V16QI
@@ -34531,16 +34338,6 @@
   "vcvt<convertps2fp8>{x}\t{%1, %0|%0, %1}"
   [(set_attr "prefix" "evex")
    (set_attr "mode" "V4SF")])
-
-(define_expand "vcvt<convertps2fp8>v8sf"
-  [(set (match_operand:V16QI 0 "register_operand")
-	(vec_concat:V16QI
-	  (unspec:V8QI
-	    [(match_operand:V8SF 1 "nonimmediate_operand")]
-	    UNSPEC_CONVERTPS2FP8)
-	  (match_dup 2)))]
-  "TARGET_AVX10V2AUX"
-  "operands[2] = CONST0_RTX (V8QImode);")
 
 (define_insn "*vcvt<convertps2fp8>v8sf"
   [(set (match_operand:V16QI 0 "register_operand" "=v")
@@ -34649,17 +34446,6 @@
    (UNSPEC_VCVTBIASPS2HF8 "biasps2hf8")
    (UNSPEC_VCVTBIASPS2HF8S "biasps2hf8s")])
 
-(define_expand "vcvt<biasps2fp8>v4sf"
-  [(set (match_operand:V16QI 0 "register_operand")
-	(vec_concat:V16QI
-	  (unspec:V4QI
-	    [(match_operand:V4SI 1 "register_operand")
-	     (match_operand:V4SF 2 "nonimmediate_operand")]
-	    UNSPEC_CONVERTBIASPS2FP8)
-	  (match_dup 3)))]
-  "TARGET_AVX10V2AUX"
-  "operands[3] = CONST0_RTX (V12QImode);")
-
 (define_insn "*vcvt<biasps2fp8>v4sf"
   [(set (match_operand:V16QI 0 "register_operand" "=v")
 	(vec_concat:V16QI
@@ -34672,17 +34458,6 @@
   "vcvt<biasps2fp8>\t{%2, %1, %0|%0, %1, %2}"
   [(set_attr "prefix" "evex")
    (set_attr "mode" "V4SF")])
-
-(define_expand "vcvt<biasps2fp8>v8sf"
-  [(set (match_operand:V16QI 0 "register_operand")
-	(vec_concat:V16QI
-	  (unspec:V8QI
-	    [(match_operand:V8SI 1 "register_operand")
-	     (match_operand:V8SF 2 "nonimmediate_operand")]
-	    UNSPEC_CONVERTBIASPS2FP8)
-	  (match_dup 3)))]
-  "TARGET_AVX10V2AUX"
-  "operands[3] = CONST0_RTX (V8QImode);")
 
 (define_insn "*vcvt<biasps2fp8>v8sf"
   [(set (match_operand:V16QI 0 "register_operand" "=v")
@@ -34921,16 +34696,6 @@
 (define_mode_attr pmovss_sel_vec
   [(V4SI "V4SI") (V8SI "V2DI")])
 
-(define_expand "avx10v2aux_sym_truncatev4siv4qi2"
-  [(set (match_operand:V16QI 0 "nonimmediate_operand")
-	(vec_concat:V16QI
-	  (unspec:V4QI
-	    [(match_operand:V4SI 1 "register_operand")]
-	    UNSPEC_VPMOVSSDB)
-	  (match_dup 2)))]
-  "TARGET_AVX10V2AUX"
-  "operands[2] = CONST0_RTX (V12QImode);")
-
 (define_insn "*avx10v2aux_sym_truncatev4siv4qi2"
   [(set (match_operand:V16QI 0 "register_operand" "=v")
 	(vec_concat:V16QI
@@ -34943,16 +34708,6 @@
   [(set_attr "type" "ssemov")
    (set_attr "prefix" "evex")
    (set_attr "mode" "TI")])
-
-(define_expand "avx10v2aux_sym_truncatev8siv8qi2"
-  [(set (match_operand:V16QI 0 "nonimmediate_operand")
-	(vec_concat:V16QI
-	  (unspec:V8QI
-	    [(match_operand:V8SI 1 "register_operand")]
-	    UNSPEC_VPMOVSSDB)
-	  (match_dup 2)))]
-  "TARGET_AVX10V2AUX"
-  "operands[2] = CONST0_RTX (V8QImode);")
 
 (define_insn "*avx10v2aux_sym_truncatev8siv8qi2"
   [(set (match_operand:V16QI 0 "register_operand" "=v")

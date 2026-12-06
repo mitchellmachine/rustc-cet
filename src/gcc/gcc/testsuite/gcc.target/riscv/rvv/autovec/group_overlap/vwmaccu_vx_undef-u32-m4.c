@@ -19,5 +19,6 @@ test_group_overlap_vwmaccu_vx_undef_u32 (u64x16_t acc, unsigned long long x)
   return acc + widen * vx;
 }
 
-/* { dg-final { scan-assembler-times {vwmaccu\.vx\s+v8,a2,v12([^0-9]|$)} 1 } } */
-/* { dg-final { scan-assembler-not {vmv[0-9]+r\.v} } } */
+/* { dg-final { scan-assembler-times {vwmaccu\.vx\s+v16,a2,v12([^0-9]|$)} 1 } } */
+/* { dg-final { scan-assembler-not {vwmaccu\.vx\s+v16,[a-z0-9]+,v(16|17|18|19|20|21|22|23)([^0-9]|$)} } } */
+/* { dg-final { scan-assembler-not {vwmaccu\.vx\s+v8,[a-z0-9]+,v(8|9|10|11|12|13|14|15)([^0-9]|$)} } } */

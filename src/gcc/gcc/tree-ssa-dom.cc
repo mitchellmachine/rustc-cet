@@ -94,6 +94,11 @@ static bool cfg_altered;
 static bitmap need_eh_cleanup;
 static vec<gimple *> need_noreturn_fixup;
 
+/* Bitmap of SSA names that have no use in an assignment or call that
+   defines an SSA name, so back_propagate_equivalences has nothing to do
+   for them.  A bit is cleared when DOM adds such a use.  */
+static bitmap names_without_foldable_uses;
+
 /* Statistics for dominator optimizations.  */
 struct opt_stats_d
 {
@@ -161,8 +166,8 @@ edge_info::derive_equivalences (tree name, tree value, int recursion_limit)
 
   /* We can walk up the use-def chains to potentially find more
      equivalences.  */
-  gimple *def_stmt = SSA_NAME_DEF_STMT (name);
-  if (is_gimple_assign (def_stmt))
+  auto *def_stmt = dyn_cast<gassign *> (SSA_NAME_DEF_STMT (name));
+  if (def_stmt)
     {
       enum tree_code code = gimple_assign_rhs_code (def_stmt);
       switch (code)
@@ -663,7 +668,7 @@ private:
   void fold_cond (gimple *);
   void record_equivalences_from_incoming_edge (basic_block);
   void eliminate_redundant_computations (gimple_stmt_iterator *);
-  void record_equivalences_from_stmt (gimple *, int);
+  void record_equivalences_from_stmt (gassign *, int);
   tree const_or_copy_of_stmt (gimple *);
 
   jump_threader *m_threader;
@@ -731,6 +736,8 @@ pass_dominator::execute (function *fun)
   class const_and_copies *const_and_copies = new class const_and_copies ();
   need_eh_cleanup = BITMAP_ALLOC (NULL);
   need_noreturn_fixup.create (0);
+  names_without_foldable_uses = BITMAP_ALLOC (NULL);
+  bitmap_tree_view (names_without_foldable_uses);
 
   calculate_dominance_info (CDI_DOMINATORS);
   cfg_altered = false;
@@ -874,6 +881,9 @@ pass_dominator::execute (function *fun)
   while (!need_noreturn_fixup.is_empty ())
     {
       gimple *stmt = need_noreturn_fixup.pop ();
+      /* We might have elided the stmt and its BB above.  */
+      if (!gimple_bb (stmt))
+	continue;
       if (dump_file && dump_flags & TDF_DETAILS)
 	{
 	  fprintf (dump_file, "Fixing up noreturn call ");
@@ -903,6 +913,7 @@ pass_dominator::execute (function *fun)
   /* Free asserted bitmaps and stacks.  */
   BITMAP_FREE (need_eh_cleanup);
   need_noreturn_fixup.release ();
+  BITMAP_FREE (names_without_foldable_uses);
   delete avail_exprs_stack;
   delete const_and_copies;
 
@@ -943,6 +954,14 @@ back_propagate_equivalences (tree lhs, edge e,
   imm_use_iterator iter;
   basic_block dest = e->dest;
   bool domok = (dom_info_state (CDI_DOMINATORS) == DOM_OK);
+  unsigned version = SSA_NAME_VERSION (lhs);
+
+  /* If an earlier walk found no use of LHS that can produce an
+     equivalence, there is nothing to do.  With checking enabled, walk
+     the uses anyway to verify that no such use has been added.  */
+  bool cached_p = bitmap_bit_p (names_without_foldable_uses, version);
+  if (cached_p && !flag_checking)
+    return;
 
   /* Iterate over the uses of LHS to see if any dominate E->dest.
      If so, they may create useful equivalences too.
@@ -950,19 +969,26 @@ back_propagate_equivalences (tree lhs, edge e,
      ???  If the code gets re-organized to a worklist to catch more
      indirect opportunities and it is made to handle PHIs then this
      should only consider use_stmts in basic-blocks we have already visited.  */
+  bool foldable_use_p = false;
   FOR_EACH_IMM_USE_FAST (use_p, iter, lhs)
     {
       gimple *use_stmt = USE_STMT (use_p);
 
+      /* Filter out statements that can never produce a useful
+	 equivalence.  gimple_fold_stmt_to_constant_1 does not fold
+	 PHI nodes.  */
+      if (gimple_code (use_stmt) == GIMPLE_PHI)
+	continue;
+      tree lhs2 = gimple_get_lhs (use_stmt);
+      if (!lhs2 || TREE_CODE (lhs2) != SSA_NAME)
+	continue;
+
+      gcc_checking_assert (!cached_p);
+      foldable_use_p = true;
+
       /* Often the use is in DEST, which we trivially know we can't use.
 	 This is cheaper than the dominator set tests below.  */
       if (dest == gimple_bb (use_stmt))
-	continue;
-
-      /* Filter out statements that can never produce a useful
-	 equivalence.  */
-      tree lhs2 = gimple_get_lhs (use_stmt);
-      if (!lhs2 || TREE_CODE (lhs2) != SSA_NAME)
 	continue;
 
       if (domok)
@@ -989,6 +1015,9 @@ back_propagate_equivalences (tree lhs, edge e,
       if (res && (TREE_CODE (res) == SSA_NAME || is_gimple_min_invariant (res)))
 	record_equality (lhs2, res, const_and_copies);
     }
+
+  if (!foldable_use_p)
+    bitmap_set_bit (names_without_foldable_uses, version);
 }
 
 /* Record into CONST_AND_COPIES and AVAIL_EXPRS_STACK any equivalences implied
@@ -1204,8 +1233,8 @@ maybe_set_nonzero_bits (edge e, tree var)
       || !integer_zerop (gimple_cond_rhs (cond)))
     return;
 
-  gimple *stmt = SSA_NAME_DEF_STMT (gimple_cond_lhs (cond));
-  if (!is_gimple_assign (stmt)
+  auto stmt = dyn_cast<gassign *> (SSA_NAME_DEF_STMT (gimple_cond_lhs (cond)));
+  if (!stmt
       || gimple_assign_rhs_code (stmt) != BIT_AND_EXPR
       || TREE_CODE (gimple_assign_rhs2 (stmt)) != INTEGER_CST)
     return;
@@ -1224,21 +1253,7 @@ maybe_set_nonzero_bits (edge e, tree var)
 	return;
     }
   cst = gimple_assign_rhs2 (stmt);
-  if (POINTER_TYPE_P (TREE_TYPE (var)))
-    {
-      struct ptr_info_def *pi = SSA_NAME_PTR_INFO (var);
-      if (pi && pi->misalign)
-	return;
-      wide_int w = wi::bit_not (wi::to_wide (cst));
-      unsigned int bits = wi::ctz (w);
-      if (bits == 0 || bits >= HOST_BITS_PER_INT)
-	return;
-      unsigned int align = 1U << bits;
-      if (pi == NULL || pi->align < align)
-	set_ptr_info_alignment (get_ptr_info (var), align, 0);
-    }
-  else
-    set_nonzero_bits (var, wi::bit_and_not (get_nonzero_bits (var),
+  set_nonzero_bits (var, wi::bit_and_not (get_nonzero_bits (var),
 					    wi::to_wide (cst)));
 }
 
@@ -1274,7 +1289,22 @@ dom_opt_dom_walker::set_global_ranges_from_unreachable_edges (basic_block bb)
       && TREE_CODE (gimple_cond_rhs (stmt)) == SSA_NAME))
     return;
 
+  // Exporting a global range due to a __builtin_unreachable may cause the
+  // next range query in the export list to terminate in GORI earlier than
+  // desired.  The entire point is to bypass the need for the unreachable by
+  // setting globals, but we need to make sure all the ranges are correct first.
+  // Save the ranges as they are caluculated and export them at once.
+
+  struct range_pair
+  {
+    tree name;
+    vrange_storage *range;
+  };
+  vrange_allocator allocator;
+  auto_vec<range_pair, 8> ranges;
+
   tree name;
+  value_range r;
   FOR_EACH_GORI_EXPORT_NAME (m_ranger->gori_ssa (), pred_e->src, name)
     if (all_uses_feed_or_dominated_by_stmt (name, stmt)
 	// The condition must post-dominate the definition point.
@@ -1282,16 +1312,26 @@ dom_opt_dom_walker::set_global_ranges_from_unreachable_edges (basic_block bb)
 	    || (gimple_bb (SSA_NAME_DEF_STMT (name))
 		== pred_e->src)))
       {
-	value_range r (TREE_TYPE (name));
-
+	r.set_range_class (TREE_TYPE (name));
 	if (m_ranger->range_on_edge (r, pred_e, name)
 	    && !r.varying_p ()
 	    && !r.undefined_p ())
 	  {
-	    set_range_info (name, r);
-	    maybe_set_nonzero_bits (pred_e, name);
+	    vrange_storage *p = allocator.clone (r);
+	    ranges.safe_push ( {name, p} );
 	  }
       }
+
+  for (unsigned i = 0; i < ranges.length (); ++i)
+    {
+      tree name = ranges[i].name;
+      tree type = TREE_TYPE (name);
+      r.set_range_class (type);
+      ranges[i].range->get_vrange (r, type);
+      // Nothing at this late stage we can do if the write fails.
+      set_range_info (name, r);
+      maybe_set_nonzero_bits (pred_e, name);
+    }
 }
 
 /* Record any equivalences created by the incoming edge to BB.  If BB
@@ -1423,20 +1463,21 @@ simple_iv_increment_p (gimple *stmt)
   gimple *phi;
   size_t i;
 
-  if (gimple_code (stmt) != GIMPLE_ASSIGN)
+  gassign *assign = dyn_cast<gassign *> (stmt);
+  if (!assign)
     return false;
 
-  lhs = gimple_assign_lhs (stmt);
+  lhs = gimple_assign_lhs (assign);
   if (TREE_CODE (lhs) != SSA_NAME)
     return false;
 
-  code = gimple_assign_rhs_code (stmt);
+  code = gimple_assign_rhs_code (assign);
   if (code != PLUS_EXPR
       && code != MINUS_EXPR
       && code != POINTER_PLUS_EXPR)
     return false;
 
-  preinc = gimple_assign_rhs1 (stmt);
+  preinc = gimple_assign_rhs1 (assign);
   if (TREE_CODE (preinc) != SSA_NAME)
     return false;
 
@@ -1584,7 +1625,22 @@ dom_opt_dom_walker::before_dom_children (basic_block bb)
       bool removed_p = false;
       taken_edge = this->optimize_stmt (bb, &gsi, &removed_p);
       if (!removed_p)
-	gimple_set_visited (gsi_stmt (gsi), true);
+	{
+	  gimple *stmt = gsi_stmt (gsi);
+	  gimple_set_visited (stmt, true);
+
+	  /* Propagation and folding may have added uses to STMT, which
+	     back_propagate_equivalences has to consider.  */
+	  tree lhs = gimple_get_lhs (stmt);
+	  if (lhs && TREE_CODE (lhs) == SSA_NAME)
+	    {
+	      ssa_op_iter iter;
+	      tree use;
+	      FOR_EACH_SSA_TREE_OPERAND (use, stmt, iter, SSA_OP_USE)
+		bitmap_clear_bit (names_without_foldable_uses,
+				  SSA_NAME_VERSION (use));
+	    }
+	}
 
       /* Go back and visit stmts inserted by folding after substituting
 	 into the stmt at gsi.  */
@@ -1644,16 +1700,16 @@ dom_opt_dom_walker::const_or_copy_of_stmt (gimple *stmt)
   /* We could remove this gate, but we'd end up with tons of useless
      replacements (casts, copies, etc).  Best to keep it to binops, which is
      what the original code did.  */
-  if (!is_gimple_assign (stmt)
-      || gimple_assign_rhs_class (stmt) != GIMPLE_BINARY_RHS)
+  auto assign = dyn_cast<gassign *> (stmt);
+  if (!assign || gimple_assign_rhs_class (assign) != GIMPLE_BINARY_RHS)
     return NULL_TREE;
 
-  tree lhs = gimple_assign_lhs (stmt);
-  tree rhs1 = gimple_assign_rhs1 (stmt);
-  tree rhs2 = gimple_assign_rhs2 (stmt);
-  if (m_ranger->relation ().query (stmt, lhs, rhs1) == VREL_EQ)
+  tree lhs = gimple_assign_lhs (assign);
+  tree rhs1 = gimple_assign_rhs1 (assign);
+  tree rhs2 = gimple_assign_rhs2 (assign);
+  if (m_ranger->relation ().query (assign, lhs, rhs1) == VREL_EQ)
     return rhs1;
-  if (m_ranger->relation ().query (stmt, lhs, rhs2) == VREL_EQ)
+  if (m_ranger->relation ().query (assign, lhs, rhs2) == VREL_EQ)
     return rhs2;
 
   return NULL_TREE;
@@ -1701,9 +1757,9 @@ dom_opt_dom_walker::eliminate_redundant_computations (gimple_stmt_iterator *gsi)
   opt_stats.num_exprs_considered++;
 
   /* Get the type of the expression we are trying to optimize.  */
-  if (is_gimple_assign (stmt))
+  if (auto assign = dyn_cast<gassign *> (stmt))
     {
-      expr_type = TREE_TYPE (gimple_assign_lhs (stmt));
+      expr_type = TREE_TYPE (gimple_assign_lhs (assign));
       assigns_var_p = true;
     }
   else if (gimple_code (stmt) == GIMPLE_COND)
@@ -1777,7 +1833,7 @@ dom_opt_dom_walker::eliminate_redundant_computations (gimple_stmt_iterator *gsi)
    lifing is done by eliminate_redundant_computations.  */
 
 void
-dom_opt_dom_walker::record_equivalences_from_stmt (gimple *stmt,
+dom_opt_dom_walker::record_equivalences_from_stmt (gassign *stmt,
 						   int may_optimize_p)
 {
   tree lhs;
@@ -2174,13 +2230,14 @@ dom_opt_dom_walker::optimize_stmt (basic_block bb, gimple_stmt_iterator *si,
       stmt = gsi_stmt (*si);
 
       /* Perform simple redundant store elimination.  */
+      auto assign = dyn_cast<gassign *> (stmt);
       if (gimple_assign_single_p (stmt)
-	  && TREE_CODE (gimple_assign_lhs (stmt)) != SSA_NAME
-	  && (TREE_CODE (gimple_assign_lhs (stmt)) != VAR_DECL
-	      || !DECL_HARD_REGISTER (gimple_assign_lhs (stmt))))
+	  && TREE_CODE (gimple_assign_lhs (assign)) != SSA_NAME
+	  && (TREE_CODE (gimple_assign_lhs (assign)) != VAR_DECL
+	      || !DECL_HARD_REGISTER (gimple_assign_lhs (assign))))
 	{
-	  tree lhs = gimple_assign_lhs (stmt);
-	  tree rhs = gimple_assign_rhs1 (stmt);
+	  tree lhs = gimple_assign_lhs (assign);
+	  tree rhs = gimple_assign_rhs1 (assign);
 	  tree cached_lhs;
 	  gassign *new_stmt;
 	  rhs = dom_valueize (rhs);
@@ -2225,8 +2282,8 @@ dom_opt_dom_walker::optimize_stmt (basic_block bb, gimple_stmt_iterator *si,
     }
 
   /* Record any additional equivalences created by this statement.  */
-  if (is_gimple_assign (stmt))
-    record_equivalences_from_stmt (stmt, may_optimize_p);
+  if (auto assign = dyn_cast<gassign *> (stmt))
+    record_equivalences_from_stmt (assign, may_optimize_p);
 
   /* If STMT is a COND_EXPR or SWITCH_EXPR and it was modified, then we may
      know where it goes.  */

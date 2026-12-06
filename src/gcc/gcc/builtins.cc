@@ -454,9 +454,8 @@ get_pointer_alignment_1 (tree exp, unsigned int *alignp,
 	   && POINTER_TYPE_P (TREE_TYPE (exp)))
     {
       unsigned int ptr_align, ptr_misalign;
-      struct ptr_info_def *pi = SSA_NAME_PTR_INFO (exp);
 
-      if (pi && get_ptr_info_alignment (pi, &ptr_align, &ptr_misalign))
+      if (get_ssa_name_alignment (exp, &ptr_align, &ptr_misalign))
 	{
 	  *bitposp = ptr_misalign * BITS_PER_UNIT;
 	  *alignp = ptr_align * BITS_PER_UNIT;
@@ -884,7 +883,7 @@ static alias_set_type setjmp_alias_set = -1;
    exception handling code.  */
 
 void
-expand_builtin_setjmp_setup (rtx buf_addr, rtx receiver_label)
+expand_builtin_setjmp_setup (rtx buf_addr, rtx_insn *receiver_label)
 {
   machine_mode sa_mode = STACK_SAVEAREA_MODE (SAVE_NONLOCAL);
   rtx stack_save;
@@ -931,7 +930,7 @@ expand_builtin_setjmp_setup (rtx buf_addr, rtx receiver_label)
    If RECEIVER_LABEL is NULL, instead construct a nonlocal goto handler.  */
 
 void
-expand_builtin_setjmp_receiver (rtx receiver_label)
+expand_builtin_setjmp_receiver (rtx_insn *receiver_label)
 {
   rtx chain;
 
@@ -1976,17 +1975,22 @@ mathfn_built_in_2 (tree type, combined_fn fn)
 #define SEQ_OF_CASE_MATHFN			\
     CASE_MATHFN_FLOATN (ACOS)			\
     CASE_MATHFN_FLOATN (ACOSH)			\
+    CASE_MATHFN_FLOATN (ACOSPI)			\
     CASE_MATHFN_FLOATN (ASIN)			\
     CASE_MATHFN_FLOATN (ASINH)			\
+    CASE_MATHFN_FLOATN (ASINPI)			\
     CASE_MATHFN_FLOATN (ATAN)			\
     CASE_MATHFN_FLOATN (ATAN2)			\
+    CASE_MATHFN_FLOATN (ATAN2PI)		\
     CASE_MATHFN_FLOATN (ATANH)			\
+    CASE_MATHFN_FLOATN (ATANPI)			\
     CASE_MATHFN_FLOATN (CBRT)			\
     CASE_MATHFN_FLOATN (CEIL)			\
     CASE_MATHFN (CEXPI)				\
     CASE_MATHFN_FLOATN (COPYSIGN)		\
     CASE_MATHFN_FLOATN (COS)			\
     CASE_MATHFN_FLOATN (COSH)			\
+    CASE_MATHFN_FLOATN (COSPI)			\
     CASE_MATHFN (DREM)				\
     CASE_MATHFN_FLOATN (ERF)			\
     CASE_MATHFN_FLOATN (ERFC)			\
@@ -2054,9 +2058,11 @@ mathfn_built_in_2 (tree type, combined_fn fn)
     CASE_MATHFN_FLOATN (SIN)			\
     CASE_MATHFN (SINCOS)			\
     CASE_MATHFN_FLOATN (SINH)			\
+    CASE_MATHFN_FLOATN (SINPI)			\
     CASE_MATHFN_FLOATN (SQRT)			\
     CASE_MATHFN_FLOATN (TAN)			\
     CASE_MATHFN_FLOATN (TANH)			\
+    CASE_MATHFN_FLOATN (TANPI)			\
     CASE_MATHFN_FLOATN (TGAMMA)			\
     CASE_MATHFN_FLOATN (TRUNC)			\
     CASE_MATHFN (Y0)				\
@@ -7845,11 +7851,12 @@ expand_builtin_crc_table_based (internal_fn fn, scalar_mode crc_mode,
     op2 = convert_to_mode (crc_mode, op2, 0);
 
   if (fn == IFN_CRC)
-    expand_crc_table_based (target, op1, op2, op3, data_mode);
+    expand_crc_table_based (target, op1, op2, op3,
+			    GET_MODE_BITSIZE (data_mode));
   else
     /* If it's IFN_CRC_REV generate bit-reversed CRC.  */
     expand_reversed_crc_table_based (target, op1, op2, op3,
-				     data_mode);
+				     GET_MODE_BITSIZE (data_mode));
   return target;
 }
 
@@ -9628,7 +9635,8 @@ fold_builtin_frexp (location_t loc, tree arg0, tree arg1, tree rettype)
 
   STRIP_NOPS (arg0);
 
-  if (!(TREE_CODE (arg0) == REAL_CST && ! TREE_OVERFLOW (arg0)))
+  if (!(TREE_CODE (arg0) == REAL_CST && ! TREE_OVERFLOW (arg0))
+      || tree_expr_signaling_nan_p (arg0))
     return NULL_TREE;
 
   arg1 = build_fold_indirect_ref_loc (loc, arg1);
@@ -9688,7 +9696,8 @@ fold_builtin_modf (location_t loc, tree arg0, tree arg1, tree rettype)
 
   STRIP_NOPS (arg0);
 
-  if (!(TREE_CODE (arg0) == REAL_CST && ! TREE_OVERFLOW (arg0)))
+  if (!(TREE_CODE (arg0) == REAL_CST && ! TREE_OVERFLOW (arg0))
+      || tree_expr_signaling_nan_p (arg0))
     return NULL_TREE;
 
   arg1 = build_fold_indirect_ref_loc (loc, arg1);
@@ -10724,6 +10733,77 @@ fold_builtin_addc_subc (location_t loc, enum built_in_function fcode,
   tree store
     = fold_build2_loc (loc, MODIFY_EXPR, void_type_node, mem_arg3, ovfres);
   return build2_loc (loc, COMPOUND_EXPR, type, store, intres);
+}
+
+/* Fold __builtin_clmulg (arg1, arg2) or __builtin_clmulg (arg1, arg2, arg3)
+   into IFN_CLMUL or IFN_CLMUL_WIDEN internal call.  */
+
+tree
+fold_build_builtin_clmulg (location_t loc, tree arg1, tree arg2, tree arg3)
+{
+  tree type = TYPE_MAIN_VARIANT (TREE_TYPE (arg1));
+  if (TREE_CODE (arg1) == INTEGER_CST
+      && !TREE_OVERFLOW (arg1)
+      && TREE_CODE (arg2) == INTEGER_CST
+      && !TREE_OVERFLOW (arg2))
+    {
+      unsigned prec = TYPE_PRECISION (type);
+      wide_int res = wi::clmul (wi::to_wide (arg1), wi::to_wide (arg2),
+				prec * (arg3 == NULL_TREE ? 1 : 2));
+      if (arg3 == NULL_TREE)
+	return wide_int_to_tree (type, res);
+      wide_int lo = wide_int::from (res, prec, UNSIGNED);
+      wide_int hi = wide_int::from (wi::rshift (res, prec, UNSIGNED),
+				    prec, UNSIGNED);
+      tree mem_arg3 = build_fold_indirect_ref_loc (loc, arg3);
+      tree store
+	= fold_build2_loc (loc, MODIFY_EXPR, void_type_node, mem_arg3,
+			   wide_int_to_tree (type, hi));
+      return build2_loc (loc, COMPOUND_EXPR, type, store,
+			 wide_int_to_tree (type, lo));
+    }
+  if (arg3 == NULL_TREE)
+    return build_call_expr_internal_loc (loc, IFN_CLMUL, type, 2, arg1, arg2);
+  tree ctype = build_complex_type (type);
+  tree call = build_call_expr_internal_loc (loc, IFN_CLMUL_WIDEN, ctype, 2,
+					    arg1, arg2);
+  /* Force SAVE_EXPR even for calls which satisfy tree_invariant_p_1,
+     as while the call itself is const, the REALPART_EXPR store is
+     certainly not.  And in any case, we want just one call,
+     not multiple and trying to CSE them later.  */
+  TREE_SIDE_EFFECTS (call) = 1;
+  tree tgt = save_expr (call);
+  tree intres = build1_loc (loc, REALPART_EXPR, type, tgt);
+  tree ovfres = build1_loc (loc, IMAGPART_EXPR, type, tgt);
+  tree mem_arg3 = build_fold_indirect_ref_loc (loc, arg3);
+  tree store
+    = fold_build2_loc (loc, MODIFY_EXPR, void_type_node, mem_arg3, ovfres);
+  return build2_loc (loc, COMPOUND_EXPR, type, store, intres);
+}
+
+/* Fold __builtin_bitcompressg (arg1, arg2) or
+   __builtin_bitexpandg (arg1, arg2) into IFN_BITCOMPRESS or IFN_BITEXPAND
+   internal call.  */
+
+tree
+fold_build_builtin_bitcompressg_bitexpandg (location_t loc, internal_fn ifn,
+					    tree arg1, tree arg2)
+{
+  tree type = TYPE_MAIN_VARIANT (TREE_TYPE (arg1));
+  if (TREE_CODE (arg1) == INTEGER_CST
+      && !TREE_OVERFLOW (arg1)
+      && TREE_CODE (arg2) == INTEGER_CST
+      && !TREE_OVERFLOW (arg2))
+    {
+      unsigned prec = TYPE_PRECISION (type);
+      wide_int res;
+      if (ifn == IFN_BITCOMPRESS)
+	res = wi::bit_compress (wi::to_wide (arg1), wi::to_wide (arg2), prec);
+      else
+	res = wi::bit_expand (wi::to_wide (arg1), wi::to_wide (arg2), prec);
+      return wide_int_to_tree (type, res);
+    }
+  return build_call_expr_internal_loc (loc, ifn, type, 2, arg1, arg2);
 }
 
 /* Fold a call to __builtin_FILE to a constant string.  */
@@ -12610,16 +12690,24 @@ builtin_with_linkage_p (tree decl)
       CASE_FLT_FN_FLOATN_NX (BUILT_IN_ACOS):
       CASE_FLT_FN (BUILT_IN_ACOSH):
       CASE_FLT_FN_FLOATN_NX (BUILT_IN_ACOSH):
+      CASE_FLT_FN (BUILT_IN_ACOSPI):
+      CASE_FLT_FN_FLOATN_NX (BUILT_IN_ACOSPI):
       CASE_FLT_FN (BUILT_IN_ASIN):
       CASE_FLT_FN_FLOATN_NX (BUILT_IN_ASIN):
       CASE_FLT_FN (BUILT_IN_ASINH):
       CASE_FLT_FN_FLOATN_NX (BUILT_IN_ASINH):
+      CASE_FLT_FN (BUILT_IN_ASINPI):
+      CASE_FLT_FN_FLOATN_NX (BUILT_IN_ASINPI):
       CASE_FLT_FN (BUILT_IN_ATAN):
       CASE_FLT_FN_FLOATN_NX (BUILT_IN_ATAN):
-      CASE_FLT_FN (BUILT_IN_ATANH):
-      CASE_FLT_FN_FLOATN_NX (BUILT_IN_ATANH):
       CASE_FLT_FN (BUILT_IN_ATAN2):
       CASE_FLT_FN_FLOATN_NX (BUILT_IN_ATAN2):
+      CASE_FLT_FN (BUILT_IN_ATAN2PI):
+      CASE_FLT_FN_FLOATN_NX (BUILT_IN_ATAN2PI):
+      CASE_FLT_FN (BUILT_IN_ATANH):
+      CASE_FLT_FN_FLOATN_NX (BUILT_IN_ATANH):
+      CASE_FLT_FN (BUILT_IN_ATANPI):
+      CASE_FLT_FN_FLOATN_NX (BUILT_IN_ATANPI):
       CASE_FLT_FN (BUILT_IN_CBRT):
       CASE_FLT_FN_FLOATN_NX (BUILT_IN_CBRT):
       CASE_FLT_FN (BUILT_IN_CEIL):
@@ -12630,6 +12718,8 @@ builtin_with_linkage_p (tree decl)
       CASE_FLT_FN_FLOATN_NX (BUILT_IN_COS):
       CASE_FLT_FN (BUILT_IN_COSH):
       CASE_FLT_FN_FLOATN_NX (BUILT_IN_COSH):
+      CASE_FLT_FN (BUILT_IN_COSPI):
+      CASE_FLT_FN_FLOATN_NX (BUILT_IN_COSPI):
       CASE_FLT_FN (BUILT_IN_ERF):
       CASE_FLT_FN_FLOATN_NX (BUILT_IN_ERF):
       CASE_FLT_FN (BUILT_IN_ERFC):
@@ -12707,15 +12797,19 @@ builtin_with_linkage_p (tree decl)
       CASE_FLT_FN_FLOATN_NX (BUILT_IN_SCALBN):
       CASE_FLT_FN (BUILT_IN_SIN):
       CASE_FLT_FN_FLOATN_NX (BUILT_IN_SIN):
+      CASE_FLT_FN (BUILT_IN_SINCOS):
       CASE_FLT_FN (BUILT_IN_SINH):
       CASE_FLT_FN_FLOATN_NX (BUILT_IN_SINH):
-      CASE_FLT_FN (BUILT_IN_SINCOS):
+      CASE_FLT_FN (BUILT_IN_SINPI):
+      CASE_FLT_FN_FLOATN_NX (BUILT_IN_SINPI):
       CASE_FLT_FN (BUILT_IN_SQRT):
       CASE_FLT_FN_FLOATN_NX (BUILT_IN_SQRT):
       CASE_FLT_FN (BUILT_IN_TAN):
       CASE_FLT_FN_FLOATN_NX (BUILT_IN_TAN):
       CASE_FLT_FN (BUILT_IN_TANH):
       CASE_FLT_FN_FLOATN_NX (BUILT_IN_TANH):
+      CASE_FLT_FN (BUILT_IN_TANPI):
+      CASE_FLT_FN_FLOATN_NX (BUILT_IN_TANPI):
       CASE_FLT_FN (BUILT_IN_TGAMMA):
       CASE_FLT_FN_FLOATN_NX (BUILT_IN_TGAMMA):
       CASE_FLT_FN (BUILT_IN_TRUNC):

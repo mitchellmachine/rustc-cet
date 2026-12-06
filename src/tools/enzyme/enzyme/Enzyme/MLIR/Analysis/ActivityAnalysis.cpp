@@ -86,7 +86,9 @@ static const std::set<std::string> KnownInactiveFunctionInsts = {
     "_ZSt18_Rb_tree_decrementPSt18_Rb_tree_node_base",
     "_ZSt18_Rb_tree_incrementPSt18_Rb_tree_node_base",
     "jl_ptr_to_array",
-    "jl_ptr_to_array_1d"};
+    "jl_ptr_to_array_1d",
+    "ijl_ptr_to_array",
+    "ijl_ptr_to_array_1d"};
 
 static const std::set<std::string> KnownInactiveFunctions = {
     "abort",
@@ -245,6 +247,9 @@ const static unsigned constantIntrinsics[] = {
     // llvm::Intrinsic::dbg_addr,
     llvm::Intrinsic::dbg_declare,
     llvm::Intrinsic::dbg_value,
+#if LLVM_VERSION_MAJOR >= 20
+    llvm::Intrinsic::fake_use,
+#endif
     llvm::Intrinsic::invariant_start,
     llvm::Intrinsic::invariant_end,
     llvm::Intrinsic::var_annotation,
@@ -1188,10 +1193,10 @@ getPotentialTerminatorUsers(Operation *op, Value parent) {
     for (auto &operand : op->getOpOperands())
       if (operand.get() == parent)
         if (auto blk =
-                iface.getSuccessorBlockArgument(operand.getOperandNumber())) {
+                iface.getSuccessorBlockArgument(operand.getOperandNumber()))
           results.push_back(*blk);
-          return std::move(results);
-        }
+    if (!results.empty())
+      return std::move(results);
   }
 
   // assume all terminator operands potentially flow into all op results
@@ -3449,7 +3454,7 @@ bool mlir::enzyme::ActivityAnalyzer::isValueInactiveFromUsers(
 
       if (Operation *F = getFunctionFromCall(call)) {
         if (UA == UseActivity::AllStores &&
-            cast<SymbolOpInterface>(F).getName() == "julia.write_barrier")
+            isJuliaWriteBarrier(cast<SymbolOpInterface>(F).getName()))
           continue;
 
       } else if (PUA == UseActivity::None || PUA == UseActivity::OnlyStores) {

@@ -30,6 +30,7 @@
 #include "EnzymeLogic.h"
 #include "ActivityAnalysis.h"
 #include "AdjointGenerator.h"
+#include "CApi.h"
 #include "EnzymeLogic.h"
 #include "TypeAnalysis/TypeAnalysis.h"
 #include "llvm/IR/Constant.h"
@@ -149,20 +150,6 @@ static bool isUncapturedLocalOrNoaliasArgMemory(Value *obj,
 static bool
 writesOnlyUncapturedLocalOrNoaliasArgMemory(Instruction *I,
                                             TargetLibraryInfo &TLI) {
-  if (auto CB = dyn_cast<CallBase>(I)) {
-    if (!isLocalReadOnlyOrThrow(CB))
-      return false;
-    for (unsigned i = 0; i < CB->arg_size(); ++i) {
-      auto arg = CB->getArgOperand(i);
-      if (!arg->getType()->isPointerTy())
-        continue;
-      if (CB->onlyReadsMemory(i))
-        continue;
-      if (!isUncapturedLocalOrNoaliasArgMemory(getBaseObject(arg), TLI))
-        return false;
-    }
-    return true;
-  }
   Value *ptr = nullptr;
   if (auto SI = dyn_cast<StoreInst>(I)) {
     ptr = SI->getPointerOperand();
@@ -170,7 +157,15 @@ writesOnlyUncapturedLocalOrNoaliasArgMemory(Instruction *I,
     switch (II->getIntrinsicID()) {
     case Intrinsic::lifetime_start:
     case Intrinsic::lifetime_end:
-      // Marks the memory's lifetime without writing anything into it.
+    case Intrinsic::assume:
+#if LLVM_VERSION_MAJOR >= 20
+    case Intrinsic::fake_use:
+#endif
+#if LLVM_VERSION_MAJOR >= 13
+    case Intrinsic::experimental_noalias_scope_decl:
+#endif
+      // Marks the memory's lifetime or assumptions without writing anything
+      // into it.
       return true;
     case Intrinsic::memset:
     case Intrinsic::memcpy:
@@ -180,6 +175,21 @@ writesOnlyUncapturedLocalOrNoaliasArgMemory(Instruction *I,
     default:
       break;
     }
+  } else if (auto CB = dyn_cast<CallBase>(I)) {
+    if (isDebugFunction(CB->getCalledFunction()))
+      return true;
+    if (!isLocalReadOnlyOrThrow(CB))
+      return false;
+    for (unsigned i = 0; i < CB->arg_size(); ++i) {
+      auto arg = CB->getArgOperand(i);
+      if (!arg->getType()->isPointerTy())
+        continue;
+      if (isReadOnly(CB, i))
+        continue;
+      if (!isUncapturedLocalOrNoaliasArgMemory(getBaseObject(arg), TLI))
+        return false;
+    }
+    return true;
   }
   if (!ptr)
     return false;
@@ -187,24 +197,6 @@ writesOnlyUncapturedLocalOrNoaliasArgMemory(Instruction *I,
 }
 
 struct CacheAnalysis {
-
-  /// Whether I may modify the memory at loc. Unless it throws, a
-  /// LocalReadOnlyOrThrow call writes only memory it allocated, which cannot
-  /// be loc, and its sret-like arguments.
-  static bool mayModify(AAResults &AA, Instruction *I,
-                        const MemoryLocation &loc) {
-    auto CB = dyn_cast<CallBase>(I);
-    if (!CB || !isLocalReadOnlyOrThrow(CB))
-      return isModSet(AA.getModRefInfo(I, loc));
-    for (unsigned i = 0; i < CB->arg_size(); ++i) {
-      auto arg = CB->getArgOperand(i);
-      if (!arg->getType()->isPointerTy() || CB->onlyReadsMemory(i))
-        continue;
-      if (!AA.isNoAlias(loc, MemoryLocation::getBeforeOrAfter(arg)))
-        return true;
-    }
-    return false;
-  }
 
   const ValueMap<const CallInst *, SmallPtrSet<const CallInst *, 1>>
       &allocationsWithGuaranteedFree;
@@ -584,10 +576,7 @@ struct CacheAnalysis {
     if (funcName == "julia.gc_loaded")
       return {};
 
-    if (funcName == "julia.write_barrier")
-      return {};
-
-    if (funcName == "julia.write_barrier_binding")
+    if (isJuliaWriteBarrier(funcName))
       return {};
 
     if (funcName == "julia.safepoint" || isRustNoAllocShimFunction(funcName))
@@ -638,8 +627,7 @@ struct CacheAnalysis {
 
       bool init_safe = !is_origin_overwritten(obj);
       if (!init_safe) {
-        auto CD = TR.query(obj)[{-1}];
-        if (CD == BaseType::Integer || CD.isFloat())
+        if (!TR.anyPointer(obj))
           init_safe = true;
       }
       if (!init_safe && !isa<UndefValue>(obj) && !isa<ConstantInt>(obj) &&
@@ -658,6 +646,14 @@ struct CacheAnalysis {
     // continuation of the
     //   callee inside the parent function.
     allFollowersOf(callsite_op, [&](Instruction *inst2) {
+      if (auto II = dyn_cast<IntrinsicInst>(inst2)) {
+        if (II->getIntrinsicID() == Intrinsic::assume)
+          return false;
+#if LLVM_VERSION_MAJOR >= 13
+        if (II->getIntrinsicID() == Intrinsic::experimental_noalias_scope_decl)
+          return false;
+#endif
+      }
       // Don't consider modref from malloc/free as a need to cache
       if (auto obj_op = dyn_cast<CallInst>(inst2)) {
         StringRef sfuncName = getFuncNameFromCall(obj_op);
@@ -713,13 +709,13 @@ struct CacheAnalysis {
         if (rematerializableAllocations.count(objs[i]))
           continue;
 
-        auto CD = TR.query(args[i])[{-1}];
-        if (CD == BaseType::Integer || CD.isFloat())
+        if (!TR.anyPointer(args[i]))
           continue;
 
         if (!callsite_op->getArgOperand(i)->getType()->isPointerTy() ||
-            mayModify(AA, inst2,
-                      MemoryLocation::getForArgument(callsite_op, i, TLI))) {
+            writesToMemoryReadBy(
+                AA, TLI, MemoryLocation::getForArgument(callsite_op, i, TLI),
+                inst2)) {
           if (!isa<ConstantInt>(callsite_op->getArgOperand(i)) &&
               !isa<UndefValue>(callsite_op->getArgOperand(i)))
             EmitWarning("UncacheableArg", *callsite_op, "Callsite ",
@@ -939,10 +935,7 @@ void calculateUnusedValuesInFunction(
               todo.push_back(&*u);
               continue;
             } else if (auto CI = dyn_cast<CallInst>(u)) {
-              if (getFuncNameFromCall(CI) == "julia.write_barrier") {
-                continue;
-              }
-              if (getFuncNameFromCall(CI) == "julia.write_barrier_binding") {
+              if (isJuliaWriteBarrier(getFuncNameFromCall(CI))) {
                 continue;
               }
               bool writeOnlyNoCapture = true;
@@ -1204,8 +1197,7 @@ void calculateUnusedValuesInFunction(
           const Function *CF = CI ? getFunctionFromCall(CI) : nullptr;
           StringRef funcName = CF ? CF->getName() : "";
           if (isa<MemTransferInst>(inst) || isa<StoreInst>(inst) ||
-              isa<MemSetInst>(inst) || funcName == "julia.write_barrier" ||
-              funcName == "julia.write_barrier_binding") {
+              isa<MemSetInst>(inst) || isJuliaWriteBarrier(funcName)) {
             for (auto pair : gutils->rematerializableAllocations) {
               if (pair.second.stores.count(inst)) {
                 if (DifferentialUseAnalysis::is_value_needed_in_reverse<
@@ -2001,10 +1993,21 @@ void restoreCache(
   // This most occur after all the replacements have been made
   // in the previous loop, lest a loop bound being unwrapped use
   // a value being replaced.
-  for (auto pair : newIToNextI) {
-    auto newi = pair.first;
-    auto nexti = pair.second;
-    for (auto V : unwrapToOrig[newi]) {
+  DenseMap<Instruction *, Value *> unwrappedToNext;
+  for (auto pair : newIToNextI)
+    for (auto V : unwrapToOrig[pair.first])
+      unwrappedToNext[V] = pair.second;
+
+  // Visit the unwrapped loads in program order. Values looked up while
+  // unwrapping are cached per block, so an earlier load must be replaced
+  // before a later one in the same block can reuse them.
+  for (auto &BB : *gutils->newFunc) {
+    for (auto &I : make_early_inc_range(BB)) {
+      auto found = unwrappedToNext.find(&I);
+      if (found == unwrappedToNext.end())
+        continue;
+      auto V = found->first;
+      auto nexti = found->second;
       ValueToValueMapTy available;
       if (auto MD = hasMetadata(V, "enzyme_available")) {
         for (auto &pair : MD->operands()) {
@@ -2301,11 +2304,17 @@ const AugmentedReturn &EnzymeLogic::CreateAugmentedPrimal(
       else
         bb.CreateRet(cal);
 
+      // The wrapper has the signature of the call, so record the activity of
+      // the call, not the massaged activity given to the custom rule. The
+      // reverse pass of a split-mode caller compares the activity of the call
+      // with the one recorded here.
       return insert_or_assign<AugmentedCacheKey, AugmentedReturn>(
                  AugmentedCachedFunctions, tup,
                  AugmentedReturn(NewF, aug.tapeType, aug.tapeIndices,
                                  aug.returns, aug.overwritten_args_map,
-                                 aug.can_modref_map, next_constant_args,
+                                 aug.can_modref_map,
+                                 std::vector<DIFFE_TYPE>(constant_args.begin(),
+                                                         constant_args.end()),
                                  shadowReturnUsed))
           ->second;
     }
@@ -2893,9 +2902,11 @@ const AugmentedReturn &EnzymeLogic::CreateAugmentedPrimal(
     }
   }
 
+  // A large tape is kept in heap memory like the tape of a recursive function,
+  // so that the augmented function returns only a pointer to it.
   bool recursive =
       AugmentedCachedFunctions.find(tup)->second.fn->getNumUses() > 0 ||
-      forceAnonymousTape;
+      forceAnonymousTape || (!omp && isLargeTapeType(tapeType));
   bool noTape = MallocTypes.size() == 0 && !forceAnonymousTape;
 
   StructType *sty = cast<StructType>(gutils->newFunc->getReturnType());
@@ -3078,8 +3089,7 @@ const AugmentedReturn &EnzymeLogic::CreateAugmentedPrimal(
       assert(ret);
       Value *gep = ret;
       if (!removeStruct) {
-        gep = ib.CreateGEP(RetType, ret, Idxs, "");
-        cast<GetElementPtrInst>(gep)->setIsInBounds(true);
+        gep = ib.CreateInBoundsGEP(RetType, ret, Idxs, "");
       }
       auto storeinst = ib.CreateStore(memory, gep);
       PostCacheStore(storeinst, ib);
@@ -3097,8 +3107,7 @@ const AugmentedReturn &EnzymeLogic::CreateAugmentedPrimal(
       };
       tapeMemory = ret;
       if (!removeStruct) {
-        tapeMemory = ib.CreateGEP(RetType, ret, Idxs, "");
-        cast<GetElementPtrInst>(tapeMemory)->setIsInBounds(true);
+        tapeMemory = ib.CreateInBoundsGEP(RetType, ret, Idxs, "");
       }
       if (EnzymeZeroCache) {
         ZeroMemory(ib, tapeType, tapeMemory,
@@ -3120,8 +3129,7 @@ const AugmentedReturn &EnzymeLogic::CreateAugmentedPrimal(
         Value *Idxs[] = {ib.getInt32(0), ib.getInt32(i)};
         Value *gep = tapeMemory;
         if (!removeTapeStruct) {
-          gep = ib.CreateGEP(tapeType, tapeMemory, Idxs, "");
-          cast<GetElementPtrInst>(gep)->setIsInBounds(true);
+          gep = ib.CreateInBoundsGEP(tapeType, tapeMemory, Idxs, "");
         }
         auto storeinst = ib.CreateStore(VMap[v], gep);
         PostCacheStore(storeinst, ib);
@@ -4132,9 +4140,48 @@ Function *EnzymeLogic::CreatePrimalAndGradient(
         }
       }
 
-      FunctionType *FTy =
-          FunctionType::get(revfn->getReturnType(), dupargs,
-                            revfn->getFunctionType()->isVarArg());
+      // A constant floating-point argument is massaged to OUT_DIFF, so the
+      // custom reverse pass also returns its adjoint. The caller does not
+      // expect an adjoint for a constant argument, so only return the
+      // adjoints of the arguments that are OUT_DIFF in the call.
+      Type *RetTy = revfn->getReturnType();
+      SmallVector<unsigned, 2> keptAdjoints;
+      bool dropAdjoints = false;
+      {
+        unsigned idx = 0;
+        for (size_t act_idx = 0; act_idx < key.constant_args.size();
+             act_idx++) {
+          if (next_constant_args[act_idx] != DIFFE_TYPE::OUT_DIFF)
+            continue;
+          if (key.constant_args[act_idx] == DIFFE_TYPE::OUT_DIFF)
+            keptAdjoints.push_back(idx);
+          else
+            dropAdjoints = true;
+          idx++;
+        }
+        if (dropAdjoints) {
+          auto ST = dyn_cast<StructType>(RetTy);
+          if (!ST || ST->getNumElements() != idx) {
+            std::string s;
+            llvm::raw_string_ostream ss(s);
+            ss << "Unexpected return type of custom reverse pass for function "
+               << key.todiff->getName() << ": " << *RetTy << ", expected "
+               << idx << " adjoints\n";
+            if (context.req)
+              ss << " at context: " << *context.req;
+            EmitNoDerivativeError(ss.str(), key.todiff, context);
+            dropAdjoints = false;
+          } else {
+            SmallVector<Type *, 2> keptTys;
+            for (auto kept : keptAdjoints)
+              keptTys.push_back(ST->getElementType(kept));
+            RetTy = StructType::get(ST->getContext(), keptTys);
+          }
+        }
+      }
+
+      FunctionType *FTy = FunctionType::get(
+          RetTy, dupargs, revfn->getFunctionType()->isVarArg());
       Function *NewF = Function::Create(
           FTy, Function::LinkageTypes::InternalLinkage,
           "fixgradient_" + key.todiff->getName(), key.todiff->getParent());
@@ -4184,7 +4231,14 @@ Function *EnzymeLogic::CreatePrimalAndGradient(
         bb.CreateRet(UndefValue::get(NewF->getReturnType()));
       else if (NewF->getReturnType()->isVoidTy())
         bb.CreateRetVoid();
-      else
+      else if (dropAdjoints) {
+        Value *res = UndefValue::get(NewF->getReturnType());
+        for (auto en : llvm::enumerate(keptAdjoints))
+          res = bb.CreateInsertValue(res,
+                                     bb.CreateExtractValue(cal, {en.value()}),
+                                     {(unsigned)en.index()});
+        bb.CreateRet(res);
+      } else
         bb.CreateRet(cal);
 
       return insert_or_assign2<ReverseCacheKey, Function *>(
@@ -6890,6 +6944,9 @@ llvm::Function *EnzymeLogic::CreateNoFree(RequestContext context, Function *F) {
   switch (F->getIntrinsicID()) {
   case Intrinsic::lifetime_start:
   case Intrinsic::lifetime_end:
+#if LLVM_VERSION_MAJOR >= 20
+  case Intrinsic::fake_use:
+#endif
   case Intrinsic::memcpy:
   case Intrinsic::memmove:
   case Intrinsic::memset:
@@ -7013,8 +7070,36 @@ llvm::Function *EnzymeLogic::CreateNoFree(RequestContext context, Function *F) {
   return NewF;
 }
 
+void EnzymeLogic::replaceLocalGlobalShadows(GlobalVariable *Global,
+                                            ArrayRef<Constant *> Shadows) {
+  auto Found = LocalGlobalShadows.find(Global);
+  if (Found == LocalGlobalShadows.end())
+    return;
+  for (LocalGlobalShadow &Local : Found->second) {
+    assert(Local.Lane < Shadows.size() &&
+           "a local shadow lane has no shadow global");
+    // The shadow global accumulates derivatives across functions and calls,
+    // so it must not be zeroed where the local shadow was.
+    if (auto *Init =
+            dyn_cast_or_null<CallInst>(static_cast<Value *>(Local.Init))) {
+      Value *Dest = Init->getArgOperand(0);
+      Init->eraseFromParent();
+      if (auto *Cast = dyn_cast<BitCastInst>(Dest))
+        if (Cast->use_empty())
+          Cast->eraseFromParent();
+    }
+    // The alloca itself is left for later cleanup, since its function may
+    // still be being differentiated.
+    if (auto *Alloca =
+            dyn_cast_or_null<AllocaInst>(static_cast<Value *>(Local.Shadow)))
+      Alloca->replaceAllUsesWith(Shadows[Local.Lane]);
+  }
+  LocalGlobalShadows.erase(Found);
+}
+
 void EnzymeLogic::clear() {
   PPC.clear();
+  LocalGlobalShadows.clear();
   AugmentedCachedFunctions.clear();
   ReverseCachedFunctions.clear();
   NoFreeCachedFunctions.clear();

@@ -871,7 +871,7 @@ add_scope_conflicts_1 (vars_ssa_cache &cache, basic_block bb, bitmap work, bool 
 
   /* Addresses coming into the bb via phis are alive at the entry point. */
   for (gsi = gsi_start_phis (bb); !gsi_end_p (gsi); gsi_next (&gsi))
-    add_scope_conflicts_2 (cache, gimple_phi_result (gsi_stmt (gsi)), work, visit_op);
+    add_scope_conflicts_2 (cache, gimple_phi_result (gsi_stmt (gsi)), work, visit);
 
   for (gsi = gsi_after_labels (bb); !gsi_end_p (gsi); gsi_next (&gsi))
     {
@@ -1070,7 +1070,7 @@ typedef hash_map<unsigned, bitmap, part_traits> part_hashmap;
    variables bitmap.  */
 
 static void
-add_partitioned_vars_to_ptset (struct pt_solution *pt,
+add_partitioned_vars_to_ptset (const pt_solution *pt,
 			       part_hashmap *decls_to_partitions,
 			       hash_set<bitmap> *visited, bitmap temp)
 {
@@ -1121,7 +1121,6 @@ update_alias_info_with_stack_vars (void)
     {
       bitmap part = NULL;
       tree name;
-      struct ptr_info_def *pi;
 
       /* Not interested in partitions with single variable.  */
       if (stack_vars[i].representative != i
@@ -1156,8 +1155,9 @@ update_alias_info_with_stack_vars (void)
 	}
 
       /* Make the SSA name point to all partition members.  */
-      pi = get_ptr_info (name);
-      pt_solution_set (&pi->pt, part, false);
+      pt_solution pt;
+      pt_solution_set (&pt, part, false);
+      set_ssa_name_pt_solution (name, pt);
     }
 
   /* Make all points-to sets that contain one member of a partition
@@ -1171,11 +1171,10 @@ update_alias_info_with_stack_vars (void)
 
       FOR_EACH_SSA_NAME (i, name, cfun)
 	{
-	  struct ptr_info_def *pi;
+	  const pt_solution *pt = ssa_name_pt_solution (name);
 
-	  if (POINTER_TYPE_P (TREE_TYPE (name))
-	      && ((pi = SSA_NAME_PTR_INFO (name)) != NULL))
-	    add_partitioned_vars_to_ptset (&pi->pt, decls_to_partitions,
+	  if (pt)
+	    add_partitioned_vars_to_ptset (pt, decls_to_partitions,
 					   &visited, temp);
 	}
 
@@ -2220,10 +2219,11 @@ stack_protect_classify_type (tree type)
   switch (TREE_CODE (type))
     {
     case ARRAY_TYPE:
-      t = TYPE_MAIN_VARIANT (TREE_TYPE (type));
-      if (t == char_type_node
-	  || t == signed_char_type_node
-	  || t == unsigned_char_type_node)
+      t = strip_array_types (type);
+      /* Test INTEGER_TYPE, not INTEGRAL_TYPE_P: arrays of enums (such as
+	 std::byte), booleans and _BitInt types are not character arrays.  */
+      if (TREE_CODE (t) == INTEGER_TYPE
+	  && TYPE_PRECISION (t) == TYPE_PRECISION (char_type_node))
 	{
 	  unsigned HOST_WIDE_INT max = param_ssp_buffer_size;
 	  unsigned HOST_WIDE_INT len;
@@ -2240,7 +2240,7 @@ stack_protect_classify_type (tree type)
 	    ret = SPCT_HAS_LARGE_CHAR_ARRAY | SPCT_HAS_ARRAY;
 	}
       else
-	ret = SPCT_HAS_ARRAY;
+	ret = SPCT_HAS_ARRAY | stack_protect_classify_type (t);
       break;
 
     case UNION_TYPE:
@@ -4492,7 +4492,7 @@ expand_gimple_tailcall (basic_block bb, gcall *stmt, bool *can_fallthru,
       /* We need to emit a copy of the asan_epilog_seq before
 	 the insns emitted by expand_gimple_stmt above.  The sequence
 	 can contain labels, which need to be remapped.  */
-      hash_map<rtx, rtx> label_map;
+      hash_map<rtx, rtx_code_label *> label_map;
       start_sequence ();
       emit_note (NOTE_INSN_DELETED);
       for (rtx_insn *insn = asan_epilog_seq; insn; insn = NEXT_INSN (insn))
@@ -4504,7 +4504,7 @@ expand_gimple_tailcall (basic_block bb, gcall *stmt, bool *can_fallthru,
 	    emit_copy_of_insn_after (insn, get_last_insn ());
 	    break;
 	  case CODE_LABEL:
-	    label_map.put ((rtx) insn, (rtx) emit_label (gen_label_rtx ()));
+	    label_map.put ((rtx) insn, emit_label (gen_label_rtx ()));
 	    break;
 	  case BARRIER:
 	    emit_barrier ();
@@ -4521,14 +4521,15 @@ expand_gimple_tailcall (basic_block bb, gcall *stmt, bool *can_fallthru,
 		rtx *loc = *iter;
 		if (LABEL_REF_P (*loc))
 		  {
-		    rtx *lab = label_map.get ((rtx) label_ref_label (*loc));
+		    rtx_code_label **lab
+		      = label_map.get ((rtx) label_ref_label (*loc));
 		    gcc_assert (lab);
-		    set_label_ref_label (*loc, as_a <rtx_insn *> (*lab));
+		    set_label_ref_label (*loc, *lab);
 		  }
 	      }
 	    if (JUMP_LABEL (insn))
 	      {
-		rtx *lab = label_map.get (JUMP_LABEL (insn));
+		rtx_code_label **lab = label_map.get (JUMP_LABEL (insn));
 		gcc_assert (lab);
 		JUMP_LABEL (insn) = *lab;
 	      }
@@ -5753,8 +5754,8 @@ expand_debug_expr (tree exp)
 	      }
 	    if (t == NULL_TREE)
 	      {
-		if (is_gimple_assign (g))
-		  t = gimple_assign_rhs_to_tree (g);
+		if (gassign *ga = dyn_cast<gassign *> (g))
+		  t = gimple_assign_rhs_to_tree (ga);
 		else
 		  /* expand_debug_expr doesn't handle CALL_EXPR right now.  */
 		  return NULL;
@@ -6330,9 +6331,10 @@ expand_gimple_basic_block (basic_block bb, rtx_insn *asan_epilog_seq)
 
 	  /* Look for SSA names that have their last use here (TERed
 	     names always have only one real use).  */
+	  gassign *as_def;
 	  FOR_EACH_SSA_TREE_OPERAND (op, stmt, iter, SSA_OP_USE)
 	    if ((def = get_gimple_for_ssa_name (op))
-		&& is_gimple_assign (def))
+		&& (as_def = dyn_cast<gassign *> (def)))
 	      {
 		imm_use_iterator imm_iter;
 		use_operand_p use_p;
@@ -6355,7 +6357,7 @@ expand_gimple_basic_block (basic_block bb, rtx_insn *asan_epilog_seq)
 		       replace all uses of OP in debug insns with that
 		       temporary.  */
 		    gimple *debugstmt;
-		    tree value = gimple_assign_rhs_to_tree (def);
+		    tree value = gimple_assign_rhs_to_tree (as_def);
 		    tree vexpr = build_debug_expr_decl (TREE_TYPE (value));
 		    rtx val;
 		    machine_mode mode;
@@ -7463,10 +7465,9 @@ pass_expand::execute (function *fun)
 
   if (patch_area_entry > patch_area_size)
     {
-      if (patch_area_size > 0)
-	warning (OPT_Wattributes,
-		 "patchable function entry %wu exceeds size %wu",
-		 patch_area_entry, patch_area_size);
+      warning (OPT_Wattributes,
+	       "patchable function entry %wu exceeds size %wu",
+	       patch_area_entry, patch_area_size);
       patch_area_entry = 0;
     }
 

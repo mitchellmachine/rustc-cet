@@ -455,7 +455,8 @@ tree gfc_get_class_from_gfc_expr (gfc_expr *);
 tree gfc_get_class_from_expr (tree);
 tree gfc_get_vptr_from_expr (tree);
 tree gfc_copy_class_to_class (tree, tree, tree, bool);
-bool gfc_add_finalizer_call (stmtblock_t *, gfc_expr *, tree = NULL_TREE);
+bool gfc_add_finalizer_call (stmtblock_t *, gfc_expr *, tree = NULL_TREE,
+			     bool = false);
 bool gfc_add_comp_finalizer_call (stmtblock_t *, tree, gfc_component *, bool);
 void gfc_finalize_tree_expr (gfc_se *, gfc_symbol *, const symbol_attribute &,
 			     int);
@@ -560,7 +561,7 @@ int gfc_is_intrinsic_libcall (gfc_expr *);
 int gfc_conv_procedure_call (gfc_se *, gfc_symbol *, gfc_actual_arglist *,
 			     gfc_expr *, vec<tree, va_gc> *);
 
-void gfc_conv_subref_array_arg (gfc_se *, gfc_expr *, int, sym_intent, bool,
+void gfc_conv_subref_array_arg (gfc_se *, gfc_expr *, int, sym_intent,
 				const gfc_symbol *fsym = NULL,
 				const char *proc_name = NULL,
 				gfc_symbol *sym = NULL,
@@ -759,7 +760,7 @@ tree gfc_call_free (tree);
 tree gfc_call_malloc (stmtblock_t *, tree, tree);
 
 /* Build a memcpy call.  */
-tree gfc_build_memcpy_call (tree, tree, tree);
+tree gfc_build_memcpy_call (tree, tree, tree, bool use_memmove = false);
 
 /* Register memory with the coarray library.  */
 void gfc_allocate_using_caf_lib (stmtblock_t *, tree, tree, tree, tree, tree,
@@ -769,7 +770,7 @@ void gfc_allocate_using_caf_lib (stmtblock_t *, tree, tree, tree, tree, tree,
 void gfc_allocate_allocatable (stmtblock_t*, tree, tree, tree, tree,
 			       tree, tree, tree, gfc_expr*, int,
 			       tree = NULL_TREE, tree = NULL_TREE,
-			       tree = NULL_TREE);
+			       tree = NULL_TREE, tree = NULL_TREE);
 
 /* Allocate memory, with optional status variable.  */
 void gfc_allocate_using_malloc (stmtblock_t *, tree, tree, tree,
@@ -849,6 +850,7 @@ tree gfc_omp_deep_mapping_cnt (const gimple *, tree, gimple_seq *);
 void gfc_omp_deep_mapping (const gimple *, tree, unsigned HOST_WIDE_INT, tree,
 			   tree, tree, tree, tree, gimple_seq *);
 bool gfc_omp_allocatable_p (tree);
+bool gfc_omp_pointer_p (tree);
 bool gfc_omp_scalar_p (tree, bool);
 bool gfc_omp_scalar_target_p (tree);
 bool gfc_omp_disregard_value_expr (tree, bool);
@@ -1235,5 +1237,7 @@ extern const char gfc_msg_fault[];
 					   parallel loop.  */
 #define OMPWS_NOWAIT		16	/* Use NOWAIT on OMP_FOR.  */
 extern int ompws_flags;
+
+extern int actual_arg_level;
 
 #endif /* GFC_TRANS_H */

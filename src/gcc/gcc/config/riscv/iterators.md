@@ -221,6 +221,11 @@
 					  ashiftrt rotatert rotate])
 (define_code_iterator zero_is_neutral_op_c [plus ior xor])
 
+;; Iterator for all the basic binary operations that have W forms except
+;; shifts/rotates.  Shifts/rotates have mismatched operand modes and
+;; thus are painful to handle in a single pattern
+(define_code_iterator sext_w_binop [plus minus mult div udiv])
+
 ;; These code iterators allow unsigned and signed extraction to be generated
 ;; from the same template.
 (define_code_iterator any_extract [sign_extract zero_extract])
@@ -246,6 +251,7 @@
 ;; This code iterator allows ior and xor instructions to be generated
 ;; from the same template.
 (define_code_iterator any_or [ior xor])
+(define_code_iterator oxp [ior xor plus])
 
 ;; This code iterator allows unsigned and signed division to be generated
 ;; from the same template.
@@ -322,8 +328,9 @@
 ;; <su> is like <u>, but the signed form expands to "s" rather than "".
 (define_code_attr su [(sign_extend "s") (zero_extend "u")])
 
-;; eq expand to "c" and ne expand to "s".
+;; eq expand to "c" and ne expand to "s" and it inversion
 (define_code_attr cs [(eq "c") (ne "s")])
+(define_code_attr sc [(eq "s") (ne "c")])
 
 ;; <optab> expands to the name of the optab for a particular code.
 (define_code_attr optab [(ashift "ashl")
@@ -363,6 +370,8 @@
 			 (zero_extract "zero_extract")
 			 (fix "fix_trunc")
 			 (unsigned_fix "fixuns_trunc")])
+
+(define_code_attr any_eq_inv [(eq "ne") (ne "eq")])
 
 (define_code_attr bit_optab [(ior "bset")
 			     (xor "binv")])

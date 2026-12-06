@@ -1,3 +1,46 @@
+2026-11-30  John David Anglin  <danglin@gcc.gnu.org>
+
+	* configure.ac (libbacktrace_cv_linker_bstatic): Pass -static
+	together with -Wl,-Bstatic in AC_LINK_IFELSE.
+	* configure: Regenerate.
+
+2026-11-28  John David Anglin  <danglin@gcc.gnu.org>
+
+	PR libbacktrace/127312
+	* configure.ac: Add a link-time feature check for -Wl,-Bstatic
+	support and define the BSTATIC_LDFLAG substitution variable.
+	* Makefile.am (strippedtest_LDFLAGS): Substitute hardcoded
+	-Wl,-Bstatic with $(BSTATIC_LDFLAG).
+	* configure, Makefile.in: Regenerate.
+
+2026-11-04  Pietro Monteiro  <pietro@sociotechnical.xyz>
+
+	PR bootstrap/103459
+	* configure.ac: Replace AC_CONFIG_HEADER with AC_CONFIG_HEADERS.
+
+2026-10-27  Torbjörn SVENSSON  <torbjorn.svensson@foss.st.com>
+
+	* configure.ac: Make zstd detection failures nonfatal when
+	configuring a GCC target library for a different host.
+	* configure: Regenerate.
+
+2026-10-20  Torbjörn SVENSSON  <torbjorn.svensson@foss.st.com>
+
+	* config.h.in: Regenerate.
+
+2026-10-20  Torbjörn SVENSSON  <torbjorn.svensson@foss.st.com>
+
+	* aclocal.m4: Include pkg.m4 and zstd.m4.
+	* configure: Regenerate.
+	* configure.ac: Use AC_ZSTD for zstd detection.
+	* Makefile.am: Use the detected zstd flags.
+	* Makefile.in: Regenerate.
+
+2026-10-16  Pietro Monteiro  <pietro@sociotechnical.xyz>
+
+	PR bootstrap/103459
+	* configure: Regenerate.
+
 2026-09-03  Ian Lance Taylor  <iant@golang.org>
 
 	* elf.c (backtrace_syminfo_to_full_callback_moredata): Move to

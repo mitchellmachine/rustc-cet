@@ -1135,10 +1135,8 @@ symbol_attribute;
 typedef unsigned int gfc_char_t;
 #elif HOST_BITS_PER_LONG >= 32
 typedef unsigned long gfc_char_t;
-#elif defined(HAVE_LONG_LONG) && (HOST_BITS_PER_LONGLONG >= 32)
-typedef unsigned long long gfc_char_t;
 #else
-# error "Cannot find an integer type with at least 32 bits"
+typedef unsigned long long gfc_char_t;
 #endif
 
 
@@ -1716,6 +1714,13 @@ typedef struct gfc_omp_clauses
   struct gfc_expr *chunk_size;
   struct gfc_expr *safelen_expr;
   struct gfc_expr *simdlen_expr;
+  struct
+    {
+      bt type;
+      int kind;
+    }
+  simdlen_type;
+  struct gfc_expr *simdlen_divisor;
   struct gfc_expr_list *num_teams_list;
   struct gfc_expr *device;
   struct gfc_expr_list *thread_limit_list;
@@ -1966,6 +1971,9 @@ typedef struct gfc_st_label
 
   gfc_namespace *ns;
   int omp_region;
+
+  /* Set by gfc_resolve_dt once a FORMAT's output width warnings are done.  */
+  bool output_width_checked;
 }
 gfc_st_label;
 
@@ -2075,6 +2083,8 @@ typedef struct gfc_symbol
   /* List of PDT parameter expressions  */
   struct gfc_actual_arglist *param_list;
   struct gfc_symbol *template_sym;
+  /* Used for allocatable PDT dummies to carry type information.  */
+  tree hidden_pdt_dummy_decl;
 
   struct gfc_expr *value;	/* Parameter/Initializer value */
   gfc_array_spec *as;
@@ -3236,6 +3246,8 @@ typedef struct gfc_forall_iterator
   gfc_loop_annot annot;
   /* index-name shadows a variable from outer scope.  */
   bool shadow;
+  /* The shadowed outer-scope symbol, set when SHADOW is true.  */
+  gfc_symbol *shadow_outer_sym;
   struct gfc_forall_iterator *next;
 }
 gfc_forall_iterator;
@@ -3389,6 +3401,7 @@ typedef struct gfc_code
     {
       gfc_typespec ts;
       gfc_alloc *list;
+      gfc_actual_arglist *param_list;
       /* Take the array specification from expr3 to allocate arrays
 	 without an explicit array specification.  */
       unsigned arr_spec_from_expr3:1;
@@ -3637,7 +3650,7 @@ size_t gfc_wide_strlen (const gfc_char_t *);
 int gfc_wide_strncasecmp (const gfc_char_t *, const char *, size_t);
 gfc_char_t *gfc_wide_memset (gfc_char_t *, gfc_char_t, size_t);
 char *gfc_widechar_to_char (const gfc_char_t *, int);
-gfc_char_t *gfc_char_to_widechar (const char *);
+gfc_char_t *gfc_char_to_widechar (const char *, gfc_charlen_t = -1);
 
 #define gfc_get_wide_string(n) XCNEWVEC (gfc_char_t, n)
 
@@ -4144,6 +4157,7 @@ int gfc_kind_max (gfc_expr *, gfc_expr *);
 
 bool gfc_check_conformance (gfc_expr *, gfc_expr *, const char *, ...) ATTRIBUTE_PRINTF_3;
 bool gfc_check_type_spec_parms (gfc_expr *, gfc_expr *, const char *);
+bool gfc_pdt_requires_hidden_arg (gfc_symbol *);
 bool gfc_check_assign (gfc_expr *, gfc_expr *, int, bool c = true);
 bool gfc_check_pointer_assign (gfc_expr *lvalue, gfc_expr *rvalue,
 			       bool suppres_type_test = false,
@@ -4228,6 +4242,7 @@ extern int gfc_do_concurrent_flag;
 const char* gfc_lookup_function_fuzzy (const char *, gfc_symtree *);
 bool gfc_pure_function (gfc_expr *e, const char **name);
 bool gfc_implicit_pure_function (gfc_expr *e);
+gfc_expr* gfc_get_temp_from_expr (gfc_expr *, gfc_namespace *, bool);
 
 /* coarray.cc */
 void gfc_coarray_rewrite (gfc_namespace *);
@@ -4395,6 +4410,7 @@ bool gfc_invalid_unsigned_ops (gfc_expr *, gfc_expr *);
 
 /* class.cc */
 void gfc_fix_class_refs (gfc_expr *e);
+gfc_component *gfc_pdt_len_component (gfc_symbol *);
 void gfc_add_component_ref (gfc_expr *, const char *);
 void gfc_add_class_array_ref (gfc_expr *);
 #define gfc_add_data_component(e)     gfc_add_component_ref(e,"_data")
@@ -4486,6 +4502,7 @@ gfc_expr *gfc_simplify_ieee_functions (gfc_expr *);
 bool gfc_is_constant_array_expr (gfc_expr *);
 bool gfc_is_size_zero_array (gfc_expr *);
 void gfc_convert_mpz_to_unsigned (mpz_t, int, bool sign = true);
+gfc_expr *gfc_simplify_len (gfc_expr *, gfc_expr *);
 
 /* trans-array.cc  */
 

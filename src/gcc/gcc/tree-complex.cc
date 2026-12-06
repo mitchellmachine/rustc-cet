@@ -344,7 +344,7 @@ complex_propagate::visit_stmt (gimple *stmt, edge *taken_edge_p ATTRIBUTE_UNUSED
 
   lhs = gimple_get_lhs (stmt);
   /* Skip anything but GIMPLE_ASSIGN and GIMPLE_CALL with a lhs.  */
-  if (!lhs || SSA_NAME_OCCURS_IN_ABNORMAL_PHI (lhs))
+  if (!lhs)
     return SSA_PROP_VARYING;
 
   /* These conditions should be satisfied due to the initial filter
@@ -354,8 +354,13 @@ complex_propagate::visit_stmt (gimple *stmt, edge *taken_edge_p ATTRIBUTE_UNUSED
 
   *result_p = lhs;
   ver = SSA_NAME_VERSION (lhs);
-  old_l = complex_lattice_values[ver];
+  if (SSA_NAME_OCCURS_IN_ABNORMAL_PHI (lhs))
+    {
+      complex_lattice_values[ver] = VARYING;
+      return SSA_PROP_VARYING;
+    }
 
+  old_l = complex_lattice_values[ver];
   switch (gimple_expr_code (stmt))
     {
     case SSA_NAME:
@@ -444,15 +449,18 @@ complex_propagate::visit_phi (gphi *phi)
      set up in init_dont_simulate_again.  */
   gcc_assert (TREE_CODE (TREE_TYPE (lhs)) == COMPLEX_TYPE);
 
+  ver = SSA_NAME_VERSION (lhs);
   if (SSA_NAME_OCCURS_IN_ABNORMAL_PHI (lhs))
-    return SSA_PROP_VARYING;
+    {
+      complex_lattice_values[ver] = VARYING;
+      return SSA_PROP_VARYING;
+    }
 
   /* We've set up the lattice values such that IOR neatly models PHI meet.  */
   new_l = UNINITIALIZED;
   for (i = gimple_phi_num_args (phi) - 1; i >= 0; --i)
     new_l |= find_lattice_value (gimple_phi_arg_def (phi, i));
 
-  ver = SSA_NAME_VERSION (lhs);
   old_l = complex_lattice_values[ver];
 
   if (new_l == old_l)
@@ -876,11 +884,11 @@ expand_complex_move (gimple_stmt_iterator *gsi, tree type)
   tree r, i, lhs, rhs;
   gimple *stmt = gsi_stmt (*gsi);
 
-  if (is_gimple_assign (stmt))
+  if (gassign *a_stmt = dyn_cast<gassign *> (stmt))
     {
-      lhs = gimple_assign_lhs (stmt);
-      if (gimple_num_ops (stmt) == 2)
-	rhs = gimple_assign_rhs1 (stmt);
+      lhs = gimple_assign_lhs (a_stmt);
+      if (gimple_num_ops (a_stmt) == 2)
+	rhs = gimple_assign_rhs1 (a_stmt);
       else
 	rhs = NULL_TREE;
     }
@@ -1768,6 +1776,8 @@ gimple_expand_builtin_cabs (gimple_stmt_iterator *gsi, gimple *old_stmt)
       || real_zerop (real_part))
     {
       tree other = real_zerop (imag_part) ? real_part : imag_part;
+      if (tree_expr_maybe_signaling_nan_p (other))
+	return;
       sum = gimple_build (&stmts, loc, ABS_EXPR, type, other);
       gsi_insert_seq_before (gsi, stmts, GSI_SAME_STMT);
       new_stmt = gimple_build_assign (lhs, sum);
@@ -1883,16 +1893,17 @@ expand_complex_operations_1 (gimple_stmt_iterator *gsi)
 	if (gimple_code (stmt) == GIMPLE_COND)
 	  return;
 
+	auto assign = dyn_cast<gassign *> (stmt);
 	if (TREE_CODE (type) == COMPLEX_TYPE)
 	  expand_complex_move (gsi, type);
-	else if (is_gimple_assign (stmt)
-		 && (gimple_assign_rhs_code (stmt) == REALPART_EXPR
-		     || gimple_assign_rhs_code (stmt) == IMAGPART_EXPR)
+	else if (assign
+		 && (gimple_assign_rhs_code (assign) == REALPART_EXPR
+		     || gimple_assign_rhs_code (assign) == IMAGPART_EXPR)
 		 && TREE_CODE (lhs) == SSA_NAME)
 	  {
-	    rhs = gimple_assign_rhs1 (stmt);
+	    rhs = gimple_assign_rhs1 (assign);
 	    rhs = extract_component (gsi, TREE_OPERAND (rhs, 0),
-		                     gimple_assign_rhs_code (stmt)
+				     gimple_assign_rhs_code (assign)
 				       == IMAGPART_EXPR,
 				     false);
 	    gimple_assign_set_rhs_from_tree (gsi, rhs);
@@ -1905,10 +1916,10 @@ expand_complex_operations_1 (gimple_stmt_iterator *gsi)
 
   /* Extract the components of the two complex values.  Make sure and
      handle the common case of the same value used twice specially.  */
-  if (is_gimple_assign (stmt))
+  if (auto assign = dyn_cast<gassign *> (stmt))
     {
-      ac = gimple_assign_rhs1 (stmt);
-      bc = (gimple_num_ops (stmt) > 2) ? gimple_assign_rhs2 (stmt) : NULL;
+      ac = gimple_assign_rhs1 (assign);
+      bc = (gimple_num_ops (assign) > 2) ? gimple_assign_rhs2 (assign) : NULL;
     }
   /* GIMPLE_CALL cannot get here.  */
   else

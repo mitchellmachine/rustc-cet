@@ -1,3 +1,117 @@
+2026-11-27  Gaius Mulley  <gaiusmod2@gmail.com>
+
+	PR modula2/128891
+	* gm2-compiler/M2Base.def (IsRealGCC): New procedure function.
+	* gm2-compiler/M2Base.mod (IsRealGCC): Implement new procedure
+	function.
+	* gm2-compiler/M2ALU.mod (PushTypeOfTree): Replace IsRealType with
+	IsRealGCC.
+	* gm2-compiler/M2GCCDeclare.mod (TryDeclareConst): Ditto.
+	(DeclareConst): Ditto.
+	* gm2-compiler/M2GenGCC.mod (IsCoerceableParameter): Ditto.
+	(CheckConvertCoerceParameter): Ditto.
+	(BinaryOperandRealFamily): Ditto.
+	(FoldUnary): Ditto.
+	(PopKindTree): Ditto.
+	(FoldConvert): Ditto.
+	* gm2-compiler/M2Quads.mod (BuildTruncFunction): Ditto.
+	* gm2-compiler/M2Range.mod (GetMinMax): Ditto.
+	(DoCodeAssignmentExprType): Ditto.
+	* gm2-compiler/PCSymBuild.mod (TypeToMeta): Ditto.
+
+2026-11-25  Gaius Mulley  <gaiusmod2@gmail.com>
+
+	* Make-lang.in (GM2_1): Add -B./.
+	(GM2_1_WHOLE_PROGRAM_DEBUG): Added.
+	(GM2_LIBS_C_OBJS): Added.
+	(m2/debug/cc1gm2.o): New rule.
+	(m2-debug): Ditto.
+	(m2/debug/cc1gm2$(exeext)): Ditto.
+	(m2/gm2-libs/UnixArgs.o): Ditto.
+	(m2/gm2-libs/dtoa.o): Ditto.
+	(m2/gm2-libs/ldtoa.o): Ditto.
+	(m2/gm2-libs/choosetemp.o): Ditto.
+	(m2/gm2-libs/termios.o): Ditto.
+	(m2/gm2-compiler/%.o): Rewrite.
+	(m2/gm2-compiler/m2flex.o): Rewrite.
+	(m2/gm2-libs/choosetemp.o): Remove.
+	(check-gm2-debug): New rule.
+	* gm2-compiler/M2Comp.mod (M2Defaults): Import.
+	(Environment): Import.
+	(Args): Import.
+	(TimeString): Import.
+	(FpuIO): Import.
+	(M2StateCheck): Import.
+	(P2SymBuild): Import.
+	(P3SymBuild): Import.
+	* gm2-compiler/PCBuild.bnf (CreateQualident): Remove sym.
+	* gm2-libs/gm2-libs-host.h.in (PACKAGE_BUGREPORT): Remove.
+	(PACKAGE_NAME): Ditto.
+	(PACKAGE_STRING): Ditto.
+	(PACKAGE_TARNAME): Ditto.
+	(PACKAGE_URL): Ditto.
+	(PACKAGE_VERSION): Ditto.
+
+2026-11-18  Gaius Mulley  <gaiusmod2@gmail.com>
+
+	PR modula2/128683
+	* Make-maintainer.in (gm2.maintainer-reconfigure): Rewrite
+	referencing source file config-host.ac.
+	* gm2-libs/config-host: Regenerate.
+	* gm2-libs/gm2-libs-host.h.in: Regenerate.
+	* gm2-libs/config-host.in: Move to...
+	* gm2-libs/config-host.ac: ...here.
+
+2026-11-09  Gaius Mulley  <gaiusmod2@gmail.com>
+
+	* gm2-ici/M2Emit.mod: Removed.
+	* gm2-ici/README: Removed.
+	* gm2-ici/m2linemap.c: Removed.
+
+2026-11-04  Pietro Monteiro  <pietro@sociotechnical.xyz>
+
+	PR bootstrap/103459
+	* gm2-libs/config-host.in: Replace AC_CONFIG_HEADER with AC_CONFIG_HEADERS.
+
+2026-10-26  Gaius Mulley  <gaiusmod2@gmail.com>
+
+	PR modula2/127991
+	* gm2-gcc/m2decl.cc (m2decl_DeclareKnownConstant): Build the
+	anonymous constant declaration without a name.
+
+2026-10-12  Iain Sandoe  <iain@sandoe.co.uk>
+
+	* Make-lang.in: Do not makr m2.pod as .INTERMEDIATE but delete it
+	explicitly in clean targets.
+
+2026-10-09  Sam James  <sam@gentoo.org>
+
+	PR bootstrap/112422
+	* gm2-libs/config-host.in: Drop AC_HEADER_STDC.
+
+2026-10-09  Gaius Mulley  <gaiusmod2@gmail.com>
+
+	PR modula2/127794
+	* gm2-libs/M2Diagnostic.def (MemIncrLong): New procedure.
+	(MemDecrLong): Ditto.
+	(MemSetLong): Ditto.
+	(TotalHeapIncrLong): Ditto.
+	(TotalHeapDecrLong): Ditto.
+	* gm2-libs/M2Diagnostic.mod (MemIncrLong): New procedure.
+	(MemDecrLong): Ditto.
+	(MemSetLong): Ditto.
+	(TotalHeapIncrLong): Ditto.
+	(TotalHeapDecrLong): Ditto.
+	(MemIncr): Reimplement.
+	(MemDecr): Ditto.
+	(MemSet): Ditto.
+	(TotalHeapIncr): Ditto.
+	(TotalHeapDecr): Ditto.
+	* gm2-libs/LongStorage.def: New file.
+	* gm2-libs/LongStorage.mod: New file.
+	* gm2-libs/LongSysStorage.def: New file.
+	* gm2-libs/LongSysStorage.mod: New file.
+
 2026-09-29  Gaius Mulley  <gaiusmod2@gmail.com>
 
 	PR modula2/127657

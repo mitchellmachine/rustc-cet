@@ -67,7 +67,7 @@
 
 (define_predicate "movcc_operand"
   (if_then_else (match_test "TARGET_SFB_ALU || TARGET_XTHEADCONDMOV
-			     || TARGET_ZICOND_LIKE")
+			     || TARGET_ZICOND")
 		(match_operand 0 "sfb_alu_operand")
 		(match_operand 0 "arith_operand")))
 
@@ -82,6 +82,11 @@
 (define_predicate "const_0_10_operand"
   (and (match_code "const_int")
        (match_test "IN_RANGE (INTVAL (op), 0, 10)")))
+
+(define_predicate "zvbdota_ci_operand"
+  (and (match_code "const_int")
+       (match_test "IN_RANGE (INTVAL (op), 0, 56)
+		    && INTVAL (op) % 8 == 0")))
 
 (define_predicate "csr_operand"
   (ior (match_operand 0 "const_csr_operand")
@@ -396,6 +401,9 @@
 (define_predicate "signed_order_operator"
   (match_code "eq,ne,lt,le,ge,gt"))
 
+(define_predicate "int_cmp_operator"
+  (match_code "eq,ne,lt,ltu,le,leu,gt,gtu,ge,geu"))
+
 (define_predicate "subreg_lowpart_operator"
   (ior (match_code "truncate")
        (and (match_code "subreg")
@@ -424,6 +432,11 @@
 (define_predicate "not_single_bit_mask_operand"
   (and (match_code "const_int")
        (match_test "SINGLE_BIT_MASK_OPERAND (~UINTVAL (op))")))
+
+(define_predicate "arith_or_single_bit_operand"
+  (ior (match_operand 0 "arith_operand")
+       (and (match_test "TARGET_ZBS")
+	    (match_operand 0 "single_bit_mask_operand"))))
 
 (define_predicate "arith_or_mode_mask_or_zbs_operand"
   (ior (match_operand 0 "arith_operand")
@@ -742,6 +755,7 @@
 ;; Shadow stack operands only allow x1, x5 registers
 (define_predicate "x1x5_operand"
   (and (match_operand 0 "register_operand")
+       (match_test "GET_CODE (op) == REG")
        (match_test "REGNO (op) == RETURN_ADDR_REGNUM
 		    || REGNO (op) == T0_REGNUM")))
 

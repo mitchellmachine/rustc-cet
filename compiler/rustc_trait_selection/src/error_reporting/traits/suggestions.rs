@@ -1875,7 +1875,7 @@ impl<'a, 'tcx> TypeErrCtxt<'a, 'tcx> {
             }
             c if matches!(
                 span.ctxt().outer_expn_data().kind,
-                ExpnKind::Desugaring(DesugaringKind::ForLoop)
+                ExpnKind::Desugaring(DesugaringKind::ForLoop, ..)
             ) =>
             {
                 c
@@ -1950,7 +1950,7 @@ impl<'a, 'tcx> TypeErrCtxt<'a, 'tcx> {
             // ```
             if !matches!(
                 span.ctxt().outer_expn_data().kind,
-                ExpnKind::Root | ExpnKind::Desugaring(DesugaringKind::ForLoop)
+                ExpnKind::Root | ExpnKind::Desugaring(DesugaringKind::ForLoop, ..)
             ) {
                 return false;
             }
@@ -5494,10 +5494,13 @@ impl<'a, 'tcx> TypeErrCtxt<'a, 'tcx> {
             ) = expr.kind
             {
                 if Some(*span) != err.span.primary_span() {
-                    let msg = if span.is_desugaring(DesugaringKind::FormatLiteral { source: true })
-                    {
+                    let msg = if span.is_desugaring(DesugaringKind::FormatLiteral {
+                        is_source_literal_for_diagnostics_only: true,
+                    }) {
                         "required by this formatting parameter"
-                    } else if span.is_desugaring(DesugaringKind::FormatLiteral { source: false }) {
+                    } else if span.is_desugaring(DesugaringKind::FormatLiteral {
+                        is_source_literal_for_diagnostics_only: false,
+                    }) {
                         "required by a formatting parameter in this expression"
                     } else {
                         "required by a bound introduced by this call"
@@ -6434,7 +6437,7 @@ impl<'a, 'tcx> TypeErrCtxt<'a, 'tcx> {
             ty::Adt(def, _) if Some(def.did()) == tcx.get_diagnostic_item(sym::Vec) => {
                 "vec![]".to_string()
             }
-            ty::Adt(def, _) if Some(def.did()) == tcx.get_diagnostic_item(sym::String) => {
+            ty::Adt(def, _) if tcx.is_lang_item(def.did(), LangItem::String) => {
                 "String::new()".to_string()
             }
             ty::Adt(def, args) if def.is_box() => {
@@ -7215,8 +7218,11 @@ fn point_at_assoc_type_restriction(
     let ty::ClauseKind::Projection(proj) = clause else {
         return;
     };
+    let ty::AliasTermKind::ProjectionTy { def_id } = proj.projection_term.kind else {
+        return;
+    };
     let Some(name) = tcx
-        .opt_rpitit_info(proj.def_id())
+        .opt_rpitit_info(def_id)
         .and_then(|data| match data {
             ty::ImplTraitInTraitData::Trait { fn_def_id, .. } => Some(tcx.item_name(fn_def_id)),
             ty::ImplTraitInTraitData::Impl { .. } => None,

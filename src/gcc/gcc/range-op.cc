@@ -1716,6 +1716,58 @@ operator_plus::update_bitmask (irange &r, const irange &lh,
   update_known_bitmask (r, PLUS_EXPR, lh, rh);
 }
 
+// For unsigned wrapping addition lhs = op1 + op2, if the relation
+// lhs >= op1 (or lhs > op1) holds and op2 has a positive lower bound,
+// the addition could not have wrapped and therefore lhs >= op2_lb >= 1.
+// Tighten the computed range accordingly.  The symmetric case (lhs >= op2
+// with op1_lb > 0) is handled for completeness.
+//
+// Note: this override is only applicable during GORI recomputations and
+// refinements, where the LHS is an already-known value being intersected
+// against.  Under normal fold_range use the LHS is being freshly computed,
+// and an LHS/operand relation would be circular.
+
+bool
+operator_plus::fold_range (irange &r, tree type,
+			   const irange &lh, const irange &rh,
+			   relation_trio rel) const
+{
+  if (!range_operator::fold_range (r, type, lh, rh, rel))
+    return false;
+
+  if (r.undefined_p ()
+      || !TYPE_UNSIGNED (type)
+      || !TYPE_OVERFLOW_WRAPS (type)
+      || (rel.lhs_op1 () == VREL_VARYING && rel.lhs_op2 () == VREL_VARYING))
+    return true;
+
+  const unsigned prec = TYPE_PRECISION (type);
+  const wide_int zero = wi::zero (prec);
+  const wide_int max = irange_val_max (type);
+
+  // lhs >= op1 with op2 > 0 => no unsigned wrap => lhs >= op2_lb.
+  relation_kind lhs_op1 = rel.lhs_op1 ();
+  if ((lhs_op1 == VREL_GE || lhs_op1 == VREL_GT)
+      && !rh.undefined_p ()
+      && wi::gt_p (rh.lower_bound (), zero, UNSIGNED))
+    {
+      int_range<1> lb (type, rh.lower_bound (), max);
+      r.intersect (lb);
+    }
+
+  // lhs >= op2 with op1 > 0 => no unsigned wrap => lhs >= op1_lb.
+  relation_kind lhs_op2 = rel.lhs_op2 ();
+  if ((lhs_op2 == VREL_GE || lhs_op2 == VREL_GT)
+      && !lh.undefined_p ()
+      && wi::gt_p (lh.lower_bound (), zero, UNSIGNED))
+    {
+      int_range<1> lb (type, lh.lower_bound (), max);
+      r.intersect (lb);
+    }
+
+  return true;
+}
+
 // Check to see if the range of OP2 indicates anything about the relation
 // between LHS and OP1.
 
@@ -2038,7 +2090,7 @@ operator_minus::lhs_op1_relation (const irange &, const irange &op1,
 
 bool
 minus_op1_op2_relation_effect (irange &lhs_range, tree type,
-			       const irange &op1_range ATTRIBUTE_UNUSED,
+			       const irange &op1_range,
 			       const irange &op2_range ATTRIBUTE_UNUSED,
 			       relation_kind rel)
 {
@@ -2055,12 +2107,51 @@ minus_op1_op2_relation_effect (irange &lhs_range, tree type,
   else if (rel == VREL_NE)
     rel_range = int_range<2> (type, wi::zero (prec), wi::zero (prec),
 			      VR_ANTI_RANGE);
+  else if (TYPE_UNSIGNED (type))
+    {
+      wide_int ub1 = op1_range.upper_bound ();
+      wide_int ub2 = op2_range.upper_bound ();
+      switch (rel)
+	{
+	  // op1 > op2, so the subtraction cannot wrap : [1, UB (op1)].
+	  case VREL_GT:
+	    // [0, 0] > op2 is undefined, so just return.
+	    if (ub1 == 0)
+	      return false;
+	    rel_range = int_range<2> (type, wi::one (prec), ub1);
+	    break;
+	  // op1 >= op2 >= 0, so the subtraction cannot wrap : [0, UB (op1)].
+	  case VREL_GE:
+	    rel_range = int_range<2> (type, wi::zero (prec), ub1);
+	    break;
+	  // op1 < op2, so the subtraction always wraps : [-UB (op2), -1].
+	  case VREL_LT:
+	    // op1 < [0, 0] is undefined, so just return.
+	    if (ub2 == 0)
+	      return false;
+	    rel_range = int_range<2> (type, wi::neg (ub2),
+				      wi::minus_one (prec));
+	    break;
+	  // As VREL_LT, except that op1 == op2 also produces zero.
+	  case VREL_LE:
+	    // If UB (op2) is MAX_INT the result won't change, plus
+	    // we dont want to construct an illegal  [1, 0] range next.
+	    if (ub2 == wi::max_value (prec, UNSIGNED))
+	      return false;
+	    rel_range = int_range<2> (type, wi::one (prec),
+				      wi::sub (wi::minus_one (prec), ub2),
+				      VR_ANTI_RANGE);
+	    break;
+	  default:
+	    return false;
+	}
+    }
   else if (TYPE_OVERFLOW_WRAPS (type))
     {
       switch (rel)
 	{
-	  // For wrapping signed values and unsigned, if op1 > op2 or
-	  // op1 < op2, then op1 - op2 can be restricted to ~[0, 0].
+	  // For wrapping signed values , if op1 > op2 or op1 < op2,
+	  // then op1 - op2 can be restricted to ~[0, 0].
 	  case VREL_GT:
 	  case VREL_LT:
 	      rel_range = int_range<2> (type, wi::zero (prec), wi::zero (prec),
@@ -2104,10 +2195,12 @@ minus_op1_op2_relation_effect (irange &lhs_range, tree type,
 
 // Check if the LHS range indicates a relation between OP1 and OP2.
 // OP1 - OP2 == 0 implies OP1 == OP2 even with wrapping arithmetic.
+// For signed types, when both OP1 and OP2 are both positive, infer
+// a relationship if there were it is overflow free.
 
 relation_kind
-operator_minus::op1_op2_relation (const irange &lhs, const irange &,
-				  const irange &) const
+operator_minus::op1_op2_relation (const irange &lhs, const irange &rhs1,
+				  const irange &rhs2) const
 {
   if (lhs.undefined_p ())
     return VREL_UNDEFINED;
@@ -2115,7 +2208,20 @@ operator_minus::op1_op2_relation (const irange &lhs, const irange &,
   if (lhs.zero_p ())
     return VREL_EQ;
 
-  if (!lhs.contains_zero_p ())
+  bool contains_z = lhs.contains_zero_p ();
+  // When a - b does not overflow and signed,
+  // we can figure out the relationship between
+  // a and b if the result is non-negative or non-positive.
+  if (!TYPE_UNSIGNED (lhs.type ())
+      && overflow_free_p (rhs1, rhs2))
+    {
+      if (lhs.nonnegative_p ())
+	return contains_z ? VREL_GE : VREL_GT;
+      if (lhs.nonpositive_p ())
+	return contains_z ? VREL_LE : VREL_LT;
+    }
+
+  if (!contains_z)
     return VREL_NE;
 
   return VREL_VARYING;
@@ -2661,13 +2767,11 @@ operator_div::wi_op_overflows (wide_int &res, tree type,
 
 void
 operator_div::wi_fold (irange &r, tree type,
-		       const wide_int &lh_lb, const wide_int &lh_ub,
-		       const wide_int &rh_lb, const wide_int &rh_ub) const
+		       const wide_int &dividend_min,
+		       const wide_int &dividend_max,
+		       const wide_int &divisor_min,
+		       const wide_int &divisor_max) const
 {
-  const wide_int dividend_min = lh_lb;
-  const wide_int dividend_max = lh_ub;
-  const wide_int divisor_min = rh_lb;
-  const wide_int divisor_max = rh_ub;
   signop sign = TYPE_SIGN (type);
   unsigned prec = TYPE_PRECISION (type);
   wide_int extra_min, extra_max;
@@ -4496,16 +4600,17 @@ public:
 		        const wide_int &lh_lb,
 		        const wide_int &lh_ub,
 		        const wide_int &rh_lb,
-		        const wide_int &rh_ub) const;
+			const wide_int &rh_ub) const override;
   virtual bool op1_range (irange &r, tree type,
 			  const irange &lhs,
 			  const irange &op2,
-			  relation_trio) const;
+			  relation_trio) const override;
   virtual bool op2_range (irange &r, tree type,
 			  const irange &lhs,
 			  const irange &op1,
-			  relation_trio) const;
-  void update_bitmask (irange &r, const irange &lh, const irange &rh) const
+			  relation_trio) const override;
+  void update_bitmask (irange &r, const irange &lh,
+		       const irange &rh) const override
     { update_known_bitmask (r, TRUNC_MOD_EXPR, lh, rh); }
   bool op1_op2_relation_effect (irange &lhs_range,
 				tree type,

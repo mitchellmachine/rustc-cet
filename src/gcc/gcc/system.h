@@ -47,10 +47,7 @@ along with GCC; see the file COPYING3.  If not see
 # endif
 #endif
 
-#ifdef HAVE_STDDEF_H
-# include <stddef.h>
-#endif
-
+#include <stddef.h>
 #include <stdio.h>
 
 /* Define a generic NULL if one hasn't already been defined.  */
@@ -206,7 +203,7 @@ extern int fprintf_unlocked (FILE *, const char *, ...);
    poisoning the ctype macros through safe-ctype.h */
 
 #ifdef __cplusplus
-#if defined (INCLUDE_ALGORITHM) || !defined (HAVE_SWAP_IN_UTILITY)
+#ifdef INCLUDE_ALGORITHM
 # include <algorithm>
 #endif
 #ifdef INCLUDE_DEQUE
@@ -256,10 +253,6 @@ extern int fprintf_unlocked (FILE *, const char *, ...);
 
 #include <errno.h>
 
-#if !defined (errno) && defined (HAVE_DECL_ERRNO) && !HAVE_DECL_ERRNO
-extern int errno;
-#endif
-
 /* Some of glibc's string inlines cause warnings.  Plus we'd rather
    rely on (and therefore test) GCC's string builtins.  */
 #define __NO_STRING_INLINES
@@ -277,9 +270,7 @@ extern int errno;
 # endif
 #endif
 
-#ifdef HAVE_STDLIB_H
-# include <stdlib.h>
-#endif
+#include <stdlib.h>
 
 /* When compiling C++ we need to include <cstdlib> as well as <stdlib.h> so
    that it is processed before we poison "malloc"; otherwise, if a source
@@ -293,22 +284,13 @@ extern int errno;
 #undef vec_free
 
 /* If we don't have an overriding definition, set SUCCESS_EXIT_CODE and
-   FATAL_EXIT_CODE to EXIT_SUCCESS and EXIT_FAILURE respectively,
-   or 0 and 1 if those macros are not defined.  */
+   FATAL_EXIT_CODE to EXIT_SUCCESS and EXIT_FAILURE respectively.  */
 #ifndef SUCCESS_EXIT_CODE
-# ifdef EXIT_SUCCESS
-#  define SUCCESS_EXIT_CODE EXIT_SUCCESS
-# else
-#  define SUCCESS_EXIT_CODE 0
-# endif
+# define SUCCESS_EXIT_CODE EXIT_SUCCESS
 #endif
 
 #ifndef FATAL_EXIT_CODE
-# ifdef EXIT_FAILURE
-#  define FATAL_EXIT_CODE EXIT_FAILURE
-# else
-#  define FATAL_EXIT_CODE 1
-# endif
+# define FATAL_EXIT_CODE EXIT_FAILURE
 #endif
 
 #define ICE_EXIT_CODE 4
@@ -324,9 +306,7 @@ extern int errno;
 # undef m_slot
 #endif
 
-#if HAVE_LIMITS_H
-# include <limits.h>
-#endif
+#include <limits.h>
 
 /* A macro to determine whether a VALUE lies inclusively within a
    certain range without evaluating the VALUE more than once.  This
@@ -349,11 +329,6 @@ extern int errno;
 #define INTTYPE_MINIMUM(t) ((t) (INTTYPE_SIGNED (t) \
 			    ? (t) 1 << (sizeof (t) * CHAR_BIT - 1) : (t) 0))
 #define INTTYPE_MAXIMUM(t) ((t) (~ (t) 0 - INTTYPE_MINIMUM (t)))
-
-/* Use that infrastructure to provide a few constants.  */
-#ifndef UCHAR_MAX
-# define UCHAR_MAX INTTYPE_MAXIMUM (unsigned char)
-#endif
 
 #ifdef TIME_WITH_SYS_TIME
 # include <sys/time.h>
@@ -479,24 +454,8 @@ extern int errno;
 extern "C" {
 #endif
 
-#if defined (HAVE_DECL_ATOF) && !HAVE_DECL_ATOF
-extern double atof (const char *);
-#endif
-
-#if defined (HAVE_DECL_ATOL) && !HAVE_DECL_ATOL
-extern long atol (const char *);
-#endif
-
-#if defined (HAVE_DECL_FREE) && !HAVE_DECL_FREE
-extern void free (void *);
-#endif
-
 #if defined (HAVE_DECL_GETCWD) && !HAVE_DECL_GETCWD
 extern char *getcwd (char *, size_t);
-#endif
-
-#if defined (HAVE_DECL_GETENV) && !HAVE_DECL_GETENV
-extern char *getenv (const char *);
 #endif
 
 #if defined (HAVE_DECL_GETOPT) && !HAVE_DECL_GETOPT
@@ -519,28 +478,12 @@ extern void *sbrk (int);
 int setenv(const char *, const char *, int);
 #endif
 
-#if defined (HAVE_DECL_STRSTR) && !HAVE_DECL_STRSTR
-extern char *strstr (const char *, const char *);
-#endif
-
 #if defined (HAVE_DECL_STPCPY) && !HAVE_DECL_STPCPY
 extern char *stpcpy (char *, const char *);
 #endif
 
 #if defined (HAVE_DECL_UNSETENV) && !HAVE_DECL_UNSETENV
 int unsetenv(const char *);
-#endif
-
-#if defined (HAVE_DECL_MALLOC) && !HAVE_DECL_MALLOC
-extern void *malloc (size_t);
-#endif
-
-#if defined (HAVE_DECL_CALLOC) && !HAVE_DECL_CALLOC
-extern void *calloc (size_t, size_t);
-#endif
-
-#if defined (HAVE_DECL_REALLOC) && !HAVE_DECL_REALLOC
-extern void *realloc (void *, size_t);
 #endif
 
 #ifdef __cplusplus
@@ -588,10 +531,6 @@ struct rlimit;
 extern int setrlimit (int, const struct rlimit *);
 #  endif
 # endif
-#endif
-
-#if defined (HAVE_DECL_ABORT) && !HAVE_DECL_ABORT
-extern void abort (void);
 #endif
 
 #if defined (HAVE_DECL_SNPRINTF) && !HAVE_DECL_SNPRINTF
