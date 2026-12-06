@@ -2026,7 +2026,7 @@ impl CommandLineStep for CrtBeginEnd {
     type Output = PathBuf;
 
     fn should_run(run: ShouldRun<'_>) -> ShouldRun<'_> {
-        run.path("src/llvm-project/compiler-rt/lib/crt")
+        run.path("src/llvm-project/compiler-rt/lib/builtins/crtbegin.c")
     }
 
     fn make_run(run: RunConfig<'_>) {
