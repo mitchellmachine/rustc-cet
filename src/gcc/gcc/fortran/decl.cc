@@ -1378,6 +1378,7 @@ get_proc_name (const char *name, gfc_symbol **result, bool module_fcn_entry)
 
   if (sym->attr.module_procedure && sym->attr.if_source == IFSRC_IFBODY)
     {
+      gfc_actual_arglist *parms = NULL;
       /* Create a partially populated interface symbol to carry the
 	 characteristics of the procedure and the result.  */
       sym->tlink = gfc_new_symbol (name, sym->ns);
@@ -1385,6 +1386,13 @@ get_proc_name (const char *name, gfc_symbol **result, bool module_fcn_entry)
       gfc_copy_attr (&sym->tlink->attr, &sym->attr, NULL);
       if (sym->attr.dimension)
 	sym->tlink->as = gfc_copy_array_spec (sym->as);
+
+      /* The result parameters coming from the interface have to be copied
+	 to the procedure symbol itself because of the modifications to
+	 the result further downstream. This is required in trans-decl.cc
+	 when the result is initialized.  */
+      if (sym->result && IS_PDT (sym->result) && sym->result->param_list)
+	  parms = gfc_copy_actual_arglist (sym->result->param_list);
 
       /* Ideally, at this point, a copy would be made of the formal
 	 arguments and their namespace. However, this does not appear
@@ -1394,11 +1402,13 @@ get_proc_name (const char *name, gfc_symbol **result, bool module_fcn_entry)
       if (sym->result && sym->result != sym)
 	{
 	  sym->tlink->result = sym->result;
+	  sym->tlink->param_list = parms;
 	  sym->result = NULL;
 	}
       else if (sym->result)
 	{
 	  sym->tlink->result = sym->tlink;
+	  sym->tlink->param_list = parms;
 	}
     }
   else if (sym && !sym->gfc_new
@@ -4088,6 +4098,8 @@ gfc_get_pdt_instance (gfc_actual_arglist *param_list, gfc_symbol **sym,
   int i;
   gfc_expr *kind_expr;
   gfc_component *c1, *c2;
+  /* Head of the charlen list before the instance's components are built.  */
+  gfc_charlen *saved_cl = NULL;
   match m;
   gfc_symtree *s = NULL;
 
@@ -4323,6 +4335,7 @@ gfc_get_pdt_instance (gfc_actual_arglist *param_list, gfc_symbol **sym,
 	  gfc_get_sym_tree (instance->name, gfc_current_ns, &s, false,
 			    &gfc_current_locus);
 	  s->n.sym = instance;
+	  instance->refs++;
 	}
       s->n.sym->attr.imported = 1;
       s->import_only = 1;
@@ -4344,6 +4357,7 @@ gfc_get_pdt_instance (gfc_actual_arglist *param_list, gfc_symbol **sym,
     }
 
   /* Start building the new instance of the parameterized type.  */
+  saved_cl = gfc_current_ns->cl_list;
   gfc_copy_attr (&instance->attr, &pdt->attr, &pdt->declared_at);
   if (pdt->attr.use_assoc)
     instance->module = pdt->module;
@@ -4442,6 +4456,9 @@ gfc_get_pdt_instance (gfc_actual_arglist *param_list, gfc_symbol **sym,
 	    }
 	  instance->attr.extension = c2->ts.u.derived->attr.extension + 1;
 
+	  /* Add the parent initializer.  */
+	  if (!IS_PDT (c2) && !c2->ts.u.derived->attr.alloc_comp)
+	    c2->initializer = gfc_generate_initializer (&c2->ts, false);
 	  continue;
 	}
 
@@ -4634,11 +4651,9 @@ gfc_get_pdt_instance (gfc_actual_arglist *param_list, gfc_symbol **sym,
 				gfc_dt_lower_string (c2->ts.u.derived->name));
 		  if (s)
 		    c2->initializer->symtree = s;
-		  c2->initializer->ts = c2->ts;
 		  if (!s)
 		    gfc_insert_parameter_exprs (c2->initializer,
 						type_param_spec_list);
-		  gfc_simplify_expr (c2->initializer, 1);
 		}
 	    }
 
@@ -4651,8 +4666,6 @@ gfc_get_pdt_instance (gfc_actual_arglist *param_list, gfc_symbol **sym,
 		 || c2->attr.pdt_array) && c1->initializer)
 	{
 	  c2->initializer = gfc_copy_expr (c1->initializer);
-	  if (c2->initializer->ts.type == BT_UNKNOWN)
-	    c2->initializer->ts = c2->ts;
 	  gfc_insert_parameter_exprs (c2->initializer, type_param_spec_list);
 	  /* The template initializers are parsed using gfc_match_expr rather
 	     than gfc_match_init_expr. Apply the missing reduction to the
@@ -4662,19 +4675,24 @@ gfc_get_pdt_instance (gfc_actual_arglist *param_list, gfc_symbol **sym,
 	      gfc_free_expr (c2->initializer);
 	      goto error_return;
 	    }
-	  gfc_simplify_expr (c2->initializer, 1);
 	}
 
-      /* Pick up any remaining initializers that could be simplified.  */
+      /* Pick up any remaining initializers and, if necessary, substitite
+	 parameters, simplify and correct the typespec.  */
       if (c1->initializer)
 	{
 	  if (!c2->initializer)
 	    c2->initializer = gfc_copy_expr (c1->initializer);
+
 	  if (gfc_derived_parameter_expr (c2->initializer))
 	    gfc_insert_parameter_exprs (c2->initializer, type_param_spec_list);
-	  c2->initializer->ts = c2->ts;
-	  if (!!gfc_is_constant_expr (c2->initializer))
+
+	  if (!gfc_is_constant_expr (c2->initializer))
 	    gfc_simplify_expr (c2->initializer, 1);
+
+	  if (c2->initializer->ts.type == BT_UNKNOWN
+	      || (c2->initializer->ts.type == c2->ts.type))
+	    c2->initializer->ts = c2->ts;
 	}
     }
 
@@ -4683,8 +4701,14 @@ gfc_get_pdt_instance (gfc_actual_arglist *param_list, gfc_symbol **sym,
   if (ptr_seen)
     instance->attr.pointer_comp = 1;
 
-
+  gfc_set_sym_referenced (instance);
   gfc_commit_symbol (instance);
+
+  /* The instance survives a rejected statement, so its charlens must too.  */
+  for (gfc_charlen *cl = gfc_current_ns->cl_list; cl && cl != saved_cl;
+       cl = cl->next)
+    gfc_remove_saved_charlen (cl);
+
   if (ext_param_list)
     *ext_param_list = type_param_spec_list;
   *sym = instance;
@@ -10806,6 +10830,7 @@ gfc_match_submod_proc (void)
 	      st->n.sym = sym->result;
 	      sym->result->refs++;
 	    }
+	  sym->param_list = gfc_copy_actual_arglist (sym->tlink->param_list);
 	}
       else
 	sym->result = sym;

@@ -558,7 +558,7 @@ haifa_classify_rtx (const_rtx x)
 }
 
 int
-haifa_classify_insn (const_rtx insn)
+haifa_classify_insn (const rtx_insn *insn)
 {
   return haifa_classify_rtx (PATTERN (insn));
 }
@@ -2583,7 +2583,8 @@ static rank_for_schedule_stats_t rank_for_schedule_stats;
 /* Return the result of comparing insns TMP and TMP2 and update
    Rank_For_Schedule statistics.  */
 static int
-rfs_result (enum rfs_decision decision, int result, rtx tmp, rtx tmp2)
+rfs_result (enum rfs_decision decision, int result, rtx_insn *tmp,
+	    rtx_insn *tmp2)
 {
   ++rank_for_schedule_stats.stats[decision];
   if (result < 0)
@@ -5476,7 +5477,7 @@ reemit_notes (rtx_insn *insn)
 
 /* Move INSN.  Reemit notes if needed.  Update CFG, if needed.  */
 static void
-move_insn (rtx_insn *insn, rtx_insn *last, rtx nt)
+move_insn (rtx_insn *insn, rtx_insn *last, rtx_insn *nt)
 {
   if (PREV_INSN (insn) != last)
     {
@@ -8329,7 +8330,7 @@ sched_create_recovery_edges (basic_block first_bb, basic_block rec,
 	{
 	  /* We don't need the same note for the check because
 	     any_condjump_p (check) == true.  */
-	  CROSSING_JUMP_P (jump) = 1;
+	  set_crossing_jump (jump, true);
 	}
       edge_flags = EDGE_CROSSING;
     }

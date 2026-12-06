@@ -47,7 +47,8 @@
 #include <string>
 #include <vector>
 
-// The ISO spec says there is a
+// The ISO spec says there is a limit on the length of the PICTURE
+// string in the source code.
 #define PICTURE_MAX 64
 
 extern const char *numed_message;
@@ -550,6 +551,11 @@ public:
     this->orig = orig_t( orig, all );
     return this->orig.data;
   }
+  // Save encoded data without deriving storage capacity from its bytes.
+  const char *original_without_capacity( const char *value ) {
+    orig = orig_t(value);
+    return orig.data;
+  }
   // Set the computed cce value.  Do not impute capacity.
   void original( REAL_VALUE_TYPE value ) {
     orig = orig_t(value);
@@ -1033,6 +1039,7 @@ struct cbl_refer_t {
   cbl_field_t *field;
   cbl_label_t *prog_func;
   bool all, addr_of;
+  bool arithmetic_expression = false;
   std::vector<cbl_refer_t> subscripts;  // indices
   cbl_span_t refmod;        // substring bounds
 
@@ -1079,6 +1086,7 @@ struct cbl_refer_t {
     prog_func = that.prog_func;
     all = that.all;
     addr_of = that.addr_of;
+    arithmetic_expression = that.arithmetic_expression;
     subscripts = that.subscripts;
     refmod = that.refmod;
     return *this;
@@ -3307,7 +3315,7 @@ cbl_field_t *new_alphanumeric(const cbl_name_t name=nullptr,
                               cbl_encoding_t encoding=no_encoding_e );
 
 char *expand_picture(const char *picture);
-void expand_expanded(char *picture);
+char *expand_expanded(char *picture);
 
 // ENABLE_HIJACKING allows for code generation to be "hijacked" when the
 // program-id is "dubner_h" or "hijack_h".  See the mainline code in genapi.cc.

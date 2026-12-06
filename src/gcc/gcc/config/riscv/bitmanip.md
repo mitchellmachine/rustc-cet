@@ -41,20 +41,49 @@
 
 ; When using strength-reduction, we will reduce a multiplication to a
 ; sequence of shifts and adds.  If this is performed with 32-bit types
-; and followed by a division, the lack of w-form sh[123]add will make
-; combination impossible and lead to a slli + addw being generated.
-; Split the sequence with the knowledge that a w-form div will perform
-; implicit sign-extensions.
+; and followed by a division or remainder, the lack of w-form sh[123]add
+; will make combination impossible and lead to a slli + addw being
+; generated.  Split the sequence with the knowledge that word division
+; and remainder only use the low word of their inputs and sign-extend
+; their results, including for unsigned operations.
 (define_split
   [(set (match_operand:DI 0 "register_operand")
-	(sign_extend:DI (div:SI (plus:SI (ashift:SI (subreg:SI (match_operand:DI 1 "register_operand") 0)
+	(sign_extend:DI (any_div:SI (plus:SI (ashift:SI (subreg:SI (match_operand:DI 1 "register_operand") 0)
 						    (match_operand:QI 2 "imm123_operand"))
 					 (subreg:SI (match_operand:DI 3 "register_operand") 0))
 				(match_operand:SI 4 "register_operand"))))
    (clobber (match_operand:DI 5 "register_operand"))]
   "TARGET_64BIT && TARGET_ZBA"
    [(set (match_dup 5) (plus:DI (ashift:DI (match_dup 1) (match_dup 2)) (match_dup 3)))
-    (set (match_dup 0) (sign_extend:DI (div:SI (subreg:SI (match_dup 5) 0) (match_dup 4))))])
+    (set (match_dup 0) (sign_extend:DI (any_div:SI (subreg:SI (match_dup 5) 0) (match_dup 4))))])
+
+;; Shifts by 1, 2 or 3 and addition have the same low word at either
+;; width, even if the widened operands have undefined upper bits.
+;; Form the shift-add at XLEN width and let the word rotation perform
+;; the final sign extension.  Keep its count expression unchanged.
+;; Leave the count predicate empty to accept masked expressions as well
+;; as register and immediate counts for the existing rotate patterns.
+(define_split
+  [(set (match_operand:DI 0 "register_operand")
+	(sign_extend:DI
+	  (bitmanip_rotate:SI
+	    (plus:SI
+	      (ashift:SI (match_operand:SI 1 "register_operand")
+			 (match_operand:QI 2 "imm123_operand"))
+	      (match_operand:SI 3 "register_operand"))
+	    (match_operand 4))))
+   (clobber (match_operand:DI 5 "register_operand"))]
+  "TARGET_64BIT && TARGET_ZBA && (TARGET_ZBB || TARGET_ZBKB)"
+  [(set (match_dup 5)
+	(plus:DI (ashift:DI (match_dup 1) (match_dup 2)) (match_dup 3)))
+   (set (match_dup 0)
+	(sign_extend:DI
+	  (bitmanip_rotate:SI (match_dup 6) (match_dup 4))))]
+{
+  operands[1] = gen_lowpart (DImode, operands[1]);
+  operands[3] = gen_lowpart (DImode, operands[3]);
+  operands[6] = gen_lowpart (SImode, operands[5]);
+})
 
 ; Zba does not provide W-forms of sh[123]add(.uw)?, which leads to an
 ; interesting irregularity: we can generate a signed 32-bit result
@@ -90,32 +119,27 @@
 
 ; Make sure that an andi followed by a sh[123]add remains a two instruction
 ; sequence--and is not torn apart into slli, slri, add.
-(define_insn_and_split "*andi_add.uw"
-  [(set (match_operand:DI 0 "register_operand" "=r")
-	(plus:DI (and:DI (ashift:DI (match_operand:DI 1 "register_operand" "r")
-				    (match_operand:QI 2 "imm123_operand" "Ds3"))
-			 (match_operand:DI 3 "consecutive_bits_operand" ""))
-		 (match_operand:DI 4 "register_operand" "r")))
-   (clobber (match_scratch:DI 5 "=&r"))]
+(define_split
+  [(set (match_operand:DI 0 "register_operand")
+	(plus:DI (and:DI (ashift:DI (match_operand:DI 1 "register_operand")
+				    (match_operand:QI 2 "imm123_operand"))
+			 (match_operand:DI 3 "consecutive_bits_operand"))
+		 (match_operand:DI 4 "register_operand")))
+   (clobber (match_operand:DI 5 "register_operand"))]
   "TARGET_64BIT && TARGET_ZBA
    && riscv_shamt_matches_mask_p (INTVAL (operands[2]), INTVAL (operands[3]))
    && SMALL_OPERAND (INTVAL (operands[3]) >> INTVAL (operands[2]))"
-  "#"
-  "&& reload_completed"
   [(set (match_dup 5) (and:DI (match_dup 1) (match_dup 3)))
    (set (match_dup 0) (plus:DI (ashift:DI (match_dup 5) (match_dup 2))
 			       (match_dup 4)))]
-{
-	operands[3] = GEN_INT (INTVAL (operands[3]) >> INTVAL (operands[2]));
-}
-[(set_attr "type" "bitmanip")])
+  { operands[3] = GEN_INT (INTVAL (operands[3]) >> INTVAL (operands[2])); })
 
 (define_insn "*shNadduw"
   [(set (match_operand:DI 0 "register_operand" "=r")
 	(plus:DI
 	  (and:DI (ashift:DI (match_operand:DI 1 "register_operand" "r")
 			     (match_operand:QI 2 "imm123_operand" "Ds3"))
-		 (match_operand 3 "immediate_operand" "n"))
+		 (match_operand 3 "const_int_operand" "n"))
 	  (match_operand:DI 4 "register_operand" "r")))]
   "TARGET_64BIT && TARGET_ZBA
    && (INTVAL (operands[3]) >> INTVAL (operands[2])) == 0xffffffff"
@@ -192,6 +216,7 @@
 		 (match_operand:DI 4 "register_operand" "r")))
    (clobber (match_scratch:DI 5 "=&r"))]
   "TARGET_64BIT && TARGET_ZBA
+   && popcount_hwi (UINTVAL (operands[3])) < 32
    && riscv_shamt_matches_mask_p (UINTVAL (operands[2]), UINTVAL (operands[3]))
    && IN_RANGE (clz_hwi (UINTVAL (operands[3])), 29, 31)"
   "#"
@@ -232,8 +257,8 @@
 (define_insn "riscv_slli_uw"
   [(set (match_operand:DI 0 "register_operand" "=r")
 	(and:DI (ashift:DI (match_operand:DI 1 "register_operand" "r")
-			   (match_operand:QI 2 "immediate_operand" "I"))
-		(match_operand 3 "immediate_operand" "n")))]
+			   (match_operand:QI 2 "const_int_operand" "I"))
+		(match_operand 3 "const_int_operand" "n")))]
   "TARGET_64BIT && TARGET_ZBA
    && (INTVAL (operands[3]) >> INTVAL (operands[2])) == 0xffffffff"
   "slli.uw\t%0,%1,%2"
@@ -308,14 +333,15 @@
 ;; bit of extra help for combine (i.e., the below split), we end up emitting
 ;; not/srai/and instead of combining the not into an andn.
 (define_split
-  [(set (match_operand:DI 0 "register_operand")
-	(and:DI (neg:DI (ge:DI (match_operand:DI 1 "register_operand")
-			       (const_int 0)))
-		(match_operand:DI 2 "register_operand")))
-   (clobber (match_operand:DI 3 "register_operand"))]
+  [(set (match_operand:X 0 "register_operand")
+	(and:X (neg:X (ge:X (match_operand:DI 1 "register_operand")
+			    (const_int 0)))
+	       (match_operand:X 2 "register_operand")))
+   (clobber (match_operand:X 3 "register_operand"))]
   "TARGET_ZBB || TARGET_ZBKB"
-  [(set (match_dup 3) (ashiftrt:DI (match_dup 1) (const_int 63)))
-   (set (match_dup 0) (and:DI (not:DI (match_dup 3)) (match_dup 2)))])
+  [(set (match_dup 3) (ashiftrt:X (match_dup 1) (match_dup 4)))
+   (set (match_dup 0) (and:X (not:X (match_dup 3)) (match_dup 2)))]
+  { operands[4] = GEN_INT (BITS_PER_WORD - 1); })
 
 (define_insn "*xor_not<mode>"
   [(set (match_operand:X 0 "register_operand" "=r")
@@ -365,7 +391,7 @@
 (define_insn "*zero_extendhi<GPR:mode>2_bitmanip"
   [(set (match_operand:GPR 0 "register_operand" "=r,r")
         (zero_extend:GPR (match_operand:HI 1 "nonimmediate_operand" "r,m")))]
-  "TARGET_ZBB && !TARGET_XTHEADMEMIDX"
+  "(TARGET_ZBB || TARGET_ZBKB) && !TARGET_XTHEADMEMIDX"
   "@
    zext.h\t%0,%1
    lhu\t%0,%1"
@@ -479,12 +505,12 @@
   "rolw\t%0,%1,%2"
   [(set_attr "type" "bitmanip")])
 
-(define_insn "*<bitmanip_optab><mode>3_mask"
+(define_insn "*<bitmanip_optab><X:mode>3_mask"
   [(set (match_operand:X 0 "register_operand" "=r")
 	(bitmanip_rotate:X
 	  (match_operand:X 1 "register_operand" "r")
 	  (match_operator 4 "subreg_lowpart_operator"
-	    [(and:X (match_operand:X 2 "register_operand"  "r")
+	    [(and:GPR (match_operand:GPR 2 "register_operand"  "r")
 		    (match_operand 3 "<X:shiftm1>" "<X:shiftm1p>"))])))]
   "TARGET_ZBB || TARGET_ZBKB"
   "<bitmanip_insn>\t%0,%1,%2"
@@ -496,8 +522,8 @@
 	(bitmanip_rotate:SI
 	  (match_operand:SI 1 "register_operand" "r")
 	  (match_operator 3 "subreg_lowpart_operator"
-	    [(and:X (match_operand:SI 2 "register_operand"  "r")
-		    (const_int 31))])))]
+	    [(and:GPR (match_operand:GPR 2 "register_operand"  "r")
+		     (const_int 31))])))]
   "TARGET_64BIT && (TARGET_ZBB || TARGET_ZBKB)"
   "<bitmanip_insn>w\t%0,%1,%2"
   [(set_attr "type" "bitmanip")
@@ -509,8 +535,8 @@
 	  (bitmanip_rotate:SI
 	    (match_operand:SI 1 "register_operand" "r")
 	    (match_operator 3 "subreg_lowpart_operator"
-	      [(and:X (match_operand:GPR 2 "register_operand"  "r")
-		      (const_int 31))]))))]
+	      [(and:GPR (match_operand:GPR 2 "register_operand"  "r")
+		       (const_int 31))]))))]
   "TARGET_64BIT && (TARGET_ZBB || TARGET_ZBKB)"
   "<bitmanip_insn>w\t%0,%1,%2"
   [(set_attr "type" "bitmanip")
@@ -648,36 +674,6 @@
   "<bitmanip_minmax_cmp_insn>\t%0,%1,%z2"
   [(set_attr "type" "<bitmanip_minmax_cmp_insn>")])
 
-;; Optimize the common case of a SImode min/max against a constant
-;; that is safe both for sign- and zero-extension.
-(define_split
-  [(set (match_operand:DI 0 "register_operand")
-	(sign_extend:DI
-	  (subreg:SI
-	    (bitmanip_minmax:DI (zero_extend:DI
-				  (match_operand:SI 1 "register_operand"))
-				(match_operand:DI 2 "immediate_operand")) 0)))
-   (clobber (match_operand:DI 3 "register_operand"))
-   (clobber (match_operand:DI 4 "register_operand"))]
-  "TARGET_64BIT && TARGET_ZBB && sext_hwi (INTVAL (operands[2]), 32) >= 0"
-  [(set (match_dup 0) (<uminmax_optab>:DI (match_dup 4) (match_dup 3)))]
-  "
-{
-  /* Load the constant into a register.  */
-  emit_move_insn (operands[3], operands[2]);
-
-  /* If operands[1] is a sign extended SUBREG, then we can use it
-     directly.  Otherwise extend it into another temporary.  */
-  if (SUBREG_P (operands[1])
-      && SUBREG_PROMOTED_VAR_P (operands[1])
-      && SUBREG_PROMOTED_SIGNED_P (operands[1]))
-    operands[4] = SUBREG_REG (operands[1]);
-  else
-    emit_move_insn (operands[4], gen_rtx_SIGN_EXTEND (DImode, operands[1]));
-
-  /* The minmax is actually emitted from the split pattern.  */
-}")
-
 ;; ZBS extension.
 
 (define_insn "*<bit_optab><mode>"
@@ -689,13 +685,13 @@
   "<bit_optab>\t%0,%1,%2"
   [(set_attr "type" "bitmanip")])
 
-(define_insn "*<bit_optab><mode>_mask"
+(define_insn "*<bit_optab><X:mode>_mask"
   [(set (match_operand:X 0 "register_operand" "=r")
 	(any_or:X
 	  (ashift:X
 	    (const_int 1)
 	    (subreg:QI
-	      (and:X (match_operand:X 2 "register_operand" "r")
+	      (and:GPR (match_operand:GPR 2 "register_operand" "r")
 		     (match_operand 3 "<X:shiftm1>" "<X:shiftm1p>")) 0))
 	  (match_operand:X 1 "register_operand" "r")))]
   "TARGET_ZBS"
@@ -720,6 +716,49 @@
 		     (match_operand:QI 1 "register_operand" "r"))))]
   "TARGET_64BIT && TARGET_ZBS"
   "bset\t%0,x0,%1"
+  [(set_attr "type" "bitmanip")])
+
+;; A zero-extended SImode bit mask can also modify a DImode value.
+;; Keep the count masking: bset/binv/bclr use six count bits on RV64.
+(define_insn "*<bit_optab>di_zext_si"
+  [(set (match_operand:DI 0 "register_operand" "=r")
+	(any_or:DI
+	  (zero_extend:DI
+	    (ashift:SI (const_int 1)
+		       (match_operand:QI 1 "register_operand" "r")))
+	  (match_operand:DI 2 "register_operand" "r")))]
+  "TARGET_64BIT && TARGET_ZBS"
+  "<bit_optab>\t%0,%2,%1"
+  [(set_attr "type" "bitmanip")])
+
+(define_insn "*bclrdi_zext_si"
+  [(set (match_operand:DI 0 "register_operand" "=r")
+	(and:DI
+	  (not:DI
+	    (zero_extend:DI
+	      (ashift:SI (const_int 1)
+			 (match_operand:QI 1 "register_operand" "r"))))
+	  (match_operand:DI 2 "register_operand" "r")))]
+  "TARGET_64BIT && TARGET_ZBS"
+  "bclr\t%0,%2,%1"
+  [(set_attr "type" "bitmanip")])
+
+;; Combine can express a complemented zero-extended word mask using a
+;; paradoxical subreg and ones in the upper word.  Those ones make the
+;; undefined upper bits irrelevant.  Keep the shift in SImode so that
+;; count masking remains visible in RTL.
+(define_insn "*bclrdi_zext_si_canonical"
+  [(set (match_operand:DI 0 "register_operand" "=r")
+	(and:DI
+	  (ior:DI
+	    (not:DI
+	      (subreg:DI
+		(ashift:SI (const_int 1)
+			   (match_operand:QI 1 "register_operand" "r")) 0))
+	    (const_int -4294967296))
+	  (match_operand:DI 2 "register_operand" "r")))]
+  "TARGET_64BIT && TARGET_ZBS"
+  "bclr\t%0,%2,%1"
   [(set_attr "type" "bitmanip")])
 
 ;; These two splitters take advantage of the limited range of the
@@ -916,11 +955,11 @@
 }
   [(set_attr "type" "bitmanip")])
 
-(define_insn "*bset<mode>_1_mask"
+(define_insn "*bset<X:mode>_1_mask"
   [(set (match_operand:X 0 "register_operand" "=r")
 	(ashift:X (const_int 1)
 		  (subreg:QI
-		   (and:X (match_operand:X 1 "register_operand" "r")
+		   (and:GPR (match_operand:GPR 1 "register_operand" "r")
 			  (match_operand 2 "<X:shiftm1>" "<X:shiftm1p>")) 0)))]
   "TARGET_ZBS"
   "bset\t%0,x0,%1"
@@ -986,6 +1025,21 @@
   "bclr\t%0,%1,%2"
   [(set_attr "type" "bitmanip")])
 
+;; BCLR uses only the low log2(XLEN) bits of the index, just like
+;; BSET and BINV, so an explicit XLEN - 1 mask is redundant.
+(define_insn "*bclr<X:mode>_mask"
+  [(set (match_operand:X 0 "register_operand" "=r")
+	(and:X
+	  (rotate:X
+	    (const_int -2)
+	    (subreg:QI
+	      (and:GPR (match_operand:GPR 2 "register_operand" "r")
+		     (match_operand 3 "<X:shiftm1>" "<X:shiftm1p>")) 0))
+	  (match_operand:X 1 "register_operand" "r")))]
+  "TARGET_ZBS"
+  "bclr\t%0,%1,%2"
+  [(set_attr "type" "bitmanip")])
+
 (define_insn "*bclri<mode>"
   [(set (match_operand:X 0 "register_operand" "=r")
 	(and:X (match_operand:X 1 "register_operand" "r")
@@ -1037,7 +1091,7 @@
     (and:DI (not:DI (subreg:DI
 		      (ashift:SI (const_int 1)
 				 (match_operand:QI 1 "register_operand")) 0))
-            (match_operand:DI 2 "arith_operand")))
+            (match_operand:DI 2 "const_arith_operand")))
    (clobber (match_operand:DI 3 "register_operand"))]
   "TARGET_64BIT && TARGET_ZBS
    && clz_hwi (INTVAL (operands[2])) >= 33"
@@ -1118,6 +1172,32 @@
   "operands[1] = gen_lowpart (word_mode, operands[1]);"
   [(set_attr "type" "bitmanip")])
 
+;; Split inverted bit extraction with a masked count into bext and seqz.
+(define_split
+  [(set (match_operand:X 0 "register_operand")
+	(and:X
+	  (not:X
+	    (lshiftrt:X
+	      (match_operand:X 1 "register_operand")
+	      (match_operator 4 "subreg_lowpart_operator"
+		[(and:GPR (match_operand:GPR 2 "register_operand")
+			  (match_operand 3 "<X:shiftm1>"))])))
+	  (const_int 1)))]
+  "TARGET_ZBS"
+  [(set (match_dup 0)
+	(zero_extract:X (match_dup 1)
+			(const_int 1)
+			(match_dup 4)))
+   (set (match_dup 0) (eq:X (match_dup 0) (const_int 0)))]
+{
+  /* Keep the bit position in range in the split RTL.  The masked bext
+     patterns omit this mask when emitting the instruction.  */
+  operands[4] = gen_rtx_AND (<GPR:MODE>mode, operands[2],
+			    GEN_INT (GET_MODE_BITSIZE (<X:MODE>mode) - 1));
+  if (<GPR:MODE>mode != <X:MODE>mode)
+    operands[4] = gen_rtx_ZERO_EXTEND (<X:MODE>mode, operands[4]);
+})
+
 ;; The logical-and against 0x1 implicitly extends the result.   So we can treat
 ;; an SImode bext as-if it's DImode without any explicit extension.
 (define_insn "*bextdisi"
@@ -1146,7 +1226,7 @@
   [(set (match_operand:X 0 "register_operand" "=r")
 	(zero_extract:X (match_operand:X 1 "register_operand" "r")
 			(const_int 1)
-			(match_operand 2 "immediate_operand" "n")))]
+			(match_operand 2 "const_int_operand" "n")))]
   "TARGET_ZBS && UINTVAL (operands[2]) < GET_MODE_BITSIZE (<MODE>mode)"
   "bexti\t%0,%1,%2"
   [(set_attr "type" "bitmanip")])
@@ -1177,7 +1257,7 @@
                                           (const_int 1)
                                           (match_operand 2))
 			(const_int 0))))
-   (clobber (match_operand:X 3 "register_operand"))]
+   (clobber (match_operand:GPR 3 "register_operand"))]
   "TARGET_ZBS"
   [(set (match_dup 3) (zero_extract:GPR (match_dup 1) (const_int 1) (match_dup 2)))
    (set (match_dup 0) (plus:GPR (match_dup 3) (const_int -1)))])
@@ -1399,15 +1479,13 @@
   /* We don't support the case when data's size is bigger than CRC's size.  */
   "<ANYI:MODE>mode >= <ANYI1:MODE>mode"
 {
-  /* If we have the ZBC or ZBKC extension (ie, clmul) and
-     it is possible to store the quotient within a single variable
-     (E.g.  CRC64's quotient may need 65 bits,
-     we can't keep it in 64 bit variable.)
-     then use clmul instruction to implement the CRC.
-     We can also use clmulr for CRC-32 on RV32, requiring ZBC.  */
+  /* Zbc has clmulr for full-width CRCs.  For CRC64 with Zbkc, use
+     clmulh when an update replaces at least four byte table lookups.  */
   if (((TARGET_ZBKC || TARGET_ZBC || TARGET_ZVBC)
 	&& <ANYI:MODE>mode < word_mode)
-      || (!TARGET_64BIT && TARGET_ZBC && <ANYI:MODE>mode == word_mode))
+      || (TARGET_ZBC && <ANYI:MODE>mode == word_mode)
+      || (TARGET_ZBKC && <ANYI:MODE>mode == DImode
+	  && <ANYI1:MODE>mode >= SImode))
     expand_reversed_crc_using_clmul (<ANYI:MODE>mode, <ANYI1:MODE>mode,
 				     operands);
   else
@@ -1415,7 +1493,7 @@
        To reflect values use standard reflecting algorithm.  */
     expand_reversed_crc_table_based (operands[0], operands[1],
 				     operands[2], operands[3],
-				     GET_MODE (operands[2]));
+				     GET_MODE_BITSIZE (<ANYI1:MODE>mode));
   DONE;
 })
 
@@ -1454,7 +1532,7 @@
 	(any_or:X (match_operand:X 1 "register_operand")
 		  (match_operand:X 2 "const_int_operand")))
    (clobber (match_operand:X 3 "register_operand"))]
-  "TARGET_ZBB
+  "(TARGET_ZBB || TARGET_ZBKB)
    && (riscv_const_insns (operands[2], true)
        > riscv_const_insns (GEN_INT (~INTVAL (operands[2])), true))"
   [(const_int 0)]
@@ -1502,18 +1580,6 @@
   "bext\t%0,%1,%2"
   [(set_attr "type" "bitmanip")])
 
-;; Same as above, but without the extraneous zero_extend.
-(define_insn "*bextdi_position_ze_masked"
-  [(set (match_operand:X 0 "register_operand" "=r")
-	(zero_extract:X
-	  (match_operand:X 1 "register_operand" "r")
-	  (const_int 1)
-	  (and:X (match_operand:SI 2 "register_operand" "r")
-		 (match_operand:SI 3 "bitpos_mask_operand" "n"))))]
-  "TARGET_64BIT && TARGET_ZBS"
-  "bext\t%0,%1,%2"
-  [(set_attr "type" "bitmanip")])
-
 ;; This has shown up in testing.  In particular we end up with an
 ;; immediate input.  We can load that into a register and target
 ;; one of the above bext patterns.
@@ -1523,7 +1589,7 @@
 			   (match_operand:QI 2 "register_operand"))
 	       (const_int 1)))
    (clobber (match_operand:X 3 "register_operand"))]
-  ""
+  "TARGET_ZBS"
   [(set (match_dup 3) (match_dup 1))
    (set (match_dup 0) (zero_extract:X (match_dup 3)
 				      (const_int 1)
@@ -1568,6 +1634,8 @@
    (clobber (match_operand:DI 3 "register_operand"))]
   "(TARGET_64BIT
     && TARGET_ZBB
+    && (nonzero_bits (operands[2], DImode)
+	& HOST_WIDE_INT_UC (0xffffffff00000000)) == 0
     && (REG_P (operands[2]) && SUBREG_P (operands[1])
 	 ? REGNO (operands[2]) == REGNO (SUBREG_REG (operands[1]))
 	 : REG_P (operands[1]) && SUBREG_P (operands[2])
@@ -1646,3 +1714,84 @@
   [(set_attr "type" "shift")
    (set_attr "mode" "DI")])
 
+;; This is meant to fix minor regressions once the any-or-plus changes went
+;; in.  Essentially if the PLUS (IOR/XOR) sets bits that are off in the mask
+;; then we can turn those bits back on in the AND mask and hopefully produce
+;; a simpler constant (suitable for bclri) and convert the PLUS back to IOR
+;; (so as not to trigger carries if the original bit was on in the operand).
+;;
+;; This results in a bclr+ior rather than and+bclr+addiw
+;;
+;; I started to to implement this in simplify-rtx.cc, but the interactions
+;; with combine were complex.  It would likely still be helpful, particularly
+;; on targets with single bit manipulations similar to RISC-V
+(define_split
+  [(set (match_operand:DI 0 "register_operand")
+	(sign_extend:DI
+	 (oxp:SI (subreg:SI (and:DI (match_operand:DI 1 "register_operand")
+				    (match_operand 2 "const_int_operand")) 0)
+		  (match_operand 3 "const_int_operand"))))]
+  "(TARGET_ZBS
+    && (UINTVAL (operands[2]) & UINTVAL (operands[3])) == 0
+    && popcount_hwi (~(UINTVAL (operands[2]) | UINTVAL (operands[3]))) == 1
+    && num_sign_bit_copies (operands[1], DImode) >= 33
+    /* Be careful with the SI sign bit.  We're relying on not changing the
+       sign bit or the extension in this transformation.  */
+    && ((UINTVAL (operands[2]) & HOST_WIDE_INT_C (0xffffffff80000000))
+	== HOST_WIDE_INT_C (0xffffffff80000000))
+    && ((UINTVAL (operands[3]) & HOST_WIDE_INT_C (0xffffffff80000000))
+	== 0))"
+  [(set (match_dup 0) (and:DI (match_dup 1) (match_dup 2)))
+   (set (match_dup 0) (ior:DI (match_dup 0) (match_dup 3)))]
+  { operands[2] = GEN_INT (UINTVAL (operands[2]) | UINTVAL (operands[3])); })
+  
+;; Combine splits this at the inner operation.  But RISC-V would prefer the
+;; split happen at the SIGN_EXTEND since it has instrutions for those forms.
+;;
+;; I suspect there are AND forms we should be supporting here.
+(define_split
+  [(set (match_operand:DI 0 "register_operand")
+	(any_or:DI (sign_extend:DI
+		    (sext_w_binop:SI (match_operand:SI 1 "register_operand")
+				     (match_operand:SI 2 "arith_operand")))
+		   (match_operand:DI 3 "single_bit_mask_operand")))]
+  "TARGET_64BIT && TARGET_ZBS && (UINTVAL (operands[3]) >> 31) == 0"
+  [(set (match_dup 0)
+	(sign_extend:DI (sext_w_binop:SI (match_dup 1) (match_dup 2))))
+   (set (match_dup 0) (any_or:DI (match_dup 0) (match_dup 3)))])
+
+(define_split
+  [(set (match_operand:DI 0 "register_operand")
+	(any_or:DI (sign_extend:DI
+		    (neg:SI (match_operand:SI 1 "register_operand")))
+		   (match_operand:DI 2 "single_bit_mask_operand")))]
+  "TARGET_64BIT && TARGET_ZBS && (UINTVAL (operands[2]) >> 31) == 0"
+  [(set (match_dup 0) (sign_extend:DI (neg:SI (match_dup 1))))
+   (set (match_dup 0) (any_or:DI (match_dup 0) (match_dup 2)))])
+
+;; Shifts and rotates take their count in QImode, so separate pattern.
+(define_split
+  [(set (match_operand:DI 0 "register_operand")
+	(any_or:DI (sign_extend:DI
+		    (any_shift_rotate:SI (match_operand:SI 1 "register_operand")
+					 (match_operand:QI 2 "arith_operand")))
+		   (match_operand:DI 3 "single_bit_mask_operand")))]
+  "TARGET_64BIT && TARGET_ZBS && (UINTVAL (operands[3]) >> 31) == 0"
+  [(set (match_dup 0)
+	(sign_extend:DI (any_shift_rotate:SI (match_dup 1) (match_dup 2))))
+   (set (match_dup 0) (any_or:DI (match_dup 0) (match_dup 3)))])
+
+;; A logical right shift by N clears the top N bits.  Adding a single bit
+;; constant that lies in those bits cannot carry, so the add is an IOR and
+;; can be a bseti.  Constants that fit an addi are already handled.
+(define_split
+  [(set (match_operand:DI 0 "register_operand")
+	(plus:DI (lshiftrt:DI (match_operand:DI 1 "register_operand")
+			      (match_operand 2 "const_int_operand"))
+		 (match_operand:DI 3 "single_bit_mask_operand")))]
+  "TARGET_64BIT && TARGET_ZBS
+   && IN_RANGE (INTVAL (operands[2]), 1, 63)
+   && !SMALL_OPERAND (INTVAL (operands[3]))
+   && exact_log2 (UINTVAL (operands[3])) >= 64 - INTVAL (operands[2])"
+  [(set (match_dup 0) (lshiftrt:DI (match_dup 1) (match_dup 2)))
+   (set (match_dup 0) (ior:DI (match_dup 0) (match_dup 3)))])

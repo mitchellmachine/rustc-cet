@@ -540,14 +540,29 @@ gen_rtx_CONST_INT (machine_mode mode ATTRIBUTE_UNUSED, HOST_WIDE_INT arg)
   return *slot;
 }
 
+/* Return a CONST_INT, CONST_POLY_INT, or CONST_VECTOR containing the given
+   value.  In the case of a vector, the value will be duplicated.  */
+
 rtx
 gen_int_mode (poly_int64 c, machine_mode mode)
 {
-  c = trunc_int_for_mode (c, mode);
+  machine_mode s_mode = (VECTOR_MODE_P (mode) ? GET_MODE_INNER (mode) : mode);
+  rtx val;
+
+  c = trunc_int_for_mode (c, s_mode);
   if (c.is_constant ())
-    return GEN_INT (c.coeffs[0]);
-  unsigned int prec = GET_MODE_PRECISION (as_a <scalar_mode> (mode));
-  return immed_wide_int_const (poly_wide_int::from (c, prec, SIGNED), mode);
+    val = GEN_INT (c.coeffs[0]);
+  else
+    {
+      unsigned int prec = GET_MODE_PRECISION (as_a <scalar_mode> (s_mode));
+      val = immed_wide_int_const (poly_wide_int::from (c, prec, SIGNED),
+				  s_mode);
+    }
+
+  if (VECTOR_MODE_P (mode))
+    val = gen_const_vec_duplicate (mode, val);
+
+  return val;
 }
 
 /* CONST_DOUBLEs might be created from pairs of integers, or from
@@ -2332,13 +2347,12 @@ change_address_1 (rtx memref, machine_mode mode, rtx addr, int validate,
   return new_rtx;
 }
 
-/* Like change_address_1 with VALIDATE nonzero, but we are not saying in what
-   way we are changing MEMREF, so we only preserve the alias set.  */
+/* Version of change_address that takes a validate parameter.  */
 
-rtx
-change_address (rtx memref, machine_mode mode, rtx addr)
+static rtx
+change_address (rtx memref, machine_mode mode, rtx addr, int validate)
 {
-  rtx new_rtx = change_address_1 (memref, mode, addr, 1, false);
+  rtx new_rtx = change_address_1 (memref, mode, addr, validate, false);
   machine_mode mmode = GET_MODE (new_rtx);
   class mem_attrs *defattrs;
 
@@ -2364,6 +2378,24 @@ change_address (rtx memref, machine_mode mode, rtx addr)
   return new_rtx;
 }
 
+/* Like change_address_1 with VALIDATE nonzero, but we are not saying in what
+   way we are changing MEMREF, so we only preserve the alias set.  */
+
+rtx
+change_address (rtx memref, machine_mode mode, rtx addr)
+{
+  return change_address (memref, mode, addr, true);
+}
+
+/* Like change_address_1 with VALIDATE zero, but we are not saying in what
+   way we are changing MEMREF, so we only preserve the alias set.  */
+
+rtx
+change_address_nv (rtx memref, machine_mode mode, rtx addr)
+{
+  return change_address (memref, mode, addr, false);
+}
+
 /* Return a memory reference like MEMREF, but with its mode changed
    to MODE and its address offset by OFFSET bytes.  If VALIDATE is
    nonzero, the memory address is forced to be valid.
@@ -2383,7 +2415,7 @@ adjust_address_1 (rtx memref, machine_mode mode, poly_int64 offset,
 {
   rtx addr = XEXP (memref, 0);
   rtx new_rtx;
-  scalar_int_mode address_mode;
+  machine_mode address_mode;
   class mem_attrs attrs (*get_mem_attrs (memref)), *defattrs;
   unsigned HOST_WIDE_INT max_align;
 #ifdef POINTERS_EXTEND_UNSIGNED
@@ -2417,7 +2449,10 @@ adjust_address_1 (rtx memref, machine_mode mode, poly_int64 offset,
   /* Convert a possibly large offset to a signed value within the
      range of the target address space.  */
   address_mode = get_address_mode (memref);
-  offset = trunc_int_for_mode (offset, address_mode);
+  if (!VECTOR_MODE_P (address_mode))
+    offset = trunc_int_for_mode (offset, address_mode);
+  else
+    offset = trunc_int_for_mode (offset, GET_MODE_INNER (address_mode));
 
   if (adjust_address)
     {
@@ -2959,8 +2994,8 @@ unshare_all_rtl_again (rtx_insn *insn)
       {
 	reset_used_flags (PATTERN (p));
 	reset_used_flags (REG_NOTES (p));
-	if (CALL_P (p))
-	  reset_used_flags (CALL_INSN_FUNCTION_USAGE (p));
+	if (auto call = dyn_cast<rtx_call_insn *> (p))
+	  reset_used_flags (CALL_INSN_FUNCTION_USAGE (call));
       }
 
   /* Make sure that virtual stack slots are not shared.  */
@@ -2996,7 +3031,7 @@ unshare_all_rtl (void)
    Recursively does the same for subexpressions.  */
 
 static void
-verify_rtx_sharing (rtx orig, rtx insn)
+verify_rtx_sharing (rtx orig, rtx_insn *insn)
 {
   rtx x = orig;
   int i;
@@ -3104,13 +3139,13 @@ verify_rtx_sharing (rtx orig, rtx insn)
 /* Reset used-flags for INSN.  */
 
 static void
-reset_insn_used_flags (rtx insn)
+reset_insn_used_flags (rtx_insn *insn)
 {
   gcc_assert (INSN_P (insn));
   reset_used_flags (PATTERN (insn));
   reset_used_flags (REG_NOTES (insn));
-  if (CALL_P (insn))
-    reset_used_flags (CALL_INSN_FUNCTION_USAGE (insn));
+  if (auto call = dyn_cast<rtx_call_insn *> (insn))
+    reset_used_flags (CALL_INSN_FUNCTION_USAGE (call));
 }
 
 /* Go through all the RTL insn bodies and clear all the USED bits.  */
@@ -3124,31 +3159,31 @@ reset_all_used_flags (void)
     if (INSN_P (p))
       {
 	rtx pat = PATTERN (p);
-	if (GET_CODE (pat) != SEQUENCE)
-	  reset_insn_used_flags (p);
-	else
+	if (rtx_sequence *seq = dyn_cast<rtx_sequence *> (pat))
 	  {
 	    gcc_assert (REG_NOTES (p) == NULL);
-	    for (int i = 0; i < XVECLEN (pat, 0); i++)
+	    for (int i = 0; i < seq->len (); i++)
 	      {
-		rtx insn = XVECEXP (pat, 0, i);
+		rtx_insn *insn = seq->insn (i);
 		if (INSN_P (insn))
 		  reset_insn_used_flags (insn);
 	      }
 	  }
+	else
+	  reset_insn_used_flags (p);
       }
 }
 
 /* Verify sharing in INSN.  */
 
 static void
-verify_insn_sharing (rtx insn)
+verify_insn_sharing (rtx_insn *insn)
 {
   gcc_assert (INSN_P (insn));
   verify_rtx_sharing (PATTERN (insn), insn);
   verify_rtx_sharing (REG_NOTES (insn), insn);
-  if (CALL_P (insn))
-    verify_rtx_sharing (CALL_INSN_FUNCTION_USAGE (insn), insn);
+  if (auto call = dyn_cast<rtx_call_insn *> (insn))
+    verify_rtx_sharing (CALL_INSN_FUNCTION_USAGE (call), call);
 }
 
 /* Go through all the RTL insn bodies and check that there is no unexpected
@@ -3167,15 +3202,15 @@ verify_rtl_sharing (void)
     if (INSN_P (p))
       {
 	rtx pat = PATTERN (p);
-	if (GET_CODE (pat) != SEQUENCE)
-	  verify_insn_sharing (p);
-	else
-	  for (int i = 0; i < XVECLEN (pat, 0); i++)
+	if (rtx_sequence *seq = dyn_cast<rtx_sequence *> (pat))
+	  for (int i = 0; i < seq->len (); i++)
 	      {
-		rtx insn = XVECEXP (pat, 0, i);
+		rtx_insn *insn = seq->insn (i);
 		if (INSN_P (insn))
 		  verify_insn_sharing (insn);
 	      }
+	else
+	  verify_insn_sharing (p);
       }
 
   reset_all_used_flags ();
@@ -3194,9 +3229,9 @@ unshare_all_rtl_in_chain (rtx_insn *insn)
       {
 	PATTERN (insn) = copy_rtx_if_shared (PATTERN (insn));
 	REG_NOTES (insn) = copy_rtx_if_shared (REG_NOTES (insn));
-	if (CALL_P (insn))
-	  CALL_INSN_FUNCTION_USAGE (insn)
-	    = copy_rtx_if_shared (CALL_INSN_FUNCTION_USAGE (insn));
+	if (auto call = dyn_cast<rtx_call_insn *> (insn))
+	  CALL_INSN_FUNCTION_USAGE (call)
+	    = copy_rtx_if_shared (CALL_INSN_FUNCTION_USAGE (call));
       }
 }
 
@@ -3522,12 +3557,26 @@ get_first_nonnote_insn (void)
 	  continue;
       else
 	{
+	  rtx_sequence *seq;
 	  if (NONJUMP_INSN_P (insn)
-	      && GET_CODE (PATTERN (insn)) == SEQUENCE)
-	    insn = as_a <rtx_sequence *> (PATTERN (insn))->insn (0);
+	      && (seq = dyn_cast<rtx_sequence *> (PATTERN (insn))))
+	    insn = seq->insn (0);
 	}
     }
 
+  return insn;
+}
+
+/* Return the first nonnote, nondebug insn emitted in current sequence or
+   current function.  This routine follows get_first_nonnote_insn into a
+   leading SEQUENCE.  */
+
+rtx_insn *
+get_first_nonnote_nondebug_insn (void)
+{
+  rtx_insn *insn = get_first_nonnote_insn ();
+  while (insn && (NOTE_P (insn) || DEBUG_INSN_P (insn)))
+    insn = next_insn (insn);
   return insn;
 }
 
@@ -3587,9 +3636,9 @@ next_insn (rtx_insn *insn)
   if (insn)
     {
       insn = NEXT_INSN (insn);
-      if (insn && NONJUMP_INSN_P (insn)
-	  && GET_CODE (PATTERN (insn)) == SEQUENCE)
-	insn = as_a <rtx_sequence *> (PATTERN (insn))->insn (0);
+      if (insn && NONJUMP_INSN_P (insn))
+	if (rtx_sequence *seq = dyn_cast <rtx_sequence *> (PATTERN (insn)))
+	  insn = seq->insn (0);
     }
 
   return insn;
@@ -3797,10 +3846,8 @@ prev_real_insn (rtx_insn *insn)
    SEQUENCEs.  */
 
 rtx_insn *
-next_real_nondebug_insn (rtx uncast_insn)
+next_real_nondebug_insn (rtx_insn *insn)
 {
-  rtx_insn *insn = safe_as_a <rtx_insn *> (uncast_insn);
-
   while (insn)
     {
       insn = NEXT_INSN (insn);
@@ -4004,7 +4051,7 @@ try_split (rtx pat, rtx_insn *trial, int last)
       if (JUMP_P (insn))
 	{
 	  if (JUMP_P (trial))
-	    CROSSING_JUMP_P (insn) = CROSSING_JUMP_P (trial);
+	    set_crossing_jump (insn, CROSSING_JUMP_P (trial));
 	  mark_jump_label (PATTERN (insn), insn, 0);
 	  njumps++;
 	  if (probability.initialized_p ()
@@ -4023,23 +4070,23 @@ try_split (rtx pat, rtx_insn *trial, int last)
 
   /* If we are splitting a CALL_INSN, look for the CALL_INSN
      in SEQ and copy any additional information across.  */
-  if (CALL_P (trial))
+  if (auto call_trial = dyn_cast<rtx_call_insn *> (trial))
     {
       for (insn = insn_last; insn ; insn = PREV_INSN (insn))
-	if (CALL_P (insn))
+	if (auto call = dyn_cast<rtx_call_insn *> (insn))
 	  {
 	    gcc_assert (call_insn == NULL_RTX);
 	    call_insn = insn;
 
 	    /* Add the old CALL_INSN_FUNCTION_USAGE to whatever the
 	       target may have explicitly specified.  */
-	    rtx *p = &CALL_INSN_FUNCTION_USAGE (insn);
+	    rtx *p = &CALL_INSN_FUNCTION_USAGE (call);
 	    while (*p)
 	      p = &XEXP (*p, 1);
-	    *p = CALL_INSN_FUNCTION_USAGE (trial);
+	    *p = CALL_INSN_FUNCTION_USAGE (call_trial);
 
 	    /* Preserve the ABI information from the original call.  */
-	    CALL_INSN_ABI_ID (insn) = CALL_INSN_ABI_ID (trial);
+	    CALL_INSN_ABI_ID (call) = CALL_INSN_ABI_ID (call_trial);
 
 	    /* If the old call was a sibling call, the new one must
 	       be too.  */
@@ -4123,7 +4170,7 @@ try_split (rtx pat, rtx_insn *trial, int last)
   before = PREV_INSN (trial);
   after = NEXT_INSN (trial);
 
-  emit_insn_after_setloc (seq, trial, INSN_LOCATION (trial));
+  emit_insn_after_setloc (seq, trial, trial->location ());
 
   delete_insn (trial);
 
@@ -4152,12 +4199,14 @@ make_insn_raw (rtx pattern)
   rtx_insn *insn;
 
   insn = as_a <rtx_insn *> (rtx_alloc (INSN));
+  SET_NEXT_INSN (insn) = nullptr;
+  SET_PREV_INSN (insn) = nullptr;
 
   INSN_UID (insn) = cur_insn_uid++;
   PATTERN (insn) = pattern;
   INSN_CODE (insn) = -1;
   REG_NOTES (insn) = NULL;
-  INSN_LOCATION (insn) = curr_insn_location ();
+  insn->set_location (curr_insn_location ());
   BLOCK_FOR_INSN (insn) = NULL;
 
 #ifdef ENABLE_RTL_CHECKING
@@ -4183,6 +4232,8 @@ make_debug_insn_raw (rtx pattern)
   rtx_debug_insn *insn;
 
   insn = as_a <rtx_debug_insn *> (rtx_alloc (DEBUG_INSN));
+  SET_NEXT_INSN (insn) = nullptr;
+  SET_PREV_INSN (insn) = nullptr;
   INSN_UID (insn) = cur_debug_insn_uid++;
   if (cur_debug_insn_uid > param_min_nondebug_insn_uid)
     INSN_UID (insn) = cur_insn_uid++;
@@ -4190,7 +4241,7 @@ make_debug_insn_raw (rtx pattern)
   PATTERN (insn) = pattern;
   INSN_CODE (insn) = -1;
   REG_NOTES (insn) = NULL;
-  INSN_LOCATION (insn) = curr_insn_location ();
+  insn->set_location (curr_insn_location ());
   BLOCK_FOR_INSN (insn) = NULL;
 
   return insn;
@@ -4198,19 +4249,21 @@ make_debug_insn_raw (rtx pattern)
 
 /* Like `make_insn_raw' but make a JUMP_INSN instead of an insn.  */
 
-static rtx_insn *
+rtx_insn *
 make_jump_insn_raw (rtx pattern)
 {
   rtx_jump_insn *insn;
 
   insn = as_a <rtx_jump_insn *> (rtx_alloc (JUMP_INSN));
+  SET_NEXT_INSN (insn) = nullptr;
+  SET_PREV_INSN (insn) = nullptr;
   INSN_UID (insn) = cur_insn_uid++;
 
   PATTERN (insn) = pattern;
   INSN_CODE (insn) = -1;
   REG_NOTES (insn) = NULL;
   JUMP_LABEL (insn) = NULL;
-  INSN_LOCATION (insn) = curr_insn_location ();
+  insn->set_location (curr_insn_location ());
   BLOCK_FOR_INSN (insn) = NULL;
 
   return insn;
@@ -4218,12 +4271,14 @@ make_jump_insn_raw (rtx pattern)
 
 /* Like `make_insn_raw' but make a CALL_INSN instead of an insn.  */
 
-static rtx_insn *
+rtx_insn *
 make_call_insn_raw (rtx pattern)
 {
   rtx_call_insn *insn;
 
   insn = as_a <rtx_call_insn *> (rtx_alloc (CALL_INSN));
+  SET_NEXT_INSN (insn) = nullptr;
+  SET_PREV_INSN (insn) = nullptr;
   INSN_UID (insn) = cur_insn_uid++;
 
   PATTERN (insn) = pattern;
@@ -4231,7 +4286,7 @@ make_call_insn_raw (rtx pattern)
   REG_NOTES (insn) = NULL;
   CALL_INSN_FUNCTION_USAGE (insn) = NULL;
   CALL_INSN_ABI_ID (insn) = 0;
-  INSN_LOCATION (insn) = curr_insn_location ();
+  insn->set_location (curr_insn_location ());
   BLOCK_FOR_INSN (insn) = NULL;
 
   return insn;
@@ -4267,28 +4322,27 @@ link_insn_into_chain (rtx_insn *insn, rtx_insn *prev, rtx_insn *next)
   if (prev != NULL)
     {
       SET_NEXT_INSN (prev) = insn;
-      if (NONJUMP_INSN_P (prev) && GET_CODE (PATTERN (prev)) == SEQUENCE)
-	{
-	  rtx_sequence *sequence = as_a <rtx_sequence *> (PATTERN (prev));
+      if (NONJUMP_INSN_P (prev))
+	if (rtx_sequence *sequence
+	    = dyn_cast <rtx_sequence *> (PATTERN (prev)))
 	  SET_NEXT_INSN (sequence->insn (sequence->len () - 1)) = insn;
-	}
     }
   if (next != NULL)
     {
       SET_PREV_INSN (next) = insn;
-      if (NONJUMP_INSN_P (next) && GET_CODE (PATTERN (next)) == SEQUENCE)
-	{
-	  rtx_sequence *sequence = as_a <rtx_sequence *> (PATTERN (next));
+      if (NONJUMP_INSN_P (next))
+	if (rtx_sequence *sequence
+	    = dyn_cast <rtx_sequence *> (PATTERN (next)))
 	  SET_PREV_INSN (sequence->insn (0)) = insn;
-	}
     }
 
-  if (NONJUMP_INSN_P (insn) && GET_CODE (PATTERN (insn)) == SEQUENCE)
-    {
-      rtx_sequence *sequence = as_a <rtx_sequence *> (PATTERN (insn));
-      SET_PREV_INSN (sequence->insn (0)) = prev;
-      SET_NEXT_INSN (sequence->insn (sequence->len () - 1)) = next;
-    }
+  if (NONJUMP_INSN_P (insn))
+    if (rtx_sequence *sequence
+	= dyn_cast <rtx_sequence *> (PATTERN (insn)))
+      {
+	SET_PREV_INSN (sequence->insn (0)) = prev;
+	SET_NEXT_INSN (sequence->insn (sequence->len () - 1)) = next;
+      }
 }
 
 /* Add INSN to the end of the doubly-linked list.
@@ -4452,11 +4506,10 @@ remove_insn (rtx_insn *insn)
   if (prev)
     {
       SET_NEXT_INSN (prev) = next;
-      if (NONJUMP_INSN_P (prev) && GET_CODE (PATTERN (prev)) == SEQUENCE)
-	{
-	  rtx_sequence *sequence = as_a <rtx_sequence *> (PATTERN (prev));
+      if (NONJUMP_INSN_P (prev))
+	if (rtx_sequence *sequence
+	    = dyn_cast <rtx_sequence *> (PATTERN (prev)))
 	  SET_NEXT_INSN (sequence->insn (sequence->len () - 1)) = next;
-	}
     }
   else
     {
@@ -4475,11 +4528,10 @@ remove_insn (rtx_insn *insn)
   if (next)
     {
       SET_PREV_INSN (next) = prev;
-      if (NONJUMP_INSN_P (next) && GET_CODE (PATTERN (next)) == SEQUENCE)
-	{
-	  rtx_sequence *sequence = as_a <rtx_sequence *> (PATTERN (next));
+      if (NONJUMP_INSN_P (next))
+	if (rtx_sequence *sequence
+	    = dyn_cast <rtx_sequence *> (PATTERN (next)))
 	  SET_PREV_INSN (sequence->insn (0)) = prev;
-	}
     }
   else
     {
@@ -4514,7 +4566,7 @@ remove_insn (rtx_insn *insn)
 /* Append CALL_FUSAGE to the CALL_INSN_FUNCTION_USAGE for CALL_INSN.  */
 
 void
-add_function_usage_to (rtx call_insn, rtx call_fusage)
+add_function_usage_to (rtx_insn *call_insn, rtx call_fusage)
 {
   gcc_assert (call_insn && CALL_P (call_insn));
 
@@ -4982,8 +5034,8 @@ emit_pattern_after_setloc (rtx pattern, rtx_insn *after, location_t loc,
     {
       if (active_insn_p (after)
 	  && !JUMP_TABLE_DATA_P (after) /* FIXME */
-	  && !INSN_LOCATION (after))
-	INSN_LOCATION (after) = loc;
+	  && !after->location ())
+	after->set_location (loc);
       if (after == last)
 	break;
       after = NEXT_INSN (after);
@@ -5006,7 +5058,7 @@ emit_pattern_after (rtx pattern, rtx_insn *after, bool skip_debug_insns,
       prev = PREV_INSN (prev);
 
   if (INSN_P (prev))
-    return emit_pattern_after_setloc (pattern, after, INSN_LOCATION (prev),
+    return emit_pattern_after_setloc (pattern, after, prev->location (),
 				      make_raw);
   else
     return emit_pattern_after_noloc (pattern, after, NULL, make_raw);
@@ -5095,8 +5147,8 @@ emit_pattern_before_setloc (rtx pattern, rtx_insn *before, location_t loc,
     {
       if (active_insn_p (first)
 	  && !JUMP_TABLE_DATA_P (first) /* FIXME */
-	  && !INSN_LOCATION (first))
-	INSN_LOCATION (first) = loc;
+	  && !first->location ())
+	first->set_location (loc);
       if (first == last)
 	break;
       first = NEXT_INSN (first);
@@ -5120,7 +5172,7 @@ emit_pattern_before (rtx pattern, rtx_insn *before, bool skip_debug_insns,
       next = PREV_INSN (next);
 
   if (INSN_P (next))
-    return emit_pattern_before_setloc (pattern, before, INSN_LOCATION (next),
+    return emit_pattern_before_setloc (pattern, before, next->location (),
 				       insnp, make_raw);
   else
     return emit_pattern_before_noloc (pattern, before,
@@ -5517,7 +5569,7 @@ gen_use (rtx x)
    have no meaning for INSN.  */
 
 rtx
-set_for_reg_notes (rtx insn)
+set_for_reg_notes (rtx_insn *insn)
 {
   rtx pat, reg;
 
@@ -5556,7 +5608,7 @@ set_for_reg_notes (rtx insn)
    note of this type already exists, remove it first.  */
 
 rtx
-set_unique_reg_note (rtx insn, enum reg_note kind, rtx datum)
+set_unique_reg_note (rtx_insn *insn, enum reg_note kind, rtx datum)
 {
   rtx note = find_reg_note (insn, kind, NULL_RTX);
 
@@ -5598,7 +5650,7 @@ set_unique_reg_note (rtx insn, enum reg_note kind, rtx datum)
     {
     case REG_EQUAL:
     case REG_EQUIV:
-      df_notes_rescan (as_a <rtx_insn *> (insn));
+      df_notes_rescan (insn);
       break;
     default:
       break;
@@ -5609,7 +5661,7 @@ set_unique_reg_note (rtx insn, enum reg_note kind, rtx datum)
 
 /* Like set_unique_reg_note, but don't do anything unless INSN sets DST.  */
 rtx
-set_dst_reg_note (rtx insn, enum reg_note kind, rtx datum, rtx dst)
+set_dst_reg_note (rtx_insn *insn, enum reg_note kind, rtx datum, rtx dst)
 {
   rtx set = set_for_reg_notes (insn);
 
@@ -6620,7 +6672,7 @@ emit_copy_of_insn_after (rtx_insn *insn, rtx_insn *after)
 
     case JUMP_INSN:
       new_rtx = emit_jump_insn_after (copy_insn (PATTERN (insn)), after);
-      CROSSING_JUMP_P (new_rtx) = CROSSING_JUMP_P (insn);
+      set_crossing_jump (new_rtx, CROSSING_JUMP_P (insn));
       break;
 
     case DEBUG_INSN:
@@ -6648,7 +6700,7 @@ emit_copy_of_insn_after (rtx_insn *insn, rtx_insn *after)
   if (NONDEBUG_INSN_P (insn))
     mark_jump_label (PATTERN (new_rtx), new_rtx, 0);
 
-  INSN_LOCATION (new_rtx) = INSN_LOCATION (insn);
+  new_rtx->set_location (insn->location ());
 
   /* If the old insn is frame related, then so is the new one.  This is
      primarily needed for IA-64 unwind info which marks epilogue insns,
@@ -6730,7 +6782,7 @@ set_insn_locations (rtx_insn *insn, location_t loc)
   while (insn)
     {
       if (INSN_P (insn))
-	INSN_LOCATION (insn) = loc;
+	insn->set_location (loc);
       insn = NEXT_INSN (insn);
     }
 }
@@ -6739,28 +6791,28 @@ set_insn_locations (rtx_insn *insn, location_t loc)
 tree
 insn_scope (const rtx_insn *insn)
 {
-  return LOCATION_BLOCK (INSN_LOCATION (insn));
+  return LOCATION_BLOCK (insn->location ());
 }
 
 /* Return line number of the statement that produced this insn.  */
 int
 insn_line (const rtx_insn *insn)
 {
-  return LOCATION_LINE (INSN_LOCATION (insn));
+  return LOCATION_LINE (insn->location ());
 }
 
 /* Return source file of the statement that produced this insn.  */
 const char *
 insn_file (const rtx_insn *insn)
 {
-  return LOCATION_FILE (INSN_LOCATION (insn));
+  return LOCATION_FILE (insn->location ());
 }
 
 /* Return expanded location of the statement that produced this insn.  */
 expanded_location
 insn_location (const rtx_insn *insn)
 {
-  return expand_location (INSN_LOCATION (insn));
+  return expand_location (insn->location ());
 }
 
 /* Return true if memory model MODEL requires a pre-operation (release-style)

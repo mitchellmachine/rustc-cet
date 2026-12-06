@@ -35,8 +35,11 @@ static inline bool
 is_gimple_logical_p (const gimple *gs)
 {
   // Look for boolean and/or condition.
-  if (is_gimple_assign (gs))
-    switch (gimple_expr_code (gs))
+  auto stmt = dyn_cast<const gassign *> (gs);
+  if (!stmt)
+	  return false;
+
+    switch (gimple_expr_code (stmt))
       {
 	case TRUTH_AND_EXPR:
 	case TRUTH_OR_EXPR:
@@ -45,7 +48,7 @@ is_gimple_logical_p (const gimple *gs)
 	case BIT_AND_EXPR:
 	case BIT_IOR_EXPR:
 	  // Bitwise operations on single bits are logical too.
-	  if (types_compatible_p (TREE_TYPE (gimple_assign_rhs1 (gs)),
+	  if (types_compatible_p (TREE_TYPE (gimple_assign_rhs1 (stmt)),
 				  boolean_type_node))
 	    return true;
 	  break;
@@ -1105,11 +1108,16 @@ gori_compute::refine_using_relation (tree op1, vrange &op1_range,
 				 op1_def_p ? op1_range : op2_range,
 				 other_op, relation_trio::lhs_op1 (k)))
 	return false;
+      // Note: K arrives as an op1/op2 relation, and because of
+      // the definition chain requirement here, it is also an LHS relation on the
+      // defining statement, which is how it is passed to the range operators below.
       if (op1_def_p)
 	{
 	  change |= op2_range.intersect (new_result);
-	  // Recalculate op2.
-	  if (op_handler.fold_range (new_result, type, op2_range, other_op))
+	  // Recalculate the LHS passing the lhs-op1 relation so that
+	  // operator_plus::fold_range can tighten the no-overflow range.
+	  if (op_handler.fold_range (new_result, type, op2_range, other_op,
+				     relation_trio::lhs_op1 (k)))
 	    {
 	      change |= op1_range.intersect (new_result);
 	    }
@@ -1117,8 +1125,9 @@ gori_compute::refine_using_relation (tree op1, vrange &op1_range,
       else
 	{
 	  change |= op1_range.intersect (new_result);
-	  // Recalculate op1.
-	  if (op_handler.fold_range (new_result, type, op1_range, other_op))
+	  // Recalculate the LHS passing the lhs-op1 relation.
+	  if (op_handler.fold_range (new_result, type, op1_range, other_op,
+				     relation_trio::lhs_op1 (k)))
 	    {
 	      change |= op2_range.intersect (new_result);
 	    }
@@ -1137,11 +1146,15 @@ gori_compute::refine_using_relation (tree op1, vrange &op1_range,
 				 op1_def_p ? op1_range : op2_range,
 				 other_op, relation_trio::lhs_op2 (k)))
 	return false;
+      // Note: K arrives as an op1/op2 relation, and because of
+      // the definition chain requirement here, it is also an LHS relation on the
+      // defining statement, which is how it is passed to the range operators below.
       if (op1_def_p)
 	{
 	  change |= op2_range.intersect (new_result);
-	  // Recalculate op1.
-	  if (op_handler.fold_range (new_result, type, other_op, op2_range))
+	  // Recalculate the LHS passing the lhs-op2 relation.
+	  if (op_handler.fold_range (new_result, type, other_op, op2_range,
+				     relation_trio::lhs_op2 (k)))
 	    {
 	      change |= op1_range.intersect (new_result);
 	    }
@@ -1149,8 +1162,9 @@ gori_compute::refine_using_relation (tree op1, vrange &op1_range,
       else
 	{
 	  change |= op1_range.intersect (new_result);
-	  // Recalculate op2.
-	  if (op_handler.fold_range (new_result, type, other_op, op1_range))
+	  // Recalculate the LHS passing the lhs-op2 relation.
+	  if (op_handler.fold_range (new_result, type, other_op, op1_range,
+				     relation_trio::lhs_op2 (k)))
 	    {
 	      change |= op2_range.intersect (new_result);
 	    }
@@ -1173,6 +1187,7 @@ gori_compute::compute_operand1_range (vrange &r,
   tree op1 = handler.operand1 ();
   tree op2 = handler.operand2 ();
   tree lhs_name = gimple_get_lhs (stmt);
+  bool relation_change = false;
 
   relation_trio trio;
   if (rel)
@@ -1191,7 +1206,8 @@ gori_compute::compute_operand1_range (vrange &r,
 
       relation_kind op_op = trio.op1_op2 ();
       if (op_op != VREL_VARYING)
-	refine_using_relation (op1, op1_range, op2, op2_range, src, op_op);
+	relation_change = refine_using_relation (op1, op1_range, op2,
+						 op2_range, src, op_op);
 
       // If op1 == op2, create a new trio for just this call.
       if (op1 == op2 && gimple_range_ssa_p (op1))
@@ -1234,9 +1250,10 @@ gori_compute::compute_operand1_range (vrange &r,
     }
 
   r.intersect (op1_range);
+  bool changed = relation_change || r.undefined_p () || r != op1_range;
   if (idx)
-    tracer.trailer (idx, "produces ", true, op1, r);
-  return true;
+    tracer.trailer (idx, "produces ", changed, op1, r);
+  return changed;
 }
 
 
@@ -1254,6 +1271,7 @@ gori_compute::compute_operand2_range (vrange &r,
   tree op1 = handler.operand1 ();
   tree op2 = handler.operand2 ();
   tree lhs_name = gimple_get_lhs (stmt);
+  bool relation_change = false;
 
   value_range op1_range (TREE_TYPE (op1));
   value_range op2_range (TREE_TYPE (op2));
@@ -1267,7 +1285,8 @@ gori_compute::compute_operand2_range (vrange &r,
   relation_kind op_op = trio.op1_op2 ();
 
   if (op_op != VREL_VARYING)
-    refine_using_relation (op1, op1_range, op2, op2_range, src, op_op);
+    relation_change = refine_using_relation (op1, op1_range, op2,
+					     op2_range, src, op_op);
 
   // If op1 == op2, create a new trio for this stmt.
   if (op1 == op2 && gimple_range_ssa_p (op1))
@@ -1302,9 +1321,10 @@ gori_compute::compute_operand2_range (vrange &r,
     }
   // Intersect the calculated result with the known result and return if done.
   r.intersect (op2_range);
+  bool changed = relation_change || r.undefined_p () || r != op2_range;
   if (idx)
-    tracer.trailer (idx, " produces ", true, op2, r);
-  return true;
+    tracer.trailer (idx, " produces ", changed, op2, r);
+  return changed;
 }
 
 // Calculate a range for NAME from both operand positions of S
@@ -1425,6 +1445,7 @@ gori_compute::has_edge_range_p (tree name, edge e)
 bool
 gori_compute::edge_range_p (vrange &r, edge e, tree name, range_query &q)
 {
+  static bool recomputing = false;
   unsigned idx;
 
   if ((e->flags & m_not_executable_flag))
@@ -1471,8 +1492,9 @@ gori_compute::edge_range_p (vrange &r, edge e, tree name, range_query &q)
       return res;
     }
   // If NAME isn't exported, check if it can be recomputed.
-  else if (may_recompute_p (name, e))
+  else if (!recomputing && may_recompute_p (name, e))
     {
+      recomputing = true;
       gimple *def_stmt = SSA_NAME_DEF_STMT (name);
 
       if ((idx = tracer.header ("recomputation")))
@@ -1485,6 +1507,7 @@ gori_compute::edge_range_p (vrange &r, edge e, tree name, range_query &q)
       fold_range (r, def_stmt, e, &q);
       if (idx)
 	tracer.trailer (idx, "recomputation", true, name, r);
+      recomputing = false;
       return true;
     }
   return false;

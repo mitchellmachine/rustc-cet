@@ -1410,8 +1410,7 @@ AllocaInst *CacheUtility::createCacheForScope(LimitContext ctx, Type *T,
 
       storeInto = v.CreateLoad(types[i + 1], storeInto);
       cast<LoadInst>(storeInto)->setAlignment(Align(alignSize));
-      storeInto = v.CreateGEP(types[i], storeInto, idx);
-      cast<GetElementPtrInst>(storeInto)->setIsInBounds(true);
+      storeInto = v.CreateInBoundsGEP(types[i], storeInto, idx);
     }
   }
   return alloc;
@@ -1633,6 +1632,31 @@ CacheUtility::SubLimitType CacheUtility::getSubLimits(bool inForwardPass,
         }
       }
 
+      bool canSkipLoop = false;
+      if (allocationPreheaders[i] != contexts[i].preheader) {
+        for (int k = i; (unsigned)(k + 1) < contexts.size() &&
+                        allocationPreheaders[k] != contexts[k].preheader;
+             ++k) {
+          BasicBlock *cur = contexts[k].preheader;
+          while (cur != contexts[k + 1].header) {
+            if (cur->getTerminator()->getNumSuccessors() != 1) {
+              canSkipLoop = true;
+              break;
+            }
+            cur = cur->getSinglePredecessor();
+            if (!cur) {
+              canSkipLoop = true;
+              break;
+            }
+          }
+          if (cur && cur->getTerminator()->getNumSuccessors() != 1) {
+            canSkipLoop = true;
+          }
+          if (canSkipLoop)
+            break;
+        }
+      }
+
       // We now need to compute the actual limit as opposed to the limit
       // minus one.
       if (inForwardPass) {
@@ -1644,9 +1668,14 @@ CacheUtility::SubLimitType CacheUtility::getSubLimits(bool inForwardPass,
         if (found != map.end() && found->second != nullptr) {
           limits[i] = found->second;
         } else {
-          limits[i] = map[allocationPreheaders[i]] =
-              allocationBuilder.CreateNSWAdd(
-                  limitMinus1, ConstantInt::get(limitMinus1->getType(), 1));
+          Value *add = allocationBuilder.CreateNSWAdd(
+              limitMinus1, ConstantInt::get(limitMinus1->getType(), 1));
+          if (canSkipLoop) {
+            auto zero = ConstantInt::get(limitMinus1->getType(), 0);
+            add = allocationBuilder.CreateSelect(
+                allocationBuilder.CreateICmpSLT(add, zero), zero, add);
+          }
+          limits[i] = map[allocationPreheaders[i]] = add;
         }
       } else {
         Value *lim = unwrapM(limitMinus1, *RB, reverseMap,
@@ -1657,7 +1686,12 @@ CacheUtility::SubLimitType CacheUtility::getSubLimits(bool inForwardPass,
           llvm::errs() << *limitMinus1 << "\n";
         }
         assert(lim);
-        limits[i] = RB->CreateNSWAdd(lim, ConstantInt::get(lim->getType(), 1));
+        Value *add = RB->CreateNSWAdd(lim, ConstantInt::get(lim->getType(), 1));
+        if (canSkipLoop) {
+          auto zero = ConstantInt::get(lim->getType(), 0);
+          add = RB->CreateSelect(RB->CreateICmpSLT(add, zero), zero, add);
+        }
+        limits[i] = add;
       }
     }
   }
@@ -1945,8 +1979,7 @@ Value *CacheUtility::getCachePointer(llvm::Type *T, bool inForwardPass,
         assert(es);
         idx = BuilderM.CreateMul(idx, es, "", /*NUW*/ true, /*NSW*/ true);
       }
-      next = BuilderM.CreateGEP(types[i], next, idx);
-      cast<GetElementPtrInst>(next)->setIsInBounds(true);
+      next = BuilderM.CreateInBoundsGEP(types[i], next, idx);
       if (storeInInstructionsMap && isa<AllocaInst>(cache))
         scopeInstructions[cast<AllocaInst>(cache)].push_back(
             cast<Instruction>(next));
@@ -1997,8 +2030,7 @@ Value *CacheUtility::lookupValueFromCache(
 
   // Optionally apply the additional offset
   if (extraOffset) {
-    cptr = BuilderM.CreateGEP(T, cptr, extraOffset);
-    cast<GetElementPtrInst>(cptr)->setIsInBounds(true);
+    cptr = BuilderM.CreateInBoundsGEP(T, cptr, extraOffset);
   }
 
   Value *result = loadFromCachePointer(T, BuilderM, cptr, cache);

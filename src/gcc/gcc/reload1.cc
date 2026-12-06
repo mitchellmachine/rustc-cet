@@ -926,7 +926,7 @@ reload (rtx_insn *first, int global)
 	if (reg_renumber[i] < 0 && reg_equiv_memory_loc (i))
 	  {
 	    rtx x = eliminate_regs (reg_equiv_memory_loc (i), VOIDmode,
-				    NULL_RTX);
+				    nullptr);
 
 	    if (strict_memory_address_addr_space_p
 		  (GET_MODE (regno_reg_rtx[i]), XEXP (x, 0),
@@ -1179,9 +1179,9 @@ reload (rtx_insn *first, int global)
       {
 	rtx *pnote;
 
-	if (CALL_P (insn))
-	  replace_pseudos_in (& CALL_INSN_FUNCTION_USAGE (insn),
-			      VOIDmode, CALL_INSN_FUNCTION_USAGE (insn));
+	if (auto call = dyn_cast<rtx_call_insn *> (insn))
+	  replace_pseudos_in (& CALL_INSN_FUNCTION_USAGE (call),
+			      VOIDmode, CALL_INSN_FUNCTION_USAGE (call));
 
 	if ((GET_CODE (PATTERN (insn)) == USE
 	     /* We mark with QImode USEs introduced by reload itself.  */
@@ -2941,7 +2941,7 @@ eliminate_regs_1 (rtx x, machine_mode mem_mode, rtx insn,
 }
 
 rtx
-eliminate_regs (rtx x, machine_mode mem_mode, rtx insn)
+eliminate_regs (rtx x, machine_mode mem_mode, rtx_insn *insn)
 {
   if (reg_eliminate == NULL)
     {
@@ -3784,7 +3784,7 @@ set_initial_elim_offsets (void)
 /* Subroutine of set_initial_label_offsets called via for_each_eh_label.  */
 
 static void
-set_initial_eh_label_offset (rtx label)
+set_initial_eh_label_offset (rtx_code_label *label)
 {
   set_label_offsets (label, NULL, 1);
 }
@@ -4495,7 +4495,7 @@ reload_as_needed (int live_known)
 	    XEXP (XEXP (PATTERN (insn), 0), 0)
 	      = eliminate_regs (XEXP (XEXP (PATTERN (insn), 0), 0),
 				GET_MODE (XEXP (PATTERN (insn), 0)),
-				NULL_RTX);
+				nullptr);
 
 	  /* If we need to do register elimination processing, do so.
 	     This might delete the insn, in which case we are done.  */
@@ -4775,16 +4775,16 @@ reload_as_needed (int live_known)
       /* Don't assume a reload reg is still good after a call insn
 	 if it is a call-used reg, or if it contains a value that will
          be partially clobbered by the call.  */
-      else if (CALL_P (insn))
+      else if (auto call = dyn_cast<rtx_call_insn *> (insn))
 	{
 	  reg_reloaded_valid
-	    &= ~insn_callee_abi (insn).full_and_partial_reg_clobbers ();
+	    &= ~insn_callee_abi (call).full_and_partial_reg_clobbers ();
 
 	  /* If this is a call to a setjmp-type function, we must not
 	     reuse any reload reg contents across the call; that will
 	     just be clobbered by other uses of the register in later
 	     code, before the longjmp.  */
-	  if (find_reg_note (insn, REG_SETJMP, NULL_RTX))
+	  if (find_reg_note (call, REG_SETJMP, NULL_RTX))
 	    CLEAR_HARD_REG_SET (reg_reloaded_valid);
 	}
     }
@@ -8722,13 +8722,14 @@ delete_output_reload (rtx_insn *insn, int j, int last_reload_reg,
 	}
     }
   n_occurrences = count_occurrences (PATTERN (insn), reg, 0);
-  if (CALL_P (insn) && CALL_INSN_FUNCTION_USAGE (insn))
-    n_occurrences += count_occurrences (CALL_INSN_FUNCTION_USAGE (insn),
+  auto call = dyn_cast<rtx_call_insn *> (insn);
+  if (call && CALL_INSN_FUNCTION_USAGE (call))
+    n_occurrences += count_occurrences (CALL_INSN_FUNCTION_USAGE (call),
 					reg, 0);
   if (substed)
     n_occurrences += count_occurrences (PATTERN (insn),
 					eliminate_regs (substed, VOIDmode,
-							NULL_RTX), 0);
+							nullptr), 0);
   for (rtx i1 = reg_equiv_alt_mem_list (REGNO (reg)); i1; i1 = XEXP (i1, 1))
     {
       gcc_assert (!rtx_equal_p (XEXP (i1, 0), substed));

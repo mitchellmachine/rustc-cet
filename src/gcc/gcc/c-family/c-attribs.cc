@@ -169,6 +169,8 @@ static tree handle_signed_bool_precision_attribute (tree *, tree, tree, int,
 static tree handle_hardbool_attribute (tree *, tree, tree, int, bool *);
 static tree handle_fd_arg_attribute (tree *, tree, tree, int, bool *);
 static tree handle_flag_enum_attribute (tree *, tree, tree, int, bool *);
+static tree handle_no_implicit_truncation_attribute (tree *, tree, tree, int,
+						     bool *);
 static tree handle_null_terminated_string_arg_attribute (tree *, tree, tree, int, bool *);
 
 static tree handle_btf_decl_tag_attribute (tree *, tree, tree, int, bool *);
@@ -579,7 +581,9 @@ const struct attribute_spec c_common_gnu_attributes[] =
   { "btf_type_tag",	      1, 1, false, true, false, false,
 			      handle_btf_type_tag_attribute, NULL},
   { "btf_decl_tag",	      1, 1, true, false, false, false,
-			      handle_btf_decl_tag_attribute, NULL}
+			      handle_btf_decl_tag_attribute, NULL},
+  { "no_implicit_truncation", 0, 0, false, true, false, false,
+			      handle_no_implicit_truncation_attribute, NULL }
 };
 
 const struct scoped_attribute_specs c_common_gnu_attribute_table =
@@ -3010,13 +3014,55 @@ handle_weakref_attribute (tree *node, tree name, tree args,
   return NULL_TREE;
 }
 
+/* If ID, the STRING_CST argument of a "tls_model" attribute, names a TLS
+   access model, store that model in *KIND and return true.  Otherwise
+   return false.  */
+
+bool
+parse_tls_model (const_tree id, enum tls_model *kind)
+{
+  if (!strcmp (TREE_STRING_POINTER (id), "local-exec"))
+    *kind = TLS_MODEL_LOCAL_EXEC;
+  else if (!strcmp (TREE_STRING_POINTER (id), "initial-exec"))
+    *kind = TLS_MODEL_INITIAL_EXEC;
+  else if (!strcmp (TREE_STRING_POINTER (id), "local-dynamic"))
+    *kind = optimize ? TLS_MODEL_LOCAL_DYNAMIC : TLS_MODEL_GLOBAL_DYNAMIC;
+  else if (!strcmp (TREE_STRING_POINTER (id), "global-dynamic"))
+    *kind = TLS_MODEL_GLOBAL_DYNAMIC;
+  else
+    return false;
+
+  return true;
+}
+
+/* DECL has just become weak.  If it is a thread-local variable, the TLS
+   access model chosen for it may assume that it binds locally, which a
+   weak symbol need not, so recompute the model.  An explicit tls_model
+   attribute remains a lower bound.  */
+
+void
+weak_decl_tls_model (tree decl)
+{
+  if (!VAR_P (decl) || !DECL_THREAD_LOCAL_P (decl))
+    return;
+
+  tls_model model = decl_default_tls_model (decl);
+  tree attr = lookup_attribute ("tls_model", DECL_ATTRIBUTES (decl));
+  tls_model attr_model;
+  if (attr
+      && parse_tls_model (TREE_VALUE (TREE_VALUE (attr)), &attr_model)
+      && attr_model > model)
+    model = attr_model;
+  if (model < DECL_TLS_MODEL (decl))
+    set_decl_tls_model (decl, model);
+}
+
 /* Handle an "tls_model" attribute; arguments as in
    struct attribute_spec.handler.  */
 
 static tree
 handle_tls_model_attribute (tree *node, tree name, tree args,
-			    int ARG_UNUSED (flags),
-			    bool *ARG_UNUSED (no_add_attrs))
+			    int ARG_UNUSED (flags), bool *no_add_attrs)
 {
   tree id;
   tree decl = *node;
@@ -3042,18 +3088,11 @@ handle_tls_model_attribute (tree *node, tree name, tree args,
   if (TREE_CODE (id) != STRING_CST)
     {
       error ("%qE argument not a string", name);
+      *no_add_attrs = true;
       return NULL_TREE;
     }
 
-  if (!strcmp (TREE_STRING_POINTER (id), "local-exec"))
-    kind = TLS_MODEL_LOCAL_EXEC;
-  else if (!strcmp (TREE_STRING_POINTER (id), "initial-exec"))
-    kind = TLS_MODEL_INITIAL_EXEC;
-  else if (!strcmp (TREE_STRING_POINTER (id), "local-dynamic"))
-    kind = optimize ? TLS_MODEL_LOCAL_DYNAMIC : TLS_MODEL_GLOBAL_DYNAMIC;
-  else if (!strcmp (TREE_STRING_POINTER (id), "global-dynamic"))
-    kind = TLS_MODEL_GLOBAL_DYNAMIC;
-  else
+  if (!parse_tls_model (id, &kind))
     error ("%qE argument must be one of %qs, %qs, %qs, or %qs",
 	   name,
 	   "local-exec", "initial-exec", "local-dynamic", "global-dynamic");
@@ -3951,7 +3990,14 @@ handle_callback_only_attribute (tree *node, tree name, tree args,
     }
 
   tree decl_type = TREE_TYPE (decl);
-  if (stdarg_p (decl_type))
+  if (!prototype_p (decl_type))
+    {
+      warning_at (DECL_SOURCE_LOCATION (decl), OPT_Wattributes,
+		  "%qE attribute requires a prototype", name);
+      *no_add_attrs = true;
+      return NULL_TREE;
+    }
+  else if (stdarg_p (decl_type))
     {
       warning_at (DECL_SOURCE_LOCATION (decl), OPT_Wattributes,
 		  "%qE attribute cannot be used on variadic functions", name);
@@ -4002,7 +4048,14 @@ handle_callback_only_attribute (tree *node, tree name, tree args,
 
   tree type_args = TYPE_ARG_TYPES (cfn_pointee_type);
 
-  if (stdarg_p (cfn_pointee_type))
+  if (!prototype_p (cfn_pointee_type))
+    {
+      warning_at (DECL_SOURCE_LOCATION (decl), OPT_Wattributes,
+		  "%qE callback function must have a prototype", name);
+      *no_add_attrs = true;
+      return NULL_TREE;
+    }
+  else if (stdarg_p (cfn_pointee_type))
     {
       warning_at (DECL_SOURCE_LOCATION (decl), OPT_Wattributes,
 		  "%qE callback function cannot be variadic", name);
@@ -4584,6 +4637,36 @@ handle_null_terminated_string_arg_attribute (tree *node, tree name, tree args,
     return NULL_TREE;
 
   *no_add_attrs = true;
+  return NULL_TREE;
+}
+
+/* Handle the "no_implicit_truncation" attribute.  */
+
+static tree
+handle_no_implicit_truncation_attribute (tree *node, tree name,
+					 tree ARG_UNUSED (args),
+					 int ARG_UNUSED (flags),
+					 bool *no_add_attrs)
+{
+  if (!INTEGRAL_TYPE_P (*node))
+    {
+      warning (OPT_Wattributes, "%qE attribute ignored on non-integer type",
+	       name);
+      *no_add_attrs = true;
+    }
+  else if (TREE_CODE (*node) == ENUMERAL_TYPE)
+    {
+      warning (OPT_Wattributes, "%qE attribute ignored on enumerated type",
+	       name);
+      *no_add_attrs = true;
+    }
+  else if (c_promoting_integer_type_p (*node))
+    {
+      warning (OPT_Wattributes, "%qE attribute ignored on type that promotes",
+	       name);
+      *no_add_attrs = true;
+    }
+
   return NULL_TREE;
 }
 
@@ -6443,7 +6526,7 @@ has_attribute (location_t atloc, tree t, tree attr, tree (*convert)(tree))
 	    }
 	  else if (!strcmp ("pure", namestr))
 	    {
-	      if (expr && DECL_P (expr))
+	      if (expr && TREE_CODE (expr) == FUNCTION_DECL)
 		found_match = DECL_PURE_P (expr);
 	    }
 	  else if (!strcmp ("deprecated", namestr))

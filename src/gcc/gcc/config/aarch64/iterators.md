@@ -47,6 +47,9 @@
 ;; Iterator for all integer modes (up to 64-bit)
 (define_mode_iterator ALLI [QI HI SI DI])
 
+;; Iterator for all integer modes (up to 64-bit) duplicated
+(define_mode_iterator ALLI_2 [QI HI SI DI])
+
 ;; Iterator for all integer modes (up to 128-bit)
 (define_mode_iterator ALLI_TI [QI HI SI DI TI])
 
@@ -101,10 +104,6 @@
 ;; Advanced SIMD and scalar, 64 & 128-bit container: all Advanced SIMD
 ;; integer modes; 64-bit scalar integer mode.
 (define_mode_iterator VSDQ_I_DI [V8QI V16QI V4HI V8HI V2SI V4SI V2DI DI])
-
-;; Advanced SIMD and scalar, 64 & 128-bit container; 8 and 16-bit scalar
-;; integer modes.
-(define_mode_iterator VSDQ_I_QI_HI [VDQ_I HI QI])
 
 ;; Double vector modes.
 (define_mode_iterator VD [V8QI V4HI V4HF V2SI V2SF V4BF])
@@ -215,6 +214,13 @@
 ;; Advanced SIMD single Float modes.
 (define_mode_iterator VDQSF [V2SF V4SF])
 
+;; Advanced SIMD half and single Float modes.
+(define_mode_iterator VDQHSF [
+	(V4HF "TARGET_SIMD_F16INST")
+	(V8HF "TARGET_SIMD_F16INST")
+	V2SF V4SF
+])
+
 ;; Quad vector float modes with half/bfloat elements.
 (define_mode_iterator VQ_BHF [V8HF V8BF])
 
@@ -226,8 +232,12 @@
 				    (V2SF "TARGET_FP8DOT4")
 				    (V4SF "TARGET_FP8DOT4")])
 
-(define_mode_iterator VDQ_HSF_FMMLA [(V8HF "TARGET_F8F16MM")
-				     (V4SF "TARGET_F8F32MM")])
+;; Same, but with the appropriate conditions for FMMLA support with FP16 source.
+(define_mode_iterator VQ_HSF_F16_FMMLA [(V8HF "TARGET_F16MM")
+				       (V4SF "TARGET_F16F32MM")])
+
+(define_mode_iterator VQ_HSF_F8_FMMLA [(V8HF "TARGET_F8F16MM")
+				      (V4SF "TARGET_F8F32MM")])
 
 ;; Modes suitable to use as the return type of a vcond expression.
 (define_mode_iterator VDQF_COND [V2SF V2SI V4SF V4SI V2DF V2DI])
@@ -237,6 +247,15 @@
 
 ;; Advanced SIMD Float modes with 2 elements.
 (define_mode_iterator V2F [V2SF V2DF])
+
+;; 64-bit modes of ADDP and FADDP.
+(define_mode_iterator VD_ADDP [VD_BHSI (V4HF "TARGET_SIMD_F16INST") V2SF])
+
+;; 128-bit modes of ADDP and FADDP.
+(define_mode_iterator VQ_ADDP [VQ_I (V8HF "TARGET_SIMD_F16INST") V4SF V2DF])
+
+;; Modes of ADDP and FADDP.
+(define_mode_iterator VDQ_ADDP [VDQ_I VHSDF])
 
 ;; All Advanced SIMD modes on which we support any arithmetic operations.
 (define_mode_iterator VALL [V8QI V16QI V4HI V8HI V2SI V4SI V2DI V2SF V4SF V2DF])
@@ -436,6 +455,8 @@
 (define_mode_iterator VSTRUCT_4DNX [V4x8QI V4x4HI V4x2SI V4x4HF
 				    V4x2SF V4x4BF])
 
+(define_mode_iterator VSTRUCT_DNX [VSTRUCT_2DNX VSTRUCT_3DNX VSTRUCT_4DNX])
+
 ;; Advanced SIMD 64-bit structure modes with 64-bit elements.
 (define_mode_iterator VSTRUCT_DX [V2x1DI V2x1DF V3x1DI V3x1DF V4x1DI V4x1DF])
 
@@ -463,6 +484,8 @@
 ;; Advanced SIMD 128-bit vector structure modes.
 (define_mode_iterator VSTRUCT_Q [VSTRUCT_2Q VSTRUCT_3Q VSTRUCT_4Q])
 
+(define_mode_iterator QTBL [V16QI V2x16QI V3x16QI V4x16QI])
+
 ;; Advanced SIMD 2-vector structure modes.
 (define_mode_iterator VSTRUCT_2QD [VSTRUCT_2D VSTRUCT_2Q])
 
@@ -474,6 +497,8 @@
 
 ;; Advanced SIMD vector structure modes.
 (define_mode_iterator VSTRUCT_QD [VSTRUCT_D VSTRUCT_Q])
+(define_mode_iterator VSTRUCT_QDNX [VSTRUCT_DNX VSTRUCT_Q])
+(define_mode_iterator VSTRUCT_INTERLEAVED [(VSTRUCT_DNX "!BYTES_BIG_ENDIAN") VSTRUCT_Q])
 
 ;; Double scalar modes
 (define_mode_iterator DX [DI DF DD])
@@ -534,6 +559,9 @@
 ;; All fully-packed SVE integer vector modes.
 (define_mode_iterator SVE_FULL_I [VNx16QI VNx8HI VNx4SI VNx2DI])
 
+;; SVE_FULL_I plus the scalar modes that fit in an element.
+(define_mode_iterator SVE_FULL_I_SCALAR [SVE_FULL_I SI DI])
+
 ;; All fully-packed SVE integer and Advanced SIMD integer modes.
 (define_mode_iterator SVE_ASIMD_FULL_I [SVE_FULL_I VDQ_I])
 
@@ -587,7 +615,11 @@
 ;; Fully-packed SVE vector modes that have 16-bit float elements.
 (define_mode_iterator SVE_FULL_HF [VNx8BF VNx8HF])
 
-;; Pairs of the above.
+;; Same, but with the appropriate conditions for FMMLA support.
+(define_mode_iterator SVE_FULL_HF_FMMLA [(VNx8BF "TARGET_SVE_B16MM")
+					 (VNx8HF "TARGET_F16MM && TARGET_SVE2p2")])
+
+;; Pairs of SVE_FULL_HF.
 (define_mode_iterator SVE_FULL_HFx2 [VNx16BF VNx16HF])
 
 ;; {f16}{x1,x2}
@@ -917,7 +949,6 @@
  [
     UNSPEC_ASHIFT_SIGNED	; Used in aarch-simd.md.
     UNSPEC_ASHIFT_UNSIGNED	; Used in aarch64-simd.md.
-    UNSPEC_ABS		; Used in aarch64-simd.md.
     UNSPEC_FCVTN_FP8	; Used in aarch64-simd.md.
     UNSPEC_FCVTN2_FP8	; Used in aarch64-builtins.cc.
     UNSPEC_F1CVTL_FP8	; Used in aarch64-simd.md.
@@ -955,8 +986,6 @@
     UNSPEC_FMULX	; Used in aarch64-simd.md.
     UNSPEC_USQADD	; Used in aarch64-simd.md.
     UNSPEC_SUQADD	; Used in aarch64-simd.md.
-    UNSPEC_SSRA		; Used in aarch64-simd.md.
-    UNSPEC_USRA		; Used in aarch64-simd.md.
     UNSPEC_SRSHR	; Used in aarch64-simd.md.
     UNSPEC_URSHR	; Used in aarch64-simd.md.
     UNSPEC_SQSHLU	; Used in aarch64-simd.md.
@@ -1356,7 +1385,9 @@
     UNSPEC_PERMUTE_PRED
 
     ;; All used in aarch64-sve2.md
+    UNSPEC_ADDQP
     UNSPEC_ADDQV
+    UNSPEC_ADDSUBP
     UNSPEC_ANDQV
     UNSPEC_DUPQ
     UNSPEC_EORQV
@@ -1386,6 +1417,7 @@
     UNSPEC_ST1_TRUNCQ
     UNSPEC_ST1Q_SCATTER
     UNSPEC_STNQ
+    UNSPEC_SUBP
     UNSPEC_UMAXQV
     UNSPEC_UMINQV
     UNSPEC_UQCVT
@@ -1395,6 +1427,7 @@
     UNSPEC_ZIPQ1
     UNSPEC_ZIPQ2
     UNSPEC_SVE_LUTI
+    UNSPEC_SVE_LUTI6
 
     ;; All used in aarch64-sme.md
     UNSPEC_SME_ADD
@@ -1532,6 +1565,12 @@
 
 ;; For doubling width of an integer mode
 (define_mode_attr DWI [(QI "HI") (HI "SI") (SI "DI") (DI "TI")])
+
+;; Scalar integer modes for which SVE2 PMULLB has a non-pair form, and the
+;; element sizes of its sources and result.
+(define_mode_iterator SVE_PMULL_SCALAR [QI SI])
+(define_mode_attr Vpmull_etype [(QI "b") (SI "s")])
+(define_mode_attr Vpmull_wetype [(QI "h") (SI "d")])
 
 (define_mode_attr fcvt_change_mode [(SI "df") (DI "sf")])
 
@@ -2227,6 +2266,8 @@
 			    (VNx2SI "VNx2HI") (VNx2DI "VNx2SI")])
 (define_mode_attr Vnarrowq [(V8HI "v8qi") (V4SI "v4hi")
 			    (V2DI "v2si")
+			    (DI	  "si")	  (SI	"hi")
+			    (HI	  "qi")
 			    (VNx8HI "vnx8qi") (VNx4HI "vnx4qi")
 			    (VNx2HI "vnx2qi") (VNx4SI "vnx4hi")
 			    (VNx2SI "vnx2hi") (VNx2DI "vnx2si")])
@@ -2715,6 +2756,17 @@
 		     (V2SF "f") (V4SF  "f")
 		     (V2DF "f") (DF    "f")])
 
+;; The type of ADDP and FADDP.
+(define_mode_attr addp_type [(V8QI "neon_reduc_add") (V16QI "neon_reduc_add_q")
+			     (V4HI "neon_reduc_add") (V8HI "neon_reduc_add_q")
+			     (V2SI "neon_reduc_add") (V4SI "neon_reduc_add_q")
+			     (V2DI "neon_reduc_add_q")
+			     (V4HF "neon_fp_reduc_add_s")
+			     (V8HF "neon_fp_reduc_add_s_q")
+			     (V2SF "neon_fp_reduc_add_s")
+			     (V4SF "neon_fp_reduc_add_s_q")
+			     (V2DF "neon_fp_reduc_add_d_q")])
+
 ;; Defined to '_fp' for types whose element type is a float type.
 (define_mode_attr fp [(V8QI "")  (V16QI "")
 		      (V4HI "")  (V8HI  "")
@@ -3006,6 +3058,11 @@
 ;; ...and again in lower case.
 (define_mode_attr vec_pop_mode [(QI "v8qi") (HI "v4hi")
 				(SI "v2si") (DI "v1di")])
+
+;; Number of selectable groups in dot-product lane operands.
+(define_mode_attr dot_lane_count [(V8QI "2") (V16QI "4")
+                                 (V4HF "2") (V8HF "4")
+                                 (V4BF "2") (V8BF "4")])
 
 ;; On AArch64 the By element instruction doesn't have a 2S variant.
 ;; However because the instruction always selects a pair of values
@@ -3694,6 +3751,9 @@
 			    (pre_inc "preinc")
 			    (pre_dec "predec")])
 
+;; Prefer IOR form when expanding any_or_plus
+(define_code_attr aop_pref_ior [(ior "") (xor "*") (plus "*")])
+
 ;; -------------------------------------------------------------------
 ;; Int Iterators.
 ;; -------------------------------------------------------------------
@@ -3724,6 +3784,7 @@
 (define_int_iterator BSL_DUP [1 2])
 
 (define_int_iterator DOTPROD [UNSPEC_SDOT UNSPEC_UDOT])
+(define_int_iterator DOTPROD_FP [UNSPEC_FDOT])
 
 (define_int_iterator DOTPROD_I8MM [UNSPEC_USDOT UNSPEC_SUDOT])
 (define_int_iterator DOTPROD_US_ONLY [UNSPEC_USDOT])
@@ -3752,7 +3813,6 @@
 (define_int_iterator VQSHL [UNSPEC_SQSHL UNSPEC_UQSHL
                             UNSPEC_SQRSHL UNSPEC_UQRSHL])
 
-(define_int_iterator VSRA [UNSPEC_SSRA UNSPEC_USRA])
 
 (define_int_iterator VSLRI [UNSPEC_SSLI UNSPEC_USLI
 			      UNSPEC_SSRI UNSPEC_USRI])
@@ -4086,7 +4146,9 @@
 					     UNSPEC_UQXTNT])
 
 (define_int_iterator SVE2_INT_BINARY [UNSPEC_SQDMULH
-				      UNSPEC_SQRDMULH])
+				      UNSPEC_SQRDMULH
+				      (UNSPEC_ADDQP "TARGET_SVE2p3_OR_SME2p3")
+				      (UNSPEC_ADDSUBP "TARGET_SVE2p3_OR_SME2p3")])
 
 (define_int_iterator SVE2_INT_BINARY_LANE [UNSPEC_SQDMULH
 					   UNSPEC_SQRDMULH])
@@ -4135,6 +4197,7 @@
 (define_int_iterator SVE2_INT_BINARY_PAIR [UNSPEC_ADDP
 					   UNSPEC_SMAXP
 					   UNSPEC_SMINP
+					   (UNSPEC_SUBP "TARGET_SVE2p3_OR_SME2p3")
 					   UNSPEC_UMAXP
 					   UNSPEC_UMINP])
 
@@ -4770,7 +4833,7 @@
 (define_int_attr last_op [(UNSPEC_CLASTA "after_last")
 			  (UNSPEC_CLASTB "last")
 			  (UNSPEC_LASTA "after_last")
-			  (UNSPEC_LASTB "last")])
+			  (UNSPEC_LASTB "last_active")])
 
 ;; "s" for signed operations and "u" for unsigned ones.
 (define_int_attr su [(UNSPEC_SADDV "s")
@@ -4795,7 +4858,6 @@
 		      (UNSPEC_USQADD "us") (UNSPEC_SUQADD "su")
 		      (UNSPEC_SSLI  "s") (UNSPEC_USLI  "u")
 		      (UNSPEC_SSRI  "s") (UNSPEC_USRI  "u")
-		      (UNSPEC_USRA  "u") (UNSPEC_SSRA  "s")
 		      (UNSPEC_URSHR  "ur") (UNSPEC_SRSHR  "sr")
 		      (UNSPEC_SQSHLU "s") (UNSPEC_SQSHL   "s")
 		      (UNSPEC_UQSHL  "u")
@@ -4804,6 +4866,7 @@
 		      (UNSPEC_URSHL  "ur") (UNSPEC_SRSHL  "sr")
 		      (UNSPEC_UQRSHL  "u") (UNSPEC_SQRSHL  "s")
 		      (UNSPEC_SDOT "s") (UNSPEC_UDOT "u")
+		      (UNSPEC_FDOT "s")
 		      (UNSPEC_USDOT "us") (UNSPEC_SUDOT "su")
 		      (UNSPEC_SMATMUL "s") (UNSPEC_UMATMUL "u")
 		      (UNSPEC_USMATMUL "us")
@@ -4881,6 +4944,12 @@
 				  (UNSPEC_UCVTF "ucvtf")
 				  (UNSPEC_FCVTZS "fcvtzs")
 				  (UNSPEC_FCVTZU "fcvtzu")])
+
+(define_int_attr fcvt_fixed_suffix [(UNSPEC_FCVTZS "zs")
+				    (UNSPEC_FCVTZU "zu")])
+
+(define_int_attr fcvt_fixed_prefix [(UNSPEC_SCVTF "s")
+				    (UNSPEC_UCVTF "u")])
 
 ;; Pointer authentication mnemonic prefix.
 (define_int_attr pauth_mnem_prefix [(UNSPEC_PACIASP "pacia")
@@ -5032,6 +5101,8 @@
 			     (UNSPEC_ADCLT "adclt")
 			     (UNSPEC_ADDHNB "addhnb")
 			     (UNSPEC_ADDHNT "addhnt")
+			     (UNSPEC_ADDQP "addqp")
+			     (UNSPEC_ADDSUBP "addsubp")
 			     (UNSPEC_ADDP "addp")
 			     (UNSPEC_ANDV "andv")
 			     (UNSPEC_ASHIFTRT_WIDE "asr")
@@ -5141,6 +5212,7 @@
 			     (UNSPEC_SSUBWT "ssubwt")
 			     (UNSPEC_SUBHNB "subhnb")
 			     (UNSPEC_SUBHNT "subhnt")
+			     (UNSPEC_SUBP "subp")
 			     (UNSPEC_SUQADD "suqadd")
 			     (UNSPEC_UABAL "uabal")
 			     (UNSPEC_UABDLB "uabdlb")

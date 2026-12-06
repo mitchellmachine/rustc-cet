@@ -200,11 +200,11 @@ pub(crate) fn target_machine_factory(
 
     let code_model = to_llvm_code_model(sess.code_model());
 
-    let singlethread = sess.target.singlethread(&sess.internal_target_features);
+    let singlethread = sess.target.singlethread(&sess.rust_target_features);
 
     let triple = SmallCStr::new(&llvm_util::llvm_target(sess));
     let cpu = SmallCStr::new(llvm_util::target_cpu(sess));
-    let features = CString::new(sess.global_backend_features.join(",")).unwrap();
+    let features = CString::new(sess.backend_target_features.join(",")).unwrap();
     let abi = SmallCStr::new(sess.target.llvm_abiname.desc());
     let trap_unreachable =
         sess.opts.unstable_opts.trap_unreachable.unwrap_or(sess.target.trap_unreachable);
@@ -667,7 +667,7 @@ pub(crate) unsafe fn llvm_optimize<'ll>(
         cx: &SimpleCx<'ll>,
         old_fn: llvm::Value<'ll>,
     ) -> Option<llvm::Value<'ll>> {
-        let old_fn_ty = cx.get_type_of_global(old_fn);
+        let old_fn_ty = cx.get_type_of_function_global(old_fn);
         let old_param_types = cx.func_params_types(old_fn_ty);
         let old_param_count = old_param_types.len();
         if old_param_count == 0 {
@@ -1036,7 +1036,7 @@ pub(crate) fn codegen(
             }
         }
 
-        if config.emit_ir {
+        let llvm_ir = if config.emit_ir {
             let _timer =
                 prof.generic_activity_with_arg("LLVM_module_codegen_emit_ir", &*module.name);
             let out =
@@ -1077,9 +1077,20 @@ pub(crate) fn codegen(
             result
                 .into_result()
                 .unwrap_or_else(|()| llvm_err(dcx, LlvmError::WriteIr { path: &out }));
-        }
 
-        if config.emit_asm {
+            Some(out)
+        } else {
+            None
+        };
+
+        // Lower llvm.type.checked.load into standard loads.
+        //
+        // Rustc emits checked loads when using `-Zvirtual-function-elimination`.
+        // This flag implies fat LTO, but for non-LTO compilations (e.g. building
+        // an rlib, or when passing --emit=asm) the checked loads are not supported.
+        unsafe { llvm::LLVMRustRunFatLtoCleanup(llmod) };
+
+        let assembly = if config.emit_asm {
             let _timer =
                 prof.generic_activity_with_arg("LLVM_module_codegen_emit_asm", &*module.name);
             let path = cgcx.output_filenames.temp_path_for_cgu(OutputType::Assembly, &module.name);
@@ -1104,9 +1115,12 @@ pub(crate) fn codegen(
                 prof,
                 config.verify_llvm_ir,
             );
-        }
+            Some(path)
+        } else {
+            None
+        };
 
-        match config.emit_obj {
+        let (object, dwarf_object) = match config.emit_obj {
             EmitObj::ObjectCode(_) => {
                 let _timer =
                     prof.generic_activity_with_arg("LLVM_module_codegen_emit_obj", &*module.name);
@@ -1123,7 +1137,7 @@ pub(crate) fn codegen(
                     (_, SplitDwarfKind::Single) => None,
                     // Emit (a subset of the) DWARF into a separate dwarf object file in split
                     // mode.
-                    (_, SplitDwarfKind::Split) => Some(dwo_out.as_path()),
+                    (_, SplitDwarfKind::Split) => Some(dwo_out),
                 };
 
                 write_output_file(
@@ -1132,11 +1146,13 @@ pub(crate) fn codegen(
                     config,
                     llmod,
                     &obj_out,
-                    dwo_out,
+                    dwo_out.as_deref(),
                     llvm::FileType::ObjectFile,
                     prof,
                     config.verify_llvm_ir,
                 );
+
+                (Some(obj_out), dwo_out)
             }
 
             EmitObj::Bitcode => {
@@ -1149,34 +1165,26 @@ pub(crate) fn codegen(
                     debug!("removing_bitcode {:?}", bc_out);
                     ensure_removed(dcx, &bc_out);
                 }
+
+                (Some(obj_out), None)
             }
 
-            EmitObj::None => {}
-        }
+            EmitObj::None => (None, None),
+        };
 
         record_llvm_cgu_instructions_stats(prof, &module.name, llmod);
-    });
 
-    // `.dwo` files are only emitted if:
-    //
-    // - Object files are being emitted (i.e. bitcode only or metadata only compilations will not
-    //   produce dwarf objects, even if otherwise enabled)
-    // - Target supports Split DWARF
-    // - Split debuginfo is enabled
-    // - Split DWARF kind is `split` (i.e. debuginfo is split into `.dwo` files, not different
-    //   sections in the `.o` files).
-    let dwarf_object_emitted = matches!(config.emit_obj, EmitObj::ObjectCode(_))
-        && cgcx.target_can_use_split_dwarf
-        && cgcx.split_debuginfo != SplitDebuginfo::Off
-        && cgcx.split_dwarf_kind == SplitDwarfKind::Split;
-    module.into_compiled_module(
-        config.emit_obj != EmitObj::None,
-        dwarf_object_emitted,
-        config.emit_bc,
-        config.emit_asm,
-        config.emit_ir,
-        &cgcx.output_filenames,
-    )
+        CompiledModule {
+            name: module.name.clone(),
+            kind: module.kind,
+            object,
+            global_asm_object: None,
+            dwarf_object,
+            bytecode: config.emit_bc.then_some(bc_out),
+            assembly,
+            llvm_ir,
+        }
+    })
 }
 
 fn create_section_with_flags_asm(section_name: &str, section_flags: &str, data: &[u8]) -> Vec<u8> {

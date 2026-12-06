@@ -57,11 +57,8 @@
 
 /* Create hash-table for declare target's indirect clause on the host;
    see build-target-indirect-htab.h for details.  */
-#define USE_HASHTAB_LOOKUP_FOR_INDIRECT
-#ifdef USE_HASHTAB_LOOKUP_FOR_INDIRECT
 static void* create_target_indirect_map (size_t *, size_t,
 					 uint64_t *, uint64_t *);
-#endif
 
 /* These probably won't be in elf.h for a while.  */
 #ifndef R_AMDGPU_NONE
@@ -438,12 +435,12 @@ struct gcn_image_desc
   const unsigned global_variable_count;
 };
 
-/* Enum values corresponding to the the ELF architecture codes.
-   Only 'special' values are actually referenced in this file, but having them
-   all may aid debugging.  */
+/* Enum values corresponding to the the ELF architecture codes.  */
 
 typedef enum {
   EF_AMDGPU_MACH_UNSUPPORTED = -1,
+  /* No generic ISA; see 'GENERIC NAME' in '[...]/gcn-devices.def'.  */
+  EF_AMDGPU_MACH_AMDGCN_NONE = 0,
 #define GCN_DEVICE(name, NAME, ELF, ...) \
   EF_AMDGPU_MACH_AMDGCN_ ## NAME = ELF,
 #include "../../gcc/config/gcn/gcn-devices.def"
@@ -1009,7 +1006,8 @@ dump_hsa_agent_info (hsa_agent_t agent, void *data __attribute__((unused)))
 
   uint32_t cu_count;
   status = hsa_fns.hsa_agent_get_info_fn
-    (agent, HSA_AMD_AGENT_INFO_COMPUTE_UNIT_COUNT, &cu_count);
+    (agent,
+     (hsa_agent_info_t) HSA_AMD_AGENT_INFO_COMPUTE_UNIT_COUNT, &cu_count);
   if (status == HSA_STATUS_SUCCESS)
     GCN_DEBUG ("HSA_AMD_AGENT_INFO_COMPUTE_UNIT_COUNT: %u\n", cu_count);
   else
@@ -1195,6 +1193,18 @@ init_environment_variables (void)
 	stack_size = tmp;;
     }
 
+  /* When the stride between the stacks of consecutive threads is a multiple
+     of a large power of two, the same stack offset in every thread maps to
+     the same memory channel, which can considerably harm the performance of
+     kernels that use the stack heavily, such as vectorized reductions.  Round
+     the stack size up to an odd multiple of 4 kiB to avoid this.  */
+  if (stack_size > 0)
+    {
+      stack_size = (stack_size + 4095) & ~4095;
+      if ((stack_size & 4096) == 0)
+	stack_size += 4096;
+    }
+
   const char *lowlat = secure_getenv ("GOMP_GCN_LOWLAT_POOL");
   if (lowlat)
     lowlat_size = atoi (lowlat);
@@ -1222,7 +1232,7 @@ get_executable_symbol_name (hsa_executable_symbol_t symbol)
       return NULL;
     }
 
-  res = GOMP_PLUGIN_malloc (len + 1);
+  res = (char *) GOMP_PLUGIN_malloc (len + 1);
 
   const hsa_executable_symbol_info_t info_name
     = HSA_EXECUTABLE_SYMBOL_INFO_NAME;
@@ -1248,7 +1258,8 @@ get_cu_count (struct agent_info *agent)
 {
   uint32_t cu_count;
   hsa_status_t status = hsa_fns.hsa_agent_get_info_fn
-    (agent->id, HSA_AMD_AGENT_INFO_COMPUTE_UNIT_COUNT, &cu_count);
+    (agent->id,
+     (hsa_agent_info_t) HSA_AMD_AGENT_INFO_COMPUTE_UNIT_COUNT, &cu_count);
   if (status == HSA_STATUS_SUCCESS)
     return cu_count;
   else
@@ -1477,11 +1488,13 @@ static bool
 init_hsa_runtime_functions (void)
 {
 #define DLSYM_FN(function) \
-  hsa_fns.function##_fn = dlsym (handle, #function); \
+  hsa_fns.function##_fn \
+    = (__typeof (hsa_fns.function##_fn)) dlsym (handle, #function); \
   if (hsa_fns.function##_fn == NULL) \
     GOMP_PLUGIN_fatal ("'%s' is missing '%s'", hsa_runtime_lib, #function);
 #define DLSYM_OPT_FN(function) \
-  hsa_fns.function##_fn = dlsym (handle, #function);
+  hsa_fns.function##_fn \
+    = (__typeof (hsa_fns.function##_fn)) dlsym (handle, #function);
 
   void *handle = dlopen (hsa_runtime_lib, RTLD_LAZY);
   if (handle == NULL)
@@ -1649,9 +1662,8 @@ init_hsa_context (bool probe)
     return hsa_error ("GCN GPU devices could not be enumerated", status);
   GCN_DEBUG ("There are %i GCN GPU devices.\n", hsa_context.agent_count);
 
-  hsa_context.agents
-    = GOMP_PLUGIN_malloc_cleared (hsa_context.agent_count
-				  * sizeof (struct agent_info));
+  hsa_context.agents = (struct agent_info *) GOMP_PLUGIN_malloc_cleared
+    (hsa_context.agent_count * sizeof (struct agent_info));
   status = hsa_fns.hsa_iterate_agents_fn (assign_agent_ids, &agent_index);
   if (status != HSA_STATUS_SUCCESS)
     return hsa_error ("Scanning compute agents failed", status);
@@ -1801,8 +1813,8 @@ isa_name (int isa) {
 
 static gcn_isa
 isa_code(const char *isa) {
-#define GCN_DEVICE(name, NAME, ELF, ...) \
-  if (!strcmp (isa, #name)) return ELF;
+#define GCN_DEVICE(name, NAME, ...) \
+  if (!strcmp (isa, #name)) return EF_AMDGPU_MACH_AMDGCN_ ## NAME;
 #include "../../gcc/config/gcn/gcn-devices.def"
 
   return EF_AMDGPU_MACH_UNSUPPORTED;
@@ -1815,13 +1827,12 @@ static gcn_isa
 generic_isa_code (int isa) {
   switch(isa)
     {
-#define EF_AMDGPU_MACH_AMDGCN_NONE 0
 #define GCN_DEVICE(name, NAME, ELF, GCCISA, XNACK, SRAM, WAVE64, CUMODE, \
 		   VGPRS, CO, ARCH, GENERIC_ISA, ...) \
     case ELF: return EF_AMDGPU_MACH_AMDGCN_ ## GENERIC_ISA;
 #include "../../gcc/config/gcn/gcn-devices.def"
     }
-  return 0;
+  return EF_AMDGPU_MACH_AMDGCN_NONE;
 }
 
 /* CDNA2 devices have twice as many VGPRs compared to older devices.  */
@@ -1838,6 +1849,67 @@ max_isa_vgprs (int isa)
     default:
       GOMP_PLUGIN_fatal ("unhandled ISA in max_isa_vgprs");
     }
+}
+
+/* Occupancy parameters of a device, from gcn-devices.def.  */
+
+struct isa_occupancy
+{
+  int simds_per_cu;
+  int max_waves_per_simd;
+  int vgpr_granularity;
+  int sgprs_per_simd;		/* Zero if not shared.  */
+  int sgpr_granularity;
+};
+
+static struct isa_occupancy
+isa_occupancy (int isa)
+{
+  switch (isa)
+    {
+#define GCN_DEVICE(name, NAME, ELF, ISA, XNACK, SRAM, WAVE64, CU, VGPRS, \
+		   GEN_VER, ARCH_FAM, GEN_NAME, SIMDS, WAVES, VGPR_GRAN, \
+		   SGPRS, SGPR_GRAN, ...) \
+    case ELF: \
+      return (struct isa_occupancy) {SIMDS, WAVES, VGPR_GRAN, SGPRS, \
+				     SGPR_GRAN};
+#include "../../gcc/config/gcn/gcn-devices.def"
+    default:
+      GOMP_PLUGIN_fatal ("unhandled ISA in isa_occupancy");
+    }
+}
+
+/* Return how many wavefronts of KERNEL fit on each CU of AGENT, given its
+   register usage.  The register counts from the kernel metadata already
+   include any AVGPRs and special SGPRs.  */
+
+static int
+kernel_waves_per_cu (struct agent_info *agent, struct kernel_info *kernel)
+{
+  int isa = agent->device_isa;
+  struct isa_occupancy occ = isa_occupancy (isa);
+  int waves = occ.max_waves_per_simd;
+
+  int vgprs = kernel->description->vpgr_count;
+  if (vgprs > 0)
+    {
+      vgprs = ((vgprs + occ.vgpr_granularity - 1) / occ.vgpr_granularity
+	       * occ.vgpr_granularity);
+      if (max_isa_vgprs (isa) / vgprs < waves)
+	waves = max_isa_vgprs (isa) / vgprs;
+    }
+
+  int sgprs = kernel->description->sgpr_count;
+  if (sgprs > 0 && occ.sgprs_per_simd > 0)
+    {
+      /* Each wave is allocated one more block than it needs.  */
+      sgprs = ((sgprs + occ.sgpr_granularity - 1) / occ.sgpr_granularity
+	       * occ.sgpr_granularity + occ.sgpr_granularity);
+      if (occ.sgprs_per_simd / sgprs < waves)
+	waves = occ.sgprs_per_simd / sgprs;
+    }
+
+  return waves * occ.simds_per_cu;
 }
 
 /* }}}  */
@@ -1915,7 +1987,7 @@ allocate_session_kernargs (struct gomp_offload_session *session,
       /* Cache miss.  */
       void *ka_addr;
       hsa_status_t status = hsa_fns.hsa_memory_allocate_fn
-	(agent->kernarg_region, sizeof (struct kernargs), &ka_addr);
+	(agent->kernarg_region, kernargs_size, &ka_addr);
       if (status != HSA_STATUS_SUCCESS)
 	hsa_fatal ("Could not allocate memory for GCN kernel arguments", status);
 
@@ -1926,7 +1998,7 @@ allocate_session_kernargs (struct gomp_offload_session *session,
 	GOMP_PLUGIN_fatal ("Could not allocate cache node for kernel arguments");
     }
 
-  return session->kernarg_cache_node->allocation;
+  return (struct kernargs *) session->kernarg_cache_node->allocation;
 }
 
 void **
@@ -1979,9 +2051,9 @@ configure_ephemeral_memories (struct kernel_info *kernel,
 
   int actual_arena_size = (kernel->kind == KIND_OPENMP
 			   ? team_arena_size : 0);
-  int actual_arena_total_size = actual_arena_size * num_teams;
+  size_t actual_arena_total_size = (size_t) actual_arena_size * num_teams;
   size_t size = (actual_arena_total_size
-		 + num_teams * num_threads * stack_size);
+		 + (size_t) num_teams * num_threads * stack_size);
 
   for (item = *next_ptr; item; next_ptr = &item->next, item = item->next)
     {
@@ -2003,7 +2075,7 @@ configure_ephemeral_memories (struct kernel_info *kernel,
 	  GOMP_PLUGIN_error ("Could not lock a GCN agent program mutex");
 	  return;
 	}
-      item = malloc (sizeof (*item));
+      item = (struct ephemeral_memories_list *) malloc (sizeof (*item));
       item->size = size;
       item->next = NULL;
       *next_ptr = item;
@@ -2265,7 +2337,10 @@ console_output (struct kernel_info *kernel, struct kernargs *kernargs,
   unsigned int i;
   for (i = from; i < to; i++)
     {
+#pragma GCC diagnostic push
+#pragma GCC diagnostic warning "-Wc++-compat"
       struct printf_data *data = &kernargs->output_data.queue[i%limit];
+#pragma GCC diagnostic pop
 
       if (!data->written && !final)
 	break;
@@ -2315,7 +2390,7 @@ init_kernel_properties (struct kernel_info *kernel)
   hsa_status_t status;
   struct agent_info *agent = kernel->agent;
   hsa_executable_symbol_t kernel_symbol;
-  char *buf = alloca (strlen (kernel->name) + 4);
+  char *buf = (char *) alloca (strlen (kernel->name) + 4);
   sprintf (buf, "%s.kd", kernel->name);
   status = hsa_fns.hsa_executable_get_symbol_fn (agent->executable, NULL,
 						 buf, agent->id,
@@ -2415,16 +2490,15 @@ run_kernel (struct gomp_offload_session *session,
 	     kernel->description->vpgr_count);
 
   /* Reduce the number of threads/workers if there are insufficient
-     VGPRs available to run the kernels together.  */
-  if (kla->ndim == 3 && kernel->description->vpgr_count > 0)
+     registers available to run the kernels together.  */
+  if (kla->ndim == 3)
     {
-      int max_vgprs = max_isa_vgprs (agent->device_isa);
-      int granulated_vgprs = (kernel->description->vpgr_count + 3) & ~3;
-      int max_threads = (max_vgprs / granulated_vgprs) * 4;
+      int max_threads = kernel_waves_per_cu (agent, kernel);
       if (kla->gdims[2] > max_threads)
 	{
-	  GCN_WARNING ("Too many VGPRs required to support %d threads/workers"
-		       " per team/gang - reducing to %d threads/workers.\n",
+	  GCN_WARNING ("Too many registers required to support %d"
+		       " threads/workers per team/gang - reducing to %d"
+		       " threads/workers.\n",
 		       kla->gdims[2], max_threads);
 	  kla->gdims[2] = max_threads;
 	}
@@ -2492,7 +2566,8 @@ run_kernel (struct gomp_offload_session *session,
 					     packet->grid_size_x,
 					     kla->wdims[0]);
 
-  struct kernargs *kernargs = session->kernarg_cache_node->allocation;
+  struct kernargs *kernargs
+    = (struct kernargs *) session->kernarg_cache_node->allocation;
   packet->kernarg_address = kernargs;
 
   if (kla->ndim >= 2)
@@ -2758,8 +2833,7 @@ create_and_finalize_hsa_program (struct agent_info *agent)
     }
 
   /* Load any GCN modules.  */
-  struct module_info *module = agent->module;
-  if (module)
+  if (struct module_info *module = agent->module)
     {
       Elf64_Ehdr *image = (Elf64_Ehdr *)module->image_desc->gcn_image->image;
 
@@ -2990,7 +3064,7 @@ execute_queue_entry (struct goacc_asyncqueue *aq, int index)
 static void *
 drain_queue (void *thread_arg)
 {
-  struct goacc_asyncqueue *aq = thread_arg;
+  struct goacc_asyncqueue *aq = (struct goacc_asyncqueue *) thread_arg;
 
   if (DRAIN_QUEUE_SYNCHRONOUS_P)
     {
@@ -3007,10 +3081,22 @@ drain_queue (void *thread_arg)
 
       if (aq->queue_n > 0)
 	{
-	  pthread_mutex_unlock (&aq->mutex);
-	  execute_queue_entry (aq, aq->queue_first);
+	  int index = aq->queue_first;
 
-	  pthread_mutex_lock (&aq->mutex);
+	  /* Signal placeholders with the queue lock held, so that the signal
+	     and the dequeue appear atomic to any thread inspecting this queue.
+	     Otherwise, a thread waiting on the placeholder (and hence any host
+	     thread waiting on that thread's queue) can proceed while this queue
+	     still appears to be busy, and an acc_async_test on this queue will
+	     spuriously fail.  */
+	  bool unlock_p = aq->queue[index].type != ASYNC_PLACEHOLDER;
+
+	  if (unlock_p)
+	    pthread_mutex_unlock (&aq->mutex);
+	  execute_queue_entry (aq, index);
+	  if (unlock_p)
+	    pthread_mutex_lock (&aq->mutex);
+
 	  aq->queue_first = ((aq->queue_first + 1)
 			     % ASYNC_QUEUE_SIZE);
 	  aq->queue_n--;
@@ -3301,7 +3387,7 @@ hsa_memory_copy_wrapper (void *dst, const void *src, size_t len)
   GCN_WARNING ("Read-only data transfer bug workaround triggered for "
 	       "[%p:+%d]\n", (void *) src, (int) len);
 
-  void *src_copy = malloc (len);
+  void *src_copy = (void *) malloc (len);
   memcpy (src_copy, src, len);
   status = hsa_fns.hsa_memory_copy_fn (dst, (const void *) src_copy, len);
   free (src_copy);
@@ -3665,9 +3751,9 @@ GOMP_OFFLOAD_get_uid (int ord)
   struct agent_info *agent = get_agent_info (ord);
 
   /* HSA documentation states: maximally 21 characters including NUL.  */
-  str = GOMP_PLUGIN_malloc (21 * sizeof (char));
-  status = hsa_fns.hsa_agent_get_info_fn (agent->id, HSA_AMD_AGENT_INFO_UUID,
-					  str);
+  str = (char *) GOMP_PLUGIN_malloc (21 * sizeof (char));
+  status = hsa_fns.hsa_agent_get_info_fn
+    (agent->id, (hsa_agent_info_t) HSA_AMD_AGENT_INFO_UUID, str);
   if (status != HSA_STATUS_SUCCESS)
     {
       free (str);
@@ -3694,10 +3780,10 @@ GOMP_OFFLOAD_get_numa_node (int ord)
 
   agent->numa_node = -1;
 
-  status = hsa_fns.hsa_agent_get_info_fn (agent->id, HSA_AMD_AGENT_INFO_DOMAIN,
-					  &domain);
-  status2 = hsa_fns.hsa_agent_get_info_fn (agent->id, HSA_AMD_AGENT_INFO_BDFID,
-					   &bdfid);
+  status = hsa_fns.hsa_agent_get_info_fn
+    (agent->id, (hsa_agent_info_t) HSA_AMD_AGENT_INFO_DOMAIN, &domain);
+  status2 = hsa_fns.hsa_agent_get_info_fn
+    (agent->id, (hsa_agent_info_t) HSA_AMD_AGENT_INFO_BDFID, &bdfid);
   if (status != HSA_STATUS_SUCCESS || status2 != HSA_STATUS_SUCCESS)
     return -1;
 
@@ -3742,6 +3828,18 @@ GOMP_OFFLOAD_supported_threads_dim (int ord, int dim)
     return 1;
 
   return limit_worker_threads (__INT_MAX__);
+}
+
+/* The maximum amount of memory available in a groupprivate memory space,
+   inclusive of groupprivate variables and any groupprivate copy of an
+   instantiated dynamic groupprivate block. */
+
+size_t
+GOMP_OFFLOAD_get_gprivate_limit (int ord, omp_access_t access)
+{
+  if (access != omp_access_cgroup)
+    return 0;
+  return 0;  /* FIXME. dyn_groupprivate unsupported, but otherwise supported. */
 }
 
 /* Return the specific capabilities the HSA accelerator have.  */
@@ -3860,7 +3958,7 @@ GOMP_OFFLOAD_get_dev_caps (int n)
 
 /* Identify as GCN accelerator.  */
 
-int
+enum offload_target_type
 GOMP_OFFLOAD_get_type (void)
 {
   return OFFLOAD_TARGET_TYPE_GCN;
@@ -4054,8 +4152,8 @@ GOMP_OFFLOAD_load_image (int ord, unsigned version, const void *target_data,
   GCN_DEBUG ("Encountered %d indirect functions in an image\n", ind_func_count);
   GCN_DEBUG ("Encountered %u global variables in an image\n", var_count);
   GCN_DEBUG ("Expect %d other variables in an image\n", other_count);
-  pair = GOMP_PLUGIN_malloc ((kernel_count + var_count + other_count - 2)
-			     * sizeof (struct addr_pair));
+  pair = (struct addr_pair *) GOMP_PLUGIN_malloc
+    ((kernel_count + var_count + other_count - 2) * sizeof (struct addr_pair));
   *target_table = pair;
   module = (struct module_info *)
     GOMP_PLUGIN_malloc_cleared (sizeof (struct module_info)
@@ -4167,13 +4265,11 @@ GOMP_OFFLOAD_load_image (int ord, unsigned version, const void *target_data,
 
       hsa_executable_symbol_t symbol;
       bool host_init_htab = true;
-      #ifdef USE_HASHTAB_LOOKUP_FOR_INDIRECT
       status
 	= hsa_fns.hsa_executable_get_symbol_fn (agent->executable, NULL,
 						XSTRING (GOMP_INDIRECT_ADDR_HMAP),
 						agent->id, 0, &symbol);
       if (status != HSA_STATUS_SUCCESS)
-      #endif
 	{
 	  host_init_htab = false;
 	  status = hsa_fns.hsa_executable_get_symbol_fn (agent->executable, NULL,
@@ -4219,7 +4315,6 @@ GOMP_OFFLOAD_load_image (int ord, unsigned version, const void *target_data,
 	  GOMP_OFFLOAD_host2dev (agent->device_id, map_target_addr,
 				 (void*) ind_fn_map, sizeof (ind_fn_map));
 	}
-      #ifdef USE_HASHTAB_LOOKUP_FOR_INDIRECT
       else
 	{
 	  /* FIXME: Handle multi-kernel load and unload, cf. PR 114690.  */
@@ -4237,7 +4332,6 @@ GOMP_OFFLOAD_load_image (int ord, unsigned version, const void *target_data,
 	  GOMP_OFFLOAD_host2dev (agent->device_id, map_target_addr,
 				 host_map, host_map_size);
 	}
-      #endif
 
       GCN_DEBUG ("Allocated indirect map at %p\n", map_target_addr);
 
@@ -4325,7 +4419,8 @@ GOMP_OFFLOAD_load_image (int ord, unsigned version, const void *target_data,
 	 &fn_table_addr);
       if (status != HSA_STATUS_SUCCESS)
 	hsa_fatal ("Could not extract a variable from its symbol", status);
-      *rev_fn_table = GOMP_PLUGIN_malloc (kernel_count * sizeof (uint64_t));
+      *rev_fn_table
+	= (uint64_t *) GOMP_PLUGIN_malloc (kernel_count * sizeof (uint64_t));
       GOMP_OFFLOAD_dev2host (agent->device_id, *rev_fn_table,
 			     (void*) fn_table_addr,
 			     kernel_count * sizeof (uint64_t));
@@ -4927,12 +5022,14 @@ GOMP_OFFLOAD_memspace_validate (omp_memspace_handle_t memspace, unsigned access)
 {
   /* Disallow use of low-latency memory when it must be accessible by
      all threads.  */
-  return (memspace != omp_low_lat_mem_space
-	  || access != omp_atv_all);
+  if ((memspace == omp_low_lat_mem_space || memspace == omp_cgroup_mem_space)
+      && access == omp_atv_all)
+    return false;
 
   /* Otherwise, standard memspaces are accepted, even when we don't have
      anything special to do with them, and non-standard memspaces are assumed
-     to need explicit support.  */
+     to need explicit support.
+     Note that ompx_gnu_managed_mem_space is not supported on the device. */
   return (memspace <= GOMP_OMP_PREDEF_MEMSPACE_MAX);
 }
 
@@ -4949,7 +5046,8 @@ init_hip_runtime_functions (void)
     return false;
 
 #define DLSYM_OPT_FN(function) \
-  hip_fns.function##_fn = dlsym (handle, #function)
+  hip_fns.function##_fn \
+    = (__typeof (hip_fns.function##_fn)) dlsym (handle, #function)
 
   DLSYM_OPT_FN (hipStreamCreate);
   DLSYM_OPT_FN (hipStreamDestroy);
@@ -5019,9 +5117,9 @@ GOMP_OFFLOAD_memset (int ord, void *ptr, int val, size_t count)
     {
       void *data;
       if (before > alloca_size)
-	data = malloc (before * sizeof (uint8_t));
+	data = (void *) malloc (before * sizeof (uint8_t));
       else
-	data = alloca (before * sizeof (uint8_t));
+	data = (void *) alloca (before * sizeof (uint8_t));
       memset (data, val, before);
       status = hsa_fns.hsa_memory_copy_fn (ptr, data, before);
       if (before > alloca_size)
@@ -5036,7 +5134,8 @@ GOMP_OFFLOAD_memset (int ord, void *ptr, int val, size_t count)
 
   ptr += before;
 
-  uint32_t values = v8 | (v8 << 8) | (v8 << 16) | (v8 << 24);
+  uint32_t values;
+  values = v8 | (v8 << 8) | (v8 << 16) | (v8 << 24);
   status = hsa_fns.hsa_amd_memory_fill_fn (ptr, values, count / 4);
   if (tail && status == HSA_STATUS_SUCCESS)
     {
@@ -5676,7 +5775,8 @@ GOMP_OFFLOAD_openacc_async_construct (int device)
 
   pthread_mutex_lock (&agent->async_queues_mutex);
 
-  struct goacc_asyncqueue *aq = GOMP_PLUGIN_malloc (sizeof (*aq));
+  struct goacc_asyncqueue *aq
+    = (struct goacc_asyncqueue *) GOMP_PLUGIN_malloc (sizeof (*aq));
   aq->agent = get_agent_info (device);
   aq->prev = NULL;
   aq->next = agent->async_queues;
@@ -5758,7 +5858,8 @@ GOMP_OFFLOAD_openacc_async_destruct (struct goacc_asyncqueue *aq)
       GOMP_PLUGIN_error ("Failed to destroy a GCN async queue cond");
       goto fail;
     }
-  hsa_status_t status = hsa_fns.hsa_queue_destroy_fn (aq->hsa_queue);
+  hsa_status_t status;
+  status = hsa_fns.hsa_queue_destroy_fn (aq->hsa_queue);
   if (status != HSA_STATUS_SUCCESS)
     {
       hsa_error ("Error destroying command queue", status);
@@ -5901,7 +6002,7 @@ void *
 GOMP_OFFLOAD_openacc_create_thread_data (int ord __attribute__((unused)))
 {
   struct gcn_thread *thread_data
-    = GOMP_PLUGIN_malloc (sizeof (struct gcn_thread));
+    = (struct gcn_thread *) GOMP_PLUGIN_malloc (sizeof (struct gcn_thread));
 
   thread_data->async = GOMP_ASYNC_SYNC;
 
@@ -5916,8 +6017,6 @@ GOMP_OFFLOAD_openacc_destroy_thread_data (void *data)
   free (data);
 }
 
-#ifdef USE_HASHTAB_LOOKUP_FOR_INDIRECT
-  #include "build-target-indirect-htab.h"
-#endif
+#include "build-target-indirect-htab.h"
 
 /* }}} */

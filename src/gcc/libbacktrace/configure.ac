@@ -31,7 +31,7 @@
 
 AC_INIT(package-unused, version-unused,, libbacktrace)
 AC_CONFIG_SRCDIR(backtrace.h)
-AC_CONFIG_HEADER(config.h)
+AC_CONFIG_HEADERS([config.h])
 
 if test -n "${with_target_subdir}"; then
   AM_ENABLE_MULTILIB(, ..)
@@ -523,6 +523,22 @@ AC_LINK_IFELSE([AC_LANG_PROGRAM(,)],
 LDFLAGS=$LDFLAGS_hold])
 AM_CONDITIONAL(HAVE_BUILDID, test "$libbacktrace_cv_ld_buildid" = yes)
 
+# Check if the linker supports -Wl,-Bstatic for checking stripped object states.
+AC_CACHE_CHECK([whether the linker supports -Wl,-Bstatic],
+  [libbacktrace_cv_linker_bstatic],
+  [save_LDFLAGS="$LDFLAGS"
+   LDFLAGS="$LDFLAGS -static -Wl,-Bstatic"
+   AC_LINK_IFELSE([AC_LANG_PROGRAM([[]], [[]])],
+     [libbacktrace_cv_linker_bstatic=yes],
+     [libbacktrace_cv_linker_bstatic=no])
+   LDFLAGS="$save_LDFLAGS"])
+
+BSTATIC_LDFLAG=""
+if test "x$libbacktrace_cv_linker_bstatic" = xyes; then
+  BSTATIC_LDFLAG="-Wl,-Bstatic"
+fi
+AC_SUBST(BSTATIC_LDFLAG)
+
 dnl Test whether the linker supports the --compress-debug-sections=zlib-gnu
 dnl option.
 AC_CACHE_CHECK([whether --compress-debug-sections=zlib-gnu is supported],
@@ -545,9 +561,18 @@ AC_LINK_IFELSE([AC_LANG_PROGRAM(,)],
 LDFLAGS=$LDFLAGS_hold])
 AM_CONDITIONAL(HAVE_COMPRESSED_DEBUG_ZLIB_GABI, test "$libgo_cv_ld_compress_zlib_gabi" = yes)
 
-AC_CHECK_LIB([zstd], [ZSTD_compress],
-    [AC_DEFINE(HAVE_ZSTD, 1, [Define if -lzstd is available.])])
-AM_CONDITIONAL(HAVE_ZSTD, test "$ac_cv_lib_zstd_ZSTD_compress" = yes)
+# External libzstd is optional; do not require it for cross-target builds.
+zstd_failure_is_fatal=yes
+if test -n "$with_target_subdir" \
+   && test -n "$with_cross_host" && test "$with_cross_host" != no; then
+  zstd_cross_host=`$SHELL "$ac_aux_dir/config.sub" "$with_cross_host"` \
+    || AC_MSG_ERROR([invalid cross host: $with_cross_host])
+  if test "$zstd_cross_host" != "$host"; then
+    zstd_failure_is_fatal=no
+  fi
+fi
+AC_ZSTD([$zstd_failure_is_fatal])
+AM_CONDITIONAL(HAVE_ZSTD, test "$zstd_enabled" = yes)
 
 dnl Test whether the linker supports --compress-debug-sections=zstd option.
 AC_CACHE_CHECK([whether --compress-debug-sections=zstd is supported],

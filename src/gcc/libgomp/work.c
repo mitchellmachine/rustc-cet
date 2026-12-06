@@ -79,11 +79,13 @@ alloc_work_share (struct gomp_team *team)
   /* Allocating gomp_work_share structures aligned is just an
      optimization, don't do it when using the fallback method.  */
 #ifdef GOMP_USE_ALIGNED_WORK_SHARES
-  ws = gomp_aligned_alloc (__alignof (struct gomp_work_share),
-			   team->work_share_chunk
-			   * sizeof (struct gomp_work_share));
+  ws = (struct gomp_work_share *) gomp_aligned_alloc
+    (__alignof (struct gomp_work_share),
+     team->work_share_chunk
+     * sizeof (struct gomp_work_share));
 #else
-  ws = gomp_malloc (team->work_share_chunk * sizeof (struct gomp_work_share));
+  ws = (struct gomp_work_share *) gomp_malloc
+    (team->work_share_chunk * sizeof (struct gomp_work_share));
 #endif
   ws->next_alloc = team->work_shares[0].next_alloc;
   team->work_shares[0].next_alloc = ws;
@@ -122,7 +124,7 @@ gomp_init_work_share (struct gomp_work_share *ws, size_t ordered,
       else
 	ordered = nthreads * sizeof (*ws->ordered_team_ids);
       if (ordered > INLINE_ORDERED_TEAM_IDS_SIZE)
-	ws->ordered_team_ids = team_malloc (ordered);
+	ws->ordered_team_ids = (unsigned *) team_malloc (ordered);
       else
 	ws->ordered_team_ids = ws->inline_ordered_team_ids;
       memset (ws->ordered_team_ids, '\0', ordered);
@@ -194,10 +196,10 @@ gomp_work_share_start (size_t ordered)
   if (team == NULL)
     {
 #ifdef GOMP_USE_ALIGNED_WORK_SHARES
-      ws = gomp_aligned_alloc (__alignof (struct gomp_work_share),
-			       sizeof (*ws));
+      ws = (struct gomp_work_share *) gomp_aligned_alloc
+	(__alignof (struct gomp_work_share), sizeof (*ws));
 #else
-      ws = gomp_malloc (sizeof (*ws));
+      ws = (struct gomp_work_share *) gomp_malloc (sizeof (*ws));
 #endif
       gomp_init_work_share (ws, ordered, 1);
       thr->ts.work_share = ws;
@@ -206,7 +208,7 @@ gomp_work_share_start (size_t ordered)
 
   ws = thr->ts.work_share;
   thr->ts.last_work_share = ws;
-  ws = gomp_ptrlock_get (&ws->next_ws);
+  ws = (struct gomp_work_share *) gomp_ptrlock_get (&ws->next_ws);
   if (ws == NULL)
     {
       /* This thread encountered a new ws first.  */
@@ -240,7 +242,7 @@ gomp_work_share_end (void)
       return;
     }
 
-  bstate = gomp_barrier_wait_start (&team->barrier);
+  bstate = gomp_barrier_wait_start (&team->barrier, thr->ts.team_id);
 
   if (gomp_barrier_last_thread (bstate))
     {
@@ -251,7 +253,7 @@ gomp_work_share_end (void)
 	}
     }
 
-  gomp_team_barrier_wait_end (&team->barrier, bstate);
+  gomp_team_barrier_wait_end (&team->barrier, bstate, thr->ts.team_id);
   thr->ts.last_work_share = NULL;
 }
 
@@ -266,7 +268,7 @@ gomp_work_share_end_cancel (void)
   gomp_barrier_state_t bstate;
 
   /* Cancellable work sharing constructs cannot be orphaned.  */
-  bstate = gomp_barrier_wait_cancel_start (&team->barrier);
+  bstate = gomp_barrier_wait_cancel_start (&team->barrier, thr->ts.team_id);
 
   if (gomp_barrier_last_thread (bstate))
     {
@@ -278,7 +280,8 @@ gomp_work_share_end_cancel (void)
     }
   thr->ts.last_work_share = NULL;
 
-  return gomp_team_barrier_wait_cancel_end (&team->barrier, bstate);
+  return gomp_team_barrier_wait_cancel_end (&team->barrier, bstate,
+					    thr->ts.team_id);
 }
 
 /* The current thread is done with its current work sharing construct.

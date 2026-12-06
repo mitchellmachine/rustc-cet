@@ -718,11 +718,28 @@ bb_in_loop_p (const_basic_block bb, const void *data)
   return false;
 }
 
+/* Get and return the basic blocks of LOOP in DFS order.  Store the number of
+   BBs in NBBS.  */
+
+static basic_block *
+vect_get_loop_dfs_bbs (class loop *loop, unsigned int *nbbs)
+{
+  /* CHECKME: We want to visit all BBs before their successors (except for
+     latch blocks, for which this assertion wouldn't hold).  In the simple
+     case of the loop forms we allow, a dfs order of the BBs would the same
+     as reversed postorder traversal, so we are safe.  */
+  basic_block *bbs = XCNEWVEC (basic_block, loop->num_nodes);
+  *nbbs = dfs_enumerate_from (loop->header, 0, bb_in_loop_p, bbs,
+			      loop->num_nodes, loop);
+  gcc_assert (*nbbs == loop->num_nodes);
+  return bbs;
+}
 
 /* Create and initialize a new loop_vec_info struct for LOOP_IN, as well as
    stmt_vec_info structs for all the stmts in LOOP_IN.  */
 
-_loop_vec_info::_loop_vec_info (class loop *loop_in, vec_info_shared *shared)
+_loop_vec_info::_loop_vec_info (class loop *loop_in, vec_info_shared *shared,
+				basic_block *bbs_in)
   : vec_info (vec_info::loop, shared),
     loop (loop_in),
     num_itersm1 (NULL_TREE),
@@ -780,15 +797,9 @@ _loop_vec_info::_loop_vec_info (class loop *loop_in, vec_info_shared *shared)
     early_break_needs_epilogue (false),
     early_break_niters_var (NULL)
 {
-  /* CHECKME: We want to visit all BBs before their successors (except for
-     latch blocks, for which this assertion wouldn't hold).  In the simple
-     case of the loop forms we allow, a dfs order of the BBs would the same
-     as reversed postorder traversal, so we are safe.  */
-
-  bbs = XCNEWVEC (basic_block, loop->num_nodes);
-  nbbs = dfs_enumerate_from (loop->header, 0, bb_in_loop_p, bbs,
-			     loop->num_nodes, loop);
-  gcc_assert (nbbs == loop->num_nodes);
+  nbbs = loop->num_nodes;
+  bbs = XNEWVEC (basic_block, nbbs);
+  memcpy (bbs, bbs_in, nbbs * sizeof (basic_block));
 
   for (unsigned int i = 0; i < nbbs; i++)
     {
@@ -1148,6 +1159,8 @@ vect_verify_full_masking_avx512 (loop_vec_info loop_vinfo)
   if (!iv_type)
     return false;
 
+  bool ok = true;
+
   /* Produce the rgroup controls.  */
   for (auto const &mask : LOOP_VINFO_MASKS (loop_vinfo).mask_set)
     {
@@ -1168,14 +1181,29 @@ vect_verify_full_masking_avx512 (loop_vec_info loop_vinfo)
 	masks->rgc_vec.safe_grow_cleared (nscalars_per_iter, true);
       rgroup_controls *rgm = &(*masks).rgc_vec[nscalars_per_iter - 1];
 
+      /* For now vect_get_loop_mask only supports integer mode masks
+	 when we need to split it.  */
+      tree mask_type = truth_type_for (vectype);
+      if (GET_MODE_CLASS (TYPE_MODE (mask_type)) != MODE_INT
+	  || TYPE_PRECISION (TREE_TYPE (mask_type)) != 1)
+	{
+	  ok = false;
+	  break;
+	}
+
       if (!rgm->type || rgm->factor > nvectors)
 	{
-	  rgm->type = truth_type_for (vectype);
+	  rgm->type = mask_type;
 	  rgm->compare_type = NULL_TREE;
 	  rgm->max_nscalars_per_iter = nscalars_per_iter;
 	  rgm->factor = nvectors;
 	  rgm->bias_adjusted_ctrl = NULL_TREE;
 	}
+    }
+  if (!ok)
+    {
+      release_vec_loop_controls (&LOOP_VINFO_MASKS (loop_vinfo).rgc_vec);
+      return false;
     }
 
   /* There is no fixed compare type we are going to use but we have to
@@ -1183,21 +1211,11 @@ vect_verify_full_masking_avx512 (loop_vec_info loop_vinfo)
   unsigned int min_ni_width
     = wi::min_precision (vect_max_vf (loop_vinfo), UNSIGNED);
 
-  bool ok = true;
   for (auto &rgc : LOOP_VINFO_MASKS (loop_vinfo).rgc_vec)
     {
       tree mask_type = rgc.type;
       if (!mask_type)
 	continue;
-
-      /* For now vect_get_loop_mask only supports integer mode masks
-	 when we need to split it.  */
-      if (GET_MODE_CLASS (TYPE_MODE (mask_type)) != MODE_INT
-	  || TYPE_PRECISION (TREE_TYPE (mask_type)) != 1)
-	{
-	  ok = false;
-	  break;
-	}
 
       /* If iv_type is usable as compare type use that - we can elide the
 	 saturation in that case.   */
@@ -1360,27 +1378,16 @@ vect_compute_single_scalar_iteration_cost (loop_vec_info loop_vinfo)
 {
   class loop *loop = LOOP_VINFO_LOOP (loop_vinfo);
   basic_block *bbs = LOOP_VINFO_BBS (loop_vinfo);
-  int nbbs = loop->num_nodes, factor;
-  int innerloop_iters, i;
+  int nbbs = loop->num_nodes, i;
 
   DUMP_VECT_SCOPE ("vect_compute_single_scalar_iteration_cost");
 
   /* Gather costs for statements in the scalar loop.  */
 
-  /* FORNOW.  */
-  innerloop_iters = 1;
-  if (loop->inner)
-    innerloop_iters = LOOP_VINFO_INNER_LOOP_COST_FACTOR (loop_vinfo);
-
   for (i = 0; i < nbbs; i++)
     {
       gimple_stmt_iterator si;
       basic_block bb = bbs[i];
-
-      if (bb->loop_father == loop->inner)
-        factor = innerloop_iters;
-      else
-        factor = 1;
 
       for (si = gsi_start_bb (bb); !gsi_end_p (si); gsi_next (&si))
         {
@@ -1413,10 +1420,9 @@ vect_compute_single_scalar_iteration_cost (loop_vec_info loop_vinfo)
 	  else
             kind = scalar_stmt;
 
-	  /* We are using vect_prologue here to avoid scaling twice
-	     by the inner loop factor.  */
+	  /* The target cost model applies the inner-loop frequency.  */
 	  record_stmt_cost (&LOOP_VINFO_SCALAR_ITERATION_COST (loop_vinfo),
-			    factor, kind, stmt_info, 0, vect_body);
+			    1, kind, stmt_info, 0, vect_body);
         }
     }
 
@@ -1467,22 +1473,21 @@ vect_analyze_loop_form (class loop *loop, gimple *loop_vectorized_call,
 		       exit_e->src->index, exit_e->dest->index, exit_e->aux);
 
   /* Check if we have any control flow that doesn't leave the loop.  */
-  basic_block *bbs = get_loop_body (loop);
-  for (unsigned i = 0; i < loop->num_nodes; i++)
-    if (EDGE_COUNT (bbs[i]->succs) != 1
-	&& (EDGE_COUNT (bbs[i]->succs) != 2
-	    || !loop_exits_from_bb_p (bbs[i]->loop_father, bbs[i])))
-      {
-	free (bbs);
-	return opt_result::failure_at (vect_location,
-				       "not vectorized:"
-				       " unsupported control flow in loop.\n");
-      }
+  unsigned int nbbs;
+  info->bbs = vect_get_loop_dfs_bbs (loop, &nbbs);
+  for (unsigned i = 0; i < nbbs; i++)
+    if (EDGE_COUNT (info->bbs[i]->succs) != 1
+	&& (EDGE_COUNT (info->bbs[i]->succs) != 2
+	    || !loop_exits_from_bb_p (info->bbs[i]->loop_father,
+				      info->bbs[i])))
+      return opt_result::failure_at (vect_location,
+				     "not vectorized:"
+				     " unsupported control flow in loop.\n");
 
   /* Check if we have any control flow that doesn't leave the loop.  */
   bool has_phi = false;
-  for (unsigned i = 0; i < loop->num_nodes; i++)
-    if (!gimple_seq_empty_p (phi_nodes (bbs[i])))
+  for (unsigned i = 0; i < nbbs; i++)
+    if (!gimple_seq_empty_p (phi_nodes (info->bbs[i])))
       {
 	has_phi = true;
 	break;
@@ -1491,8 +1496,6 @@ vect_analyze_loop_form (class loop *loop, gimple *loop_vectorized_call,
     return opt_result::failure_at (vect_location,
 				   "not vectorized:"
 				   " no scalar evolution detected in loop.\n");
-
-  free (bbs);
 
   /* Different restrictions apply when we are considering an inner-most loop,
      vs. an outer (nested) loop.
@@ -1652,17 +1655,6 @@ vect_analyze_loop_form (class loop *loop, gimple *loop_vectorized_call,
 	}
     }
 
-  if (!integer_onep (info->assumptions))
-    {
-      if (dump_enabled_p ())
-	{
-	  dump_printf_loc (MSG_NOTE, vect_location,
-			   "Loop to be versioned with niter assumption ");
-	  dump_generic_expr (MSG_NOTE, TDF_SLIM, info->assumptions);
-	  dump_printf (MSG_NOTE, "\n");
-	}
-    }
-
   return opt_result::success ();
 }
 
@@ -1674,7 +1666,7 @@ vect_create_loop_vinfo (class loop *loop, vec_info_shared *shared,
 			const vect_loop_form_info *info,
 			loop_vec_info orig_loop_info)
 {
-  loop_vec_info loop_vinfo = new _loop_vec_info (loop, shared);
+  loop_vec_info loop_vinfo = new _loop_vec_info (loop, shared, info->bbs);
   LOOP_VINFO_NITERSM1 (loop_vinfo) = info->number_of_iterationsm1;
   LOOP_VINFO_NITERS (loop_vinfo) = info->number_of_iterations;
   LOOP_VINFO_NITERS_UNCHANGED (loop_vinfo) = info->number_of_iterations;
@@ -1991,18 +1983,30 @@ vect_analyze_loop_costing (loop_vec_info loop_vinfo,
    *DATAREFS.  */
 
 static opt_result
-vect_get_datarefs_in_loop (loop_p loop, basic_block *bbs,
+vect_get_datarefs_in_loop (loop_p loop,
+			   const vect_loop_form_info &loop_form_info,
 			   vec<data_reference_p> *datarefs)
 {
   for (unsigned i = 0; i < loop->num_nodes; i++)
-    for (gimple_stmt_iterator gsi = gsi_start_bb (bbs[i]);
+    for (gimple_stmt_iterator gsi = gsi_start_bb (loop_form_info.bbs[i]);
 	 !gsi_end_p (gsi); gsi_next (&gsi))
       {
 	gimple *stmt = gsi_stmt (gsi);
 	if (is_gimple_debug (stmt))
 	  continue;
-	opt_result res = vect_find_stmt_data_reference (loop, stmt, datarefs,
-							NULL, 0);
+
+	/* An uncounted loop doesn't have analyzed niters.  Don't record
+	   nowrap assumptions for it.
+	   ??? We could probably make this work by adding a virtual
+	   early-break exit that guards the type bound?  */
+	bool record_nowrap_assumptions = true;
+	if (!loop_form_info.number_of_iterations
+	    || chrec_contains_undetermined
+	    (loop_form_info.number_of_iterations))
+	  record_nowrap_assumptions = false;
+
+	opt_result res = vect_find_stmt_data_reference
+	  (loop, stmt, datarefs, NULL, 0, record_nowrap_assumptions);
 	if (!res)
 	  {
 	    if (is_gimple_call (stmt) && loop->safelen)
@@ -2054,6 +2058,103 @@ vect_get_datarefs_in_loop (loop_p loop, basic_block *bbs,
       }
   return opt_result::success ();
 }
+
+/* Gather no-wrap bounds from SHARED's datarefs and accumulate them in
+   one assumption.  Validate this assumption, as well as INFO's niter
+   assumption and return an error on failure.
+   If the assumptions are valid, reset loop properties as well as
+   scev's hashtable and return success.  */
+
+static opt_result
+vect_build_assumptions (class loop *loop, vec_info_shared *shared,
+			vect_loop_form_info *info)
+{
+  tree niterm1 = info->number_of_iterationsm1;
+  bool niter_known = niterm1 && !chrec_contains_undetermined (niterm1);
+
+  tree nowrap_assum = NULL_TREE;
+  tree bound_min = NULL_TREE;
+
+  unsigned int i;
+  struct data_reference *dr;
+
+  /* Build the minimum over all nowrap bounds.  */
+  FOR_EACH_VEC_ELT (shared->datarefs, i, dr)
+    {
+      tree bound = DR_NOWRAP_BOUND (dr);
+      if (!bound)
+	continue;
+
+      /* Use scev's function to MIN two bounds.  */
+      scev_combine_nowrap_bounds (&bound_min, bound);
+    }
+
+  gcc_assert (!bound_min || niter_known);
+
+  /* Build "NITER - 1 <= BOUND_MIN".  */
+  if (bound_min)
+    {
+      unsigned prec = MAX (TYPE_PRECISION (TREE_TYPE (niterm1)),
+			   TYPE_PRECISION (TREE_TYPE (bound_min)));
+      tree t = build_nonstandard_integer_type (prec, 1);
+      nowrap_assum = fold_build2 (LE_EXPR, boolean_type_node,
+				  fold_convert (t, niterm1),
+				  fold_convert (t, bound_min));
+
+      /* Try to simplify the assumption with ranger.  */
+      value_range vr (TREE_TYPE (nowrap_assum));
+      tree better_assum;
+      if (get_range_query (cfun)->range_on_edge
+	  (vr, loop_preheader_edge (loop), nowrap_assum)
+	  && vr.singleton_p (&better_assum))
+	nowrap_assum = better_assum;
+    }
+
+  /* Combine nowrap assumptions and niter assumption.  */
+  if (nowrap_assum)
+    {
+      if (dump_enabled_p ())
+	dump_printf_loc (MSG_NOTE, vect_location,
+			 "adding no-wrap assumption: %T\n", nowrap_assum);
+
+      if (info->assumptions && !integer_onep (info->assumptions))
+	nowrap_assum = fold_build2 (TRUTH_AND_EXPR, boolean_type_node,
+				    info->assumptions, nowrap_assum);
+      info->assumptions = nowrap_assum;
+    }
+
+  if (integer_zerop (info->assumptions))
+    return opt_result::failure_at
+      (vect_location,
+       "not vectorized: number of iterations cannot be computed.\n");
+
+  if (!integer_onep (info->assumptions))
+    {
+      if (dump_enabled_p ())
+	{
+	  dump_printf_loc (MSG_NOTE, vect_location,
+			   "Loop to be versioned with assumption ");
+	  dump_generic_expr (MSG_NOTE, TDF_SLIM, info->assumptions);
+	  dump_printf (MSG_NOTE, "\n");
+	}
+
+      /* We consider to vectorize this loop by versioning it under
+	 some assumptions.  In order to do this, we need to clear
+	 existing information computed by scev and niter analyzer.  */
+      scev_reset_htab ();
+      free_numbers_of_iterations_estimates (loop);
+      /* Also set flag for this loop so that following scev and niter
+	 analysis are done under the assumptions.  */
+      loop_constraint_set (loop, LOOP_C_FINITE);
+    }
+  else
+    /* Clear the existing niter information to make sure the nonwrapping flag
+       will be calculated and set propriately.  */
+    free_numbers_of_iterations_estimates (loop);
+
+  return opt_result::success ();
+}
+
 
 /* Determine if operating on full vectors for LOOP_VINFO might leave
    some scalar iterations still to do.  If so, decide how we should
@@ -2187,25 +2288,8 @@ vect_analyze_loop_2 (loop_vec_info loop_vinfo, int masked_p, bool &fatal,
 
   loop_p loop = LOOP_VINFO_LOOP (loop_vinfo);
 
-  /* Gather the data references.  */
-  if (!LOOP_VINFO_DATAREFS (loop_vinfo).exists ())
-    {
-      opt_result res
-	= vect_get_datarefs_in_loop (loop, LOOP_VINFO_BBS (loop_vinfo),
-				     &LOOP_VINFO_DATAREFS (loop_vinfo));
-      if (!res)
-	{
-	  if (dump_enabled_p ())
-	    dump_printf_loc (MSG_MISSED_OPTIMIZATION, vect_location,
-			     "not vectorized: loop contains function "
-			     "calls or data references that cannot "
-			     "be analyzed\n");
-	  return res;
-	}
-      loop_vinfo->shared->save_datarefs ();
-    }
-  else
-    loop_vinfo->shared->check_datarefs ();
+  /* Check the data references.  */
+  loop_vinfo->shared->check_datarefs ();
 
   /* Analyze the data references and also adjust the minimal
      vectorization factor according to the loads and stores.  */
@@ -2603,9 +2687,11 @@ start_over:
 	    niters_th += LOOP_VINFO_PEELING_FOR_ALIGNMENT (loop_vinfo);
 	}
 
-      /* Niters for at least one iteration of vectorized loop.  */
+      /* Niters for one vector iteration, excluding a header-only iteration.  */
       if (!LOOP_VINFO_USING_PARTIAL_VECTORS_P (loop_vinfo))
 	niters_th += LOOP_VINFO_VECT_FACTOR (loop_vinfo);
+      if (LOOP_VINFO_EARLY_BREAKS_VECT_PEELED (loop_vinfo))
+	niters_th += 1;
       /* One additional iteration because of peeling for gap.  */
       if (LOOP_VINFO_PEELING_FOR_GAPS (loop_vinfo))
 	niters_th += 1;
@@ -2954,21 +3040,23 @@ vect_analyze_loop (class loop *loop, gimple *loop_vectorized_call,
 			 "bad loop form.\n");
       return opt_loop_vec_info::propagate_failure (res);
     }
-  if (!integer_onep (loop_form_info.assumptions))
+
+  res = vect_get_datarefs_in_loop (loop, loop_form_info,
+				   &shared->datarefs);
+  if (!res)
     {
-      /* We consider to vectorize this loop by versioning it under
-	 some assumptions.  In order to do this, we need to clear
-	 existing information computed by scev and niter analyzer.  */
-      scev_reset_htab ();
-      free_numbers_of_iterations_estimates (loop);
-      /* Also set flag for this loop so that following scev and niter
-	 analysis are done under the assumptions.  */
-      loop_constraint_set (loop, LOOP_C_FINITE);
+      if (dump_enabled_p ())
+	dump_printf_loc (MSG_MISSED_OPTIMIZATION, vect_location,
+			 "not vectorized: loop contains function "
+			 "calls or data references that cannot "
+			 "be analyzed\n");
+      return opt_loop_vec_info::propagate_failure (res);
     }
-  else
-    /* Clear the existing niter information to make sure the nonwrapping flag
-       will be calculated and set propriately.  */
-    free_numbers_of_iterations_estimates (loop);
+  shared->save_datarefs ();
+
+  res = vect_build_assumptions (loop, shared, &loop_form_info);
+  if (!res)
+    return opt_loop_vec_info::propagate_failure (res);
 
   auto_vector_modes vector_modes;
   /* Autodetect first vector size we try.  */
@@ -3962,6 +4050,19 @@ vect_get_known_peeling_cost (loop_vec_info loop_vinfo, int peel_iters_prologue)
   return retval;
 }
 
+/* Return the count for SI in PEEL_ITERS scalar iterations, including the
+   inner-loop frequency.  */
+
+static int
+vect_scalar_peeling_stmt_count (loop_vec_info loop_vinfo,
+				const stmt_info_for_cost &si, int peel_iters)
+{
+  int count = si.count;
+  if (si.stmt_info && stmt_in_inner_loop_p (loop_vinfo, si.stmt_info))
+    count *= LOOP_VINFO_INNER_LOOP_COST_FACTOR (loop_vinfo);
+  return count * peel_iters;
+}
+
 /* Function vect_estimate_min_profitable_iters
 
    Return the number of iterations required for the vector version of the
@@ -4050,8 +4151,23 @@ vect_estimate_min_profitable_iters (loop_vec_info loop_vinfo,
   /* Requires loop versioning with niter checks.  */
   if (LOOP_REQUIRES_VERSIONING_FOR_NITERS (loop_vinfo))
     {
-      /*  FIXME: Make cost depend on complexity of individual check.  */
-      (void) add_stmt_cost (target_cost_data, 1, vector_stmt,
+      tree assum = LOOP_VINFO_NITERS_ASSUMPTIONS (loop_vinfo);
+
+      /* Count all involved statements in the assumption.
+	 ??? This might over-count in case we CSE later.  */
+      auto count_stmts = [] (tree *t, int *walk, void *nstmts) -> tree
+	{
+	  if (!EXPR_P (*t) || is_gimple_val (*t))
+	    *walk = 0;
+	  else
+	    (*(int *) nstmts)++;
+	  return NULL_TREE;
+	};
+
+      int nstmts = 0;
+      walk_tree_without_duplicates (&assum, count_stmts, &nstmts);
+
+      (void) add_stmt_cost (target_cost_data, nstmts, scalar_stmt,
 			    NULL, NULL, NULL_TREE, 0, vect_prologue);
       if (dump_enabled_p ())
 	dump_printf (MSG_NOTE,
@@ -4152,8 +4268,9 @@ vect_estimate_min_profitable_iters (loop_vec_info loop_vinfo,
   if (peel_iters_prologue)
     FOR_EACH_VEC_ELT (LOOP_VINFO_SCALAR_ITERATION_COST (loop_vinfo), j, si)
       {
-	(void) add_stmt_cost (target_cost_data,
-			      si->count * peel_iters_prologue, si->kind,
+	int count = vect_scalar_peeling_stmt_count (loop_vinfo, *si,
+						    peel_iters_prologue);
+	(void) add_stmt_cost (target_cost_data, count, si->kind,
 			      si->stmt_info, si->node, si->vectype,
 			      si->misalign, vect_prologue);
       }
@@ -4162,8 +4279,9 @@ vect_estimate_min_profitable_iters (loop_vec_info loop_vinfo,
   if (peel_iters_epilogue)
     FOR_EACH_VEC_ELT (LOOP_VINFO_SCALAR_ITERATION_COST (loop_vinfo), j, si)
       {
-	(void) add_stmt_cost (target_cost_data,
-			      si->count * peel_iters_epilogue, si->kind,
+	int count = vect_scalar_peeling_stmt_count (loop_vinfo, *si,
+						    peel_iters_epilogue);
+	(void) add_stmt_cost (target_cost_data, count, si->kind,
 			      si->stmt_info, si->node, si->vectype,
 			      si->misalign, vect_epilogue);
       }
@@ -5127,7 +5245,10 @@ vect_find_reusable_accumulator (loop_vec_info loop_vinfo,
 	  || !directly_supported_p (VECT_REDUC_INFO_CODE (reduc_info),
 				    intermediate_vectype)
 	  || !can_vec_extract (TYPE_MODE (prev_vectype),
-			       TYPE_MODE (intermediate_vectype)))
+			       TYPE_MODE (intermediate_vectype)).exists ()
+	  /* We could actually extract VLA vectors but bit_field_ref and
+	     friends aren't yet prepared for it.  */
+	  || !TYPE_VECTOR_SUBPARTS (intermediate_vectype).is_constant ())
 	return false;
       prev_vectype = intermediate_vectype;
     }
@@ -5187,10 +5308,8 @@ vect_create_partial_epilog (tree vec_def, tree vectype, code_helper code,
 	 an integer mode punning.  */
       tree dst1, dst2;
       gimple *epilog_stmt;
-      if (convert_optab_handler (vec_extract_optab,
-				 TYPE_MODE (TREE_TYPE (new_temp)),
-				 TYPE_MODE (vectype1))
-	  != CODE_FOR_nothing)
+      if (can_vec_extract (TYPE_MODE (TREE_TYPE (new_temp)),
+			   TYPE_MODE (vectype1)).exists ())
 	{
 	  /* Extract sub-vectors directly once vec_extract becomes
 	     a conversion optab.  */
@@ -5215,10 +5334,8 @@ vect_create_partial_epilog (tree vec_def, tree vectype, code_helper code,
 	     vector.  */
 	  tree eltype = build_nonstandard_integer_type (bitsize, 1);
 	  tree etype = build_vector_type (eltype, 2);
-	  gcc_assert (convert_optab_handler (vec_extract_optab,
-					     TYPE_MODE (etype),
-					     TYPE_MODE (eltype))
-		      != CODE_FOR_nothing);
+	  gcc_assert (can_vec_extract (TYPE_MODE (etype),
+				       TYPE_MODE (eltype)).exists ());
 	  tree tem = make_ssa_name (etype);
 	  epilog_stmt = gimple_build_assign (tem, VIEW_CONVERT_EXPR,
 					     build1 (VIEW_CONVERT_EXPR,
@@ -6796,7 +6913,7 @@ vectorizable_lane_reducing (loop_vec_info loop_vinfo, stmt_vec_info stmt_info,
 
   tree type = TREE_TYPE (gimple_assign_lhs (stmt));
 
-  if (!INTEGRAL_TYPE_P (type))
+  if (!INTEGRAL_TYPE_P (type) && !SCALAR_FLOAT_TYPE_P (type))
     return false;
 
   /* Do not try to vectorize bit-precision reductions.  */
@@ -7384,17 +7501,24 @@ vectorizable_reduction (loop_vec_info loop_vinfo,
 	      && types_compatible_p (TREE_TYPE (cond_initial_val),
 				     TREE_TYPE (cond_reduc_val)))
 	    {
-	      tree e = fold_binary (LE_EXPR, boolean_type_node,
-				    cond_initial_val, cond_reduc_val);
-	      if (e && (integer_onep (e) || integer_zerop (e)))
+	      tree lt, gt;
+	      enum tree_code cond_reduc_code = ERROR_MARK;
+	      if ((lt = fold_binary (LT_EXPR, boolean_type_node,
+				     cond_initial_val, cond_reduc_val))
+		  && integer_onep (lt))
+		cond_reduc_code = MAX_EXPR;
+	      else if ((gt = fold_binary (GT_EXPR, boolean_type_node,
+					  cond_initial_val, cond_reduc_val))
+		       && integer_onep (gt))
+		cond_reduc_code = MIN_EXPR;
+	      if (cond_reduc_code != ERROR_MARK)
 		{
 		  if (dump_enabled_p ())
 		    dump_printf_loc (MSG_NOTE, vect_location,
 				     "condition expression based on "
 				     "compile time constant.\n");
 		  /* Record reduction code at analysis stage.  */
-		  VECT_REDUC_INFO_CODE (reduc_info)
-		    = integer_onep (e) ? MAX_EXPR : MIN_EXPR;
+		  VECT_REDUC_INFO_CODE (reduc_info) = cond_reduc_code;
 		  VECT_REDUC_INFO_TYPE (reduc_info) = CONST_COND_REDUCTION;
 		}
 	    }
@@ -8198,7 +8322,8 @@ vect_transform_reduction (loop_vec_info loop_vinfo,
   for (unsigned i = 0; i < num; ++i)
     {
       gimple *new_stmt;
-      tree vop[3] = { vec_oprnds[0][i], vec_oprnds[1][i], NULL_TREE };
+      tree vop[3] = { vec_oprnds[0][i], vec_oprnds[1][i],
+		      op.num_ops >= 3 ? vec_oprnds[2][i] : NULL_TREE };
       if (!vop[0] || !vop[1])
 	{
 	  tree reduc_vop = vec_oprnds[reduc_index][i];
@@ -8225,23 +8350,25 @@ vect_transform_reduction (loop_vec_info loop_vinfo,
 	     yet.  */
 	  gcc_assert (!lane_reducing);
 
+	  auto_vec<tree> args (op.num_ops + (cond_fn_p ? 0 : 2));
 	  tree mask = vect_get_loop_mask (loop_vinfo, gsi, masks,
 					  vec_in_num, vectype_in,
 					  mask_index++);
-	  gcall *call;
-	  if (code.is_internal_fn () && cond_fn_p)
+	  if (cond_fn_p)
 	    {
-	      gcc_assert (op.num_ops >= 3
-			  && internal_fn_mask_index (internal_fn (code)) == 0);
-	      vop[2] = vec_oprnds[2][i];
+	      gcc_assert (internal_fn_mask_index (internal_fn (code)) == 0);
 	      mask = prepare_vec_mask (loop_vinfo, TREE_TYPE (mask),
 				       mask, vop[0], gsi);
-	      call = gimple_build_call_internal (cond_fn, 4, mask, vop[1],
-						 vop[2], vop[reduc_index]);
 	    }
-	  else
-	    call = gimple_build_call_internal (cond_fn, 4, mask, vop[0],
-					       vop[1], vop[reduc_index]);
+	  gcc_assert (internal_fn_mask_index (internal_fn (cond_fn)) == 0);
+	  args.quick_push (mask);
+	  for (unsigned j = cond_fn_p ? 1 : 0;
+	       j < op.num_ops - (cond_fn_p ? 1 : 0); ++j)
+	    args.quick_push (vop[j]);
+	  gcc_assert (internal_fn_else_index (internal_fn (cond_fn))
+		      == (int) args.length ());
+	  args.quick_push (vop[reduc_index]);
+	  gcall *call = gimple_build_call_internal_vec (cond_fn, args);
 	  new_temp = make_ssa_name (vec_dest, call);
 	  gimple_call_set_lhs (call, new_temp);
 	  gimple_call_set_nothrow (call, true);
@@ -8250,9 +8377,6 @@ vect_transform_reduction (loop_vec_info loop_vinfo,
 	}
       else
 	{
-	  if (op.num_ops >= 3)
-	    vop[2] = vec_oprnds[2][i];
-
 	  if (masked_loop_p && mask_by_cond_expr)
 	    {
 	      tree mask = vect_get_loop_mask (loop_vinfo, gsi, masks,
@@ -9045,15 +9169,12 @@ vect_peel_nonlinear_iv_init (gimple_seq* stmts, tree init_expr,
 
     case vect_step_op_shr:
     case vect_step_op_shl:
-      skip_niters = fold_build1 (NOP_EXPR, type, skip_niters);
-      step_expr = fold_build1 (NOP_EXPR, type, step_expr);
-      step_expr = fold_build2 (MULT_EXPR, type, step_expr, skip_niters);
-      /* When shift mount >= precision, need to avoid UD.
+      /* When shift count >= precision, need to avoid UD.
 	 In the original loop, there's no UD, and according to semantic,
 	 init_expr should be 0 for lshr, ashl, and >>= (prec - 1) for ashr.  */
-      if ((!tree_fits_uhwi_p (step_expr)
-	  || tree_to_uhwi (step_expr) >= prec)
-	  && !early_exit_p)
+      if (!early_exit_p
+	  && wi::mul (wi::to_widest (step_expr),
+		      wi::to_widest (skip_niters)) >= prec)
 	{
 	  if (induction_type == vect_step_op_shl
 	      || TYPE_UNSIGNED (type))
@@ -9065,8 +9186,15 @@ vect_peel_nonlinear_iv_init (gimple_seq* stmts, tree init_expr,
 	}
       else
 	{
+	  /* ???  For not constant skip_niters we'd have to treat the
+	     overflow case.  */
+	  gcc_assert (!early_exit_p);
+	  step_expr = fold_build2 (MULT_EXPR, TREE_TYPE (skip_niters),
+				   skip_niters,
+				   fold_convert (TREE_TYPE (skip_niters),
+						 step_expr));
 	  init_expr = fold_build2 ((induction_type == vect_step_op_shr
-					  ? RSHIFT_EXPR : LSHIFT_EXPR),
+				    ? RSHIFT_EXPR : LSHIFT_EXPR),
 				    type, init_expr, step_expr);
 	  init_expr = force_gimple_operand (init_expr, stmts, false, NULL);
 	}
@@ -9333,9 +9461,9 @@ vectorizable_nonlinear_induction (loop_vec_info loop_vinfo,
       if (!directly_supported_p (RSHIFT_EXPR, vectype, optab_vector))
 	return false;
 
-      /* Don't shift more than type precision to avoid UD.  */
+      /* Don't shift more than type precision to avoid UB.  */
       if (!tree_fits_uhwi_p (step_expr)
-	  || maybe_ge (nunits * tree_to_uhwi (step_expr),
+	  || maybe_ge (vf * tree_to_uhwi (step_expr),
 		       TYPE_PRECISION (TREE_TYPE (init_expr))))
 	return false;
       break;
@@ -9345,12 +9473,11 @@ vectorizable_nonlinear_induction (loop_vec_info loop_vinfo,
       if (!directly_supported_p (LSHIFT_EXPR, vectype, optab_vector))
 	return false;
 
-      /* Don't shift more than type precision to avoid UD.  */
+      /* Don't shift more than type precision to avoid UB.  */
       if (!tree_fits_uhwi_p (step_expr)
-	  || maybe_ge (nunits * tree_to_uhwi (step_expr),
+	  || maybe_ge (vf * tree_to_uhwi (step_expr),
 		       TYPE_PRECISION (TREE_TYPE (init_expr))))
 	return false;
-
       break;
 
     default:
@@ -9573,6 +9700,14 @@ vectorizable_induction (loop_vec_info loop_vinfo,
   /* Make sure it was recognized as induction computation.  */
   if (STMT_VINFO_DEF_TYPE (stmt_info) != vect_induction_def)
     return false;
+
+  for (auto phi_info : SLP_TREE_SCALAR_STMTS (slp_node))
+    if (phi_info)
+      {
+	gcc_assert (STMT_VINFO_DEF_TYPE (phi_info) == vect_induction_def);
+	if (STMT_VINFO_LOOP_PHI_EVOLUTION_TYPE (phi_info) != induction_type)
+	  return false;
+      }
 
   /* Handle nonlinear induction in a separate place.  */
   if (induction_type != vect_step_op_add)
@@ -10140,7 +10275,7 @@ vectorizable_live_operation_1 (loop_vec_info loop_vinfo, basic_block exit_bb,
     {
       /* Emit:
 
-	 SCALAR_RES = EXTRACT_LAST <VEC_LHS, MASK>
+	 SCALAR_RES = EXTRACT_LAST_ACTIVE <VEC_LHS, MASK>
 
 	 where VEC_LHS is the vectorized live-out result and MASK is
 	 the loop mask for the final iteration.  */
@@ -10154,7 +10289,7 @@ vectorizable_live_operation_1 (loop_vec_info loop_vinfo, basic_block exit_bb,
       tree scalar_res;
       gimple_seq_add_seq (&stmts, tem);
 
-      scalar_res = gimple_build (&stmts, CFN_EXTRACT_LAST, scalar_type,
+      scalar_res = gimple_build (&stmts, CFN_EXTRACT_LAST_ACTIVE, scalar_type,
 				 mask, vec_lhs_phi);
 
       /* Convert the extracted vector element to the scalar type.  */
@@ -10267,12 +10402,16 @@ vectorizable_live_operation (vec_info *vinfo, stmt_vec_info stmt_info,
 
   gcc_assert (slp_index >= 0);
 
-  /* Get the last occurrence of the scalar index from the concatenation of
-     all the slp vectors. Calculate which slp vector it is and the index
-     within.  */
-  int num_scalar = SLP_TREE_LANES (slp_node);
   int num_vec = vect_get_num_copies (vinfo, slp_node);
-  poly_uint64 pos = (num_vec * nunits) - num_scalar + slp_index;
+  poly_uint64 pos = slp_index;
+  if (loop_vinfo)
+    {
+      /* Get the last occurrence of the scalar index from the concatenation of
+	 all the slp vectors. Calculate which slp vector it is and the index
+	 within.  */
+      int num_scalar = SLP_TREE_LANES (slp_node);
+      pos += (num_vec * nunits) - num_scalar;
+    }
 
   /* Calculate which vector contains the result, and which lane of
      that vector we need.  */
@@ -10309,7 +10448,7 @@ vectorizable_live_operation (vec_info *vinfo, stmt_vec_info stmt_info,
 	    }
 	  else
 	    {
-	      if (direct_internal_fn_supported_p (IFN_EXTRACT_LAST, vectype,
+	      if (direct_internal_fn_supported_p (IFN_EXTRACT_LAST_ACTIVE, vectype,
 						  OPTIMIZE_FOR_SPEED))
 		vect_record_loop_mask (loop_vinfo,
 				       &LOOP_VINFO_MASKS (loop_vinfo),
@@ -10444,7 +10583,11 @@ vectorizable_live_operation (vec_info *vinfo, stmt_vec_info stmt_info,
 	  && SSA_NAME_OCCURS_IN_ABNORMAL_PHI (lhs))
 	SSA_NAME_OCCURS_IN_ABNORMAL_PHI (new_tree) = 1;
       gimple *vec_stmt = SSA_NAME_DEF_STMT (vec_lhs);
-      if (TREE_CODE (vec_lhs) != SSA_NAME || SSA_NAME_IS_DEFAULT_DEF (vec_lhs))
+      if (TREE_CODE (vec_lhs) != SSA_NAME
+	  || SSA_NAME_IS_DEFAULT_DEF (vec_lhs)
+	  || (vinfo->bbs[0] != gimple_bb (vec_stmt)
+	      && dominated_by_p (CDI_DOMINATORS, vinfo->bbs[0],
+				 gimple_bb (vec_stmt))))
 	vinfo->insert_seq_on_entry (stmt_info, stmts);
       else if (is_a <gphi *> (vec_stmt))
 	{
@@ -11272,8 +11415,7 @@ vect_update_ivs_after_vectorizer_for_early_breaks (loop_vec_info loop_vinfo)
   /* Write the adjustments at the end of the iv increment.  */
   bool insert_after;
   gimple_stmt_iterator incr_gsi;
-  vect_iv_increment_position (LOOP_VINFO_MAIN_EXIT (loop_vinfo), &incr_gsi,
-			      &insert_after);
+  standard_iv_increment_position (loop, &incr_gsi, &insert_after);
 
   if (insert_after)
     gsi_insert_seq_after (&incr_gsi, stmts, GSI_NEW_STMT);
@@ -11532,7 +11674,9 @@ vect_transform_loop (loop_vec_info loop_vinfo, gimple *loop_vectorized_call)
 		   && !STMT_VINFO_RELEVANT_P (stmt_info)
 		   && !STMT_VINFO_LIVE_P (stmt_info))
 	    {
-	      gcc_assert (!gimple_call_lhs (stmt_info->stmt));
+	      /* With -fno-tree-{dce,dse} we can end up with dead
+		 .MASK_CALL without side-effects and thus with a (dead)
+		 LHS.  So we cannot assert there is no LHS.  */
 	      loop_vinfo->remove_stmt (stmt_info);
 	    }
 	}

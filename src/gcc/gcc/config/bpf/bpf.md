@@ -46,6 +46,7 @@
   UNSPEC_AXCHG
   UNSPEC_ACMP
   UNSPEC_CORE_RELOC
+  UNSPEC_ADDR_SPACE_CAST
 ])
 
 ;;;; Constants
@@ -390,6 +391,25 @@
    *return bpf_output_move (operands, \"{st<mop>\t%0,%1|*(<smop> *) %0 = %1}\");"
 [(set_attr "type" "ldx,alu,alu,stx,st")])
 
+;;;; Address space casts
+
+;; Convert a pointer between the generic address space and the arena
+;; address space.  Operand 2 is the destination address space, operand
+;; 3 the source one, matching the operand order the instruction is
+;; written in.  The instruction is a `mov' with a distinguished offset
+;; field, and the kernel verifier relies on it to give the destination
+;; register the PTR_TO_ARENA type.
+
+(define_insn "addr_space_cast"
+  [(set (match_operand:DI 0 "register_operand"               "=r")
+        (unspec:DI [(match_operand:DI 1 "register_operand"   " r")
+                    (match_operand 2 "const_int_operand"      "n")
+                    (match_operand 3 "const_int_operand"      "n")]
+                   UNSPEC_ADDR_SPACE_CAST))]
+  ""
+  "{addr_space_cast\t%0,%1,%2,%3|%0 = addr_space_cast(%1, %2, %3)}"
+  [(set_attr "type" "alu")])
+
 ;;;; Shifts
 
 (define_mode_iterator SIM [(SI "bpf_has_alu32") DI])
@@ -534,18 +554,24 @@
 	      (use (match_operand 3 ""))])]	;; struct_value_size_rtx
   ""
 {
-  rtx target = XEXP (operands[0], 0);
+  rtx target = bpf_check_call_target (XEXP (operands[0], 0));
   emit_call_insn (gen_call_internal (target, operands[1]));
   DONE;
 })
 
+;; Emit a direct call for a constant address (S), or an indirect call
+;; for a register (r), the latter unless disabled by -mno-callx.
+;; Indirect calls are spelled `callx rN' in the pseudo-C dialect but
+;; `call %rN' in the normal one.
 (define_insn "call_internal"
-  [(call (mem:DI (match_operand:DI 0 "call_operand" "Sr"))
+  [(call (mem:DI (match_operand:DI 0 "call_operand" "S,r"))
          (match_operand:SI 1 "general_operand" ""))]
   ;; operands[2] is next_arg_register
   ;; operands[3] is struct_value_size_rtx.
   ""
-  { return bpf_output_call ("call\t%0", operands, 0); }
+  "@
+   *return bpf_output_call (\"call\t%0\", operands, 0);
+   *return bpf_output_call (\"{call\t%0|callx\t%0}\", operands, 0);"
   [(set_attr "type" "jmp")])
 
 (define_expand "call_value"
@@ -555,7 +581,7 @@
 	      (use (match_operand 3 ""))])]		;; next_arg_reg
   ""
 {
-  rtx target = XEXP (operands[1], 0);
+  rtx target = bpf_check_call_target (XEXP (operands[1], 0));
   emit_call_insn (gen_call_value_internal (operands[0], target,
                                            operands[2]));
   DONE;
@@ -563,12 +589,14 @@
 
 (define_insn "call_value_internal"
   [(set (match_operand 0 "register_operand" "")
-	(call (mem:DI (match_operand:DI 1 "call_operand" "Sr"))
+	(call (mem:DI (match_operand:DI 1 "call_operand" "S,r"))
 	      (match_operand:SI 2 "general_operand" "")))]
   ;; operands[3] is next_arg_register
   ;; operands[4] is struct_value_size_rtx.
   ""
-  { return bpf_output_call ("call\t%1", operands, 1); }
+  "@
+   *return bpf_output_call (\"call\t%1\", operands, 1);
+   *return bpf_output_call (\"{call\t%1|callx\t%1}\", operands, 1);"
   [(set_attr "type" "jmp")])
 
 (define_insn "sibcall"

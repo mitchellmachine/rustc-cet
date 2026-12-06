@@ -1,3 +1,131 @@
+2026-12-01  Joseph Myers  <josmyers@redhat.com>
+
+	PR c/96570
+	* c-attribs.cc (handle_no_implicit_truncation_attribute): New
+	function.
+	(c_common_gnu_attributes): Add no_implicit_truncation.
+	* c-warn.cc (conversion_warning): Handle -Wconversion-attribute
+	warnings for narrowing conversion from type with
+	no_implicit_truncation attribute.
+	(warnings_for_convert_and_check): Warn for widening conversion
+	to type with no_implicit_truncation attribute.
+	* c.opt (Wconversion-attribute): New option.
+
+2026-11-26  Jakub Jelinek  <jakub@redhat.com>
+
+	PR middle-end/128459
+	* c-common.h (enum rid): Add RID_BUILTIN_BITCOMPRESSG and
+	RID_BUILTIN_BITEXPANDG enumerators.
+	* c-common.cc (c_common_reswords): Add __builtin_bitcompressg and
+	__builtin_bitexpandg entries.
+
+2026-11-25  Jakub Jelinek  <jakub@redhat.com>
+
+	PR c/128184
+	* c-common.cc (atomic_bitint_fetch_using_cas_loop): For
+	__atomic_fetch_nand, __atomic_nand_fetch, __sync_fetch_and_nand
+	and __sync_nand_and_fetch use ~(*ptr & value) rather than
+	(~*ptr) & value.
+
+2026-11-24  Jakub Jelinek  <jakub@redhat.com>
+
+	* c.opt (Wdeprecated-octal-literal): New warning.
+	* c.opt.urls: Regenerate.
+	* c-opts.cc (c_common_post_options): Enable -Wdeprecated-octal-literal
+	by default for C++29.
+
+2026-11-21  Jakub Jelinek  <jakub@redhat.com>
+
+	P0085R5
+	* c-cppbuiltin.cc (c_cpp_builtins): Predefine __cpp_0o_octals
+	for C++29.
+
+2026-11-12  Jason Merrill  <jason@redhat.com>
+
+	* c-opts.cc (c_common_post_options): Adjust comment.
+
+2026-11-11  Matt Turner  <mattst88@gmail.com>
+
+	PR c/125418
+	* c-attribs.cc (parse_tls_model): New function, split out of...
+	(handle_tls_model_attribute): ...here.  Use it.  Do not add the
+	attribute if its argument is not a string.
+	(weak_decl_tls_model): New function.
+	* c-common.h (parse_tls_model, weak_decl_tls_model): Declare.
+	* c-pragma.cc (apply_pragma_weak): Call weak_decl_tls_model after
+	declaring a symbol weak.
+
+2026-11-10  Arsen Arsenović  <aarsenovic@baylibre.com>
+
+	* c-ada-spec.cc (dump_ada_node): Update to use new qualifier set
+	APIs.
+	* c-common.cc (c_apply_type_quals_to_decl): Update to receive
+	cv_qualifier.
+	(complete_array_type): Use qualifier_set instead of 'int' for
+	sets of qualifiers.
+	(get_atomic_generic_size): Update to use new qualifier set APIs.
+	* c-common.h (c_apply_type_quals_to_decl): Update to receive
+	cv_qualifier.  Provide an overload that takes a qualifier_set as
+	convenience.
+	(c_build_qualified_type): Update to receive qualifier_set
+	instead of an int.
+	* c-format.cc (deref_n_times): Use TYPE_UNQUALIFIED instead of
+	constant zero.
+	* c-pretty-print.cc (pp_c_cv_qualifiers): Update to receive
+	cv_qualifier.
+	(pp_c_type_qualifier_list): Stop using 'int' for CV-qualifier
+	sets.
+	(c_pretty_printer::direct_abstract_declarator): Ditto.
+	* c-pretty-print.h (pp_c_cv_qualifiers): Update to receive
+	cv_qualifier.
+
+2026-11-07  Jakub Jelinek  <jakub@redhat.com>
+
+	PR middle-end/128111
+	* c-common.h (enum rid): Add RID_BUILTIN_CLMULG enumerator.
+	* c-common.cc (c_common_reswords): Add __builtin_clmulg entry.
+
+2026-10-27  Jørgen Kvalsvik  <j@lambda.is>
+
+	* c-pragma.cc (handle_pragma_suppress_coverage): Don't warn on
+	nested begin.
+	* c-pragma.h (suppress_coverage_begin): Change return type to
+	void.
+
+2026-10-26  Kael Andrew Alonzo Franco  <kaelfandrew@gmail.com>
+
+	PR c/128120
+	* c-attribs.cc (has_attribute): Fix ICE on
+	__builtin_has_attribute (var, pure).
+
+2026-10-16  Konstantinos Eleftheriou  <konstantinos.eleftheriou@vrull.eu>
+
+	* c-cppbuiltin.cc (c_cpp_builtins_optimize_pragma): Define or
+	undefine __UNSAFE_MATH_OPTIMIZATIONS__.
+
+2026-10-12  Josef Melcr  <josef.melcr@suse.com>
+
+	PR c/127464
+	* c-attribs.cc (handle_callback_only_attribute): Reject
+	unprototyped functions.
+
+2026-10-09  Tobias Burnus  <tburnus@baylibre.com>
+
+	PR middle-end/127723
+	* c-omp.cc (c_omp_declare_simd_clauses_to_numbers): Add sorry
+	diagnostic for simdlen with scaled modifer, moved from
+	omp-simd-clone.cc to ensure it is always active.
+
+2026-10-07  Jason Merrill  <jason@redhat.com>
+
+	* c.opt.urls: Regenerate.
+
+2026-10-07  Jason Merrill  <jason@redhat.com>
+
+	P1811
+	PR c++/99000
+	* c.opt (fmodule-include-translate): New option.
+
 2026-10-03  Jakub Jelinek  <jakub@redhat.com>
 
 	P3950R1

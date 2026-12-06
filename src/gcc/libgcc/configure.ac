@@ -4,6 +4,7 @@ sinclude(../config/enable.m4)
 sinclude(../config/tls.m4)
 sinclude(../config/toolexeclibdir.m4)
 sinclude(../config/acx.m4)
+sinclude(../config/mmap.m4)
 sinclude(../config/no-executables.m4)
 sinclude(../config/lib-ld.m4)
 sinclude(../config/override.m4)
@@ -29,25 +30,9 @@ AC_ARG_WITH(cross-host,
 AC_ARG_WITH(ld,
 [  --with-ld               arrange to use the specified ld (full pathname)])
 
-if test "${srcdir}" = "."; then
-  if test -n "${with_build_subdir}"; then
-    libgcc_topdir="${srcdir}/../.."
-    with_target_subdir=
-  elif test -z "${with_target_subdir}"; then
-    libgcc_topdir="${srcdir}/.."
-  else
-    if test "${with_target_subdir}" != "."; then
-      libgcc_topdir="${srcdir}/${with_multisrctop}../.."
-    else
-      libgcc_topdir="${srcdir}/${with_multisrctop}.."
-    fi
-  fi
-else
-  libgcc_topdir="${srcdir}/.."
-fi
+libgcc_topdir="${srcdir}/.."
 AC_SUBST(libgcc_topdir)
-AC_CONFIG_AUX_DIR($libgcc_topdir)
-AC_CONFIG_HEADER(auto-target.h:config.in)
+AC_CONFIG_HEADERS([auto-target.h:config.in])
 
 AC_ARG_ENABLE(shared,
 [  --disable-shared        don't provide a shared libgcc],
@@ -229,10 +214,8 @@ AS_VAR_ARITH([long_double_type_size], [$ac_cv_sizeof_long_double \* 8])
 AC_SUBST(double_type_size)
 AC_SUBST(long_double_type_size)
 
-AC_CHECK_HEADERS(inttypes.h stdint.h stdlib.h ftw.h \
-	unistd.h sys/stat.h sys/types.h \
-	string.h strings.h memory.h sys/auxv.h sys/mman.h)
-AC_HEADER_STDC
+AC_CHECK_HEADERS(stdlib.h ftw.h string.h strings.h memory.h)
+AC_CHECK_HEADERS(ftw.h sys/mman.h)
 
 # Check for decimal float support.
 AC_CACHE_CHECK([whether decimal floating point is supported], [libgcc_cv_dfp],
@@ -419,6 +402,8 @@ case ${host} in
 # check if we have VSX (ISA 2.06) support to build the software libraries, and
 # whether the assembler can handle xsaddqp for hardware support.  Also check if
 # a new glibc is being used so that __builtin_cpu_supports can be used.
+#
+# Add float16 support also
 powerpc*-*-linux*)
   saved_CFLAGS="$CFLAGS"
   CFLAGS="$CFLAGS -mabi=altivec -mvsx -mfloat128"
@@ -476,6 +461,15 @@ powerpc*-*-linux*)
 	__attribute__ ((__ifunc__ ("conv_resolver")));])],
     [libgcc_cv_powerpc_3_1_float128_hw=yes],
     [libgcc_cv_powerpc_3_1_float128_hw=no])])
+  CFLAGS="$saved_CFLAGS"
+
+  CFLAGS="$CFLAGS -mfloat16 -Wno-psabi"
+  AC_CACHE_CHECK([whether the PowerPC can build the _Float16 libraries],
+		 [libgcc_cv_powerpc_float16],
+		 [AC_COMPILE_IFELSE(
+    [AC_LANG_SOURCE([_Float16 addf16 (_Float16 a, _Float16 b) { return a + b; }])],
+    [libgcc_cv_powerpc_float16=yes],
+    [libgcc_cv_powerpc_float16=no])])
   CFLAGS="$saved_CFLAGS"
 esac
 

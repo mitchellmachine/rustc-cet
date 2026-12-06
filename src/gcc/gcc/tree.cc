@@ -64,7 +64,6 @@ along with GCC; see the file COPYING3.  If not see
 #include "ipa-utils.h"
 #include "selftest.h"
 #include "stringpool.h"
-#include "attribs.h"
 #include "rtl.h"
 #include "regs.h"
 #include "tree-vector-builder.h"
@@ -76,6 +75,9 @@ along with GCC; see the file COPYING3.  If not see
 #include "asan.h"
 #include "ubsan.h"
 #include "attr-callback.h"
+
+/* For qualifier_set::{join,merge}.  */
+#include "stdbackport/expected"
 
 /* Names of tree components.
    Used for printing out the tree and error messages.  */
@@ -283,7 +285,7 @@ static GTY ((cache ("gt_value_expr_mark")))
 static GTY ((cache))
      hash_table<tree_vec_map_cache_hasher> *debug_args_for_decl;
 
-static void set_type_quals (tree, int);
+static void set_type_quals (tree, qualifier_set);
 static void print_type_hash_statistics (void);
 static void print_debug_expr_statistics (void);
 static void print_value_expr_statistics (void);
@@ -364,7 +366,7 @@ unsigned const char omp_clause_num_ops[] =
   1, /* OMP_CLAUSE_THREAD_LIMIT  */
   0, /* OMP_CLAUSE_PROC_BIND  */
   1, /* OMP_CLAUSE_SAFELEN  */
-  1, /* OMP_CLAUSE_SIMDLEN  */
+  3, /* OMP_CLAUSE_SIMDLEN  */
   0, /* OMP_CLAUSE_DEVICE_TYPE  */
   0, /* OMP_CLAUSE_FOR  */
   0, /* OMP_CLAUSE_PARALLEL  */
@@ -1025,10 +1027,8 @@ set_decl_section_name (tree node, const char *value)
       if (!snode)
 	return;
     }
-  else if (VAR_P (node))
-    snode = varpool_node::get_create (node);
   else
-    snode = cgraph_node::get_create (node);
+    snode = symtab_node::get_create (node);
   snode->set_section (value);
 }
 
@@ -1043,11 +1043,7 @@ set_decl_section_name (tree decl, const_tree other)
   struct symtab_node *other_node = symtab_node::get (other);
   if (other_node)
     {
-      struct symtab_node *decl_node;
-      if (VAR_P (decl))
-    decl_node = varpool_node::get_create (decl);
-      else
-    decl_node = cgraph_node::get_create (decl);
+      struct symtab_node *decl_node = symtab_node::get_create (decl);
       decl_node->set_section (*other_node);
     }
   else
@@ -1863,7 +1859,9 @@ wide_int_to_tree_1 (tree type, const wide_int_ref &pcst)
       switch (code)
 	{
 	/* This could represent the C++ std::meta::info type.  */
-	case LANG_TYPE:
+	case OPAQUE_TYPE:
+	  gcc_assert (SCALAR_INT_MODE_P (TYPE_MODE (type)));
+	  /* Fallthru.  */
 	case NULLPTR_TYPE:
 	  gcc_assert (hwi == 0);
 	  /* Fallthru.  */
@@ -2040,7 +2038,9 @@ cache_integer_cst (tree t, bool might_duplicate ATTRIBUTE_UNUSED)
   switch (TREE_CODE (type))
     {
     /* This could represent the C++ std::meta::info type.  */
-    case LANG_TYPE:
+    case OPAQUE_TYPE:
+      gcc_assert (SCALAR_INT_MODE_P (TYPE_MODE (type)));
+      /* Fallthru.  */
     case NULLPTR_TYPE:
       gcc_checking_assert (integer_zerop (t));
       /* Fallthru.  */
@@ -5703,17 +5703,166 @@ protected_set_expr_location_if_unset (tree t, location_t loc)
     protected_set_expr_location (t, loc);
 }
 
-/* Set the type qualifiers for TYPE to TYPE_QUALS, which is a bitmask
-   of the various TYPE_QUAL values.  */
+
+/* Attempt to produce a qualifier_set that's a merge of qualifiers in THIS and
+   OTHER.  Such a qualifier set can be used instead of either THIS or OTHER
+   safely.  (i.e. if a type was qualified by either THIS or OTHER, it can be
+   qualified by their merge instead safely, possibly through a conversion)
+
+   This operation may fail.  In that case, the error value returned provides
+   reasoning for the failure.
+
+   If STRICT_ADDR_SPACE, then no address space mismatch is permitted.  This is
+   useful if merging below the top-level of pointers (i.e. in a case such as
+   'AS1 T**' vs 'AS2 T**').
+
+   You'll need to include stdbackport/expected to use this.  */
+
+gcc::expected<qualifier_set, qualifier_set::merge_error>
+qualifier_set::merge (qualifier_set other,
+		      bool strict_addr_space /* = false */) const
+{
+  using ME = qualifier_set::merge_error;
+
+  if (has (TYPE_QUAL_ATOMIC) != other.has (TYPE_QUAL_ATOMIC))
+    return gcc::make_unexpected (ME::atomic_mismatch);
+
+  auto cv_merged = cv_quals () | other.cv_quals ();
+  auto as1 = addr_space ();
+  auto as2 = other.addr_space ();
+
+  addr_space_t as_super;
+  if (as1 == as2)
+    as_super = as1;
+  else if (!strict_addr_space
+	   && targetm.addr_space.subset_p (as1, as2))
+    as_super = as2;
+  else if (!strict_addr_space
+	   && targetm.addr_space.subset_p (as2, as1))
+    as_super = as1;
+  else
+    return gcc::make_unexpected (ME::disjoint_address_spaces);
+
+  return qualifier_set {cv_merged, as_super};
+}
+
+/* Return a qualifier set that has all the qualifiers of THIS and OTHER.
+   Unlike 'merge', this operation operates purely syntactically; if THIS is
+   {q1_1, q1_2, ..., q1_i} and OTHER {q2_1, q2_2, ..., q2_j}, then returns the
+   qualifier set obtained by concatenating the sequences q1 and q2 without
+   duplicates, if such a qualifier set is valid.
+
+   Specifically, this implies that if THIS or OTHER both (syntactically)
+   contain an address space qualifier, and they're different, the operation
+   fails (even if one is subset of the other).
+
+   This operation may fail.  In that case, the error value returned provides
+   reasoning for the failure.
+
+   You'll need to include stdbackport/expected to use this.  */
+
+gcc::expected<qualifier_set, qualifier_set::join_error>
+qualifier_set::join (qualifier_set other) const
+{
+  using JE = qualifier_set::join_error;
+  auto cv_merged = cv_quals () | other.cv_quals ();
+  auto as1 = addr_space ();
+  auto as2 = other.addr_space ();
+
+  addr_space_t as = ADDR_SPACE_GENERIC;
+  if (as1 == as2)
+    as = as1;
+  else if (!ADDR_SPACE_GENERIC_P (as1) && !ADDR_SPACE_GENERIC_P (as2))
+    return gcc::make_unexpected (JE::double_addr_space);
+  else if (ADDR_SPACE_GENERIC_P (as1))
+    as = as2;
+  else
+    as = as1;
+
+  return qualifier_set {cv_merged, as};
+}
+
+/* Returns true if qualifiers in OTHER can be replaced with qualifiers in THIS
+   safely.
+
+   If !POINTEE, such a replacement is safe iff 'cv2 int *' can be converted
+   into 'cv1 int *' where cv1 are the qualifiers in THIS and cv2 the qualifiers
+   in OTHER.
+
+   Otherwise, such a replacement is safe iff 'cv2 int * const *' can be
+   converted into 'cv1 int * const *' with cv1 and cv2 as above.  */
+
+bool
+qualifier_set::superset_of (qualifier_set other,
+			    bool pointee /* = false */) const
+{
+  /* Compatible if THIS contains all of CVR of OTHER, has the same value of
+     the _Atomic qualifier as OTHER, and has a superset address space.
+
+     If POINTEE, then it must be possible to reinterpret the value of one
+     qualification as a value of the other qualification, and thus, the
+     address spaces must be strictly equal.  */
+  auto cv_this = cv_quals ();
+  auto cv_other = other.cv_quals ();
+  auto as_this = addr_space ();
+  auto as_other = other.addr_space ();
+  return ((cv_this & cv_other) == cv_other
+	  /* Differences in the _Atomic qualifier cannot be crossed.  */
+	  && (cv_this & TYPE_QUAL_ATOMIC) == (cv_other & TYPE_QUAL_ATOMIC)
+	  && (as_this == as_other
+	      || (!pointee
+		  && targetm.addr_space.subset_p (as_other, as_this))));
+}
+
+DEBUG_FUNCTION void
+qualifier_set::debug () const
+{
+  putc ('{', stderr);
+  cv_qualifier cv;
+  addr_space_t as;
+  std::tie (cv, as) = split ();
+  bool has_previous = false;
+  auto handle_bit = [&] (cv_qualifier bit, const char *lbl)
+  {
+    if (!(cv & bit))
+      return;
+
+    if (has_previous)
+      fputs (", ", stderr);
+
+    has_previous = true;
+    fputs (lbl, stderr);
+  };
+
+  handle_bit (TYPE_QUAL_CONST, "const");
+  handle_bit (TYPE_QUAL_VOLATILE, "volatile");
+  handle_bit (TYPE_QUAL_RESTRICT, "restrict");
+  handle_bit (TYPE_QUAL_ATOMIC, "_Atomic");
+
+  /* If new bits appear, let the developer know.  */
+  static_assert ((TYPE_QUAL_CONST | TYPE_QUAL_VOLATILE | TYPE_QUAL_RESTRICT
+		  | TYPE_QUAL_ATOMIC)
+		 == TYPE_QUAL_ALL,
+		"new qualifiers added, update handle_bit calls above");
+
+  if (has_previous)
+    fputs (", ", stderr);
+
+  fprintf (stderr, "AS%d", as);
+
+  fputs ("}\n", stderr);
+}
+
+/* Set the type qualifiers for TYPE to TYPE_QUALS.  */
 
 static void
-set_type_quals (tree type, int type_quals)
+set_type_quals (tree type, qualifier_set type_quals)
 {
-  TYPE_READONLY (type) = (type_quals & TYPE_QUAL_CONST) != 0;
-  TYPE_VOLATILE (type) = (type_quals & TYPE_QUAL_VOLATILE) != 0;
-  TYPE_RESTRICT (type) = (type_quals & TYPE_QUAL_RESTRICT) != 0;
-  TYPE_ATOMIC (type) = (type_quals & TYPE_QUAL_ATOMIC) != 0;
-  TYPE_ADDR_SPACE (type) = DECODE_QUAL_ADDR_SPACE (type_quals);
+  TYPE_READONLY (type) = type_quals.has (TYPE_QUAL_CONST);
+  TYPE_VOLATILE (type) = type_quals.has (TYPE_QUAL_VOLATILE);
+  TYPE_RESTRICT (type) = type_quals.has (TYPE_QUAL_RESTRICT);
+  TYPE_ATOMIC (type) = type_quals.has (TYPE_QUAL_ATOMIC);
+  TYPE_ADDR_SPACE (type) = type_quals.addr_space ();
 }
 
 /* Returns true iff CAND and BASE have equivalent language-specific
@@ -5789,7 +5938,7 @@ check_base_type (const_tree cand, const_tree base)
     return true;
   /* Atomic types increase minimal alignment.  We must to do so as well
      or we get duplicated canonical types. See PR88686.  */
-  if ((TYPE_QUALS (cand) & TYPE_QUAL_ATOMIC))
+  if (TYPE_QUALS (cand).has (TYPE_QUAL_ATOMIC))
     {
       /* See if this object can map to a basic atomic type.  */
       tree atomic_type = find_atomic_core_type (cand);
@@ -5802,7 +5951,7 @@ check_base_type (const_tree cand, const_tree base)
 /* Returns true iff CAND is equivalent to BASE with TYPE_QUALS.  */
 
 bool
-check_qualified_type (const_tree cand, const_tree base, int type_quals)
+check_qualified_type (const_tree cand, const_tree base, qualifier_set type_quals)
 {
   return (TYPE_QUALS (cand) == type_quals
 	  && check_base_type (cand, base)
@@ -5833,7 +5982,7 @@ check_aligned_type (const_tree cand, const_tree base, unsigned int align)
    return NULL_TREE.  */
 
 tree
-get_qualified_type (tree type, int type_quals)
+get_qualified_type (tree type, qualifier_set type_quals)
 {
   if (TYPE_QUALS (type) == type_quals)
     return type;
@@ -5865,7 +6014,7 @@ get_qualified_type (tree type, int type_quals)
    exist.  This function never returns NULL_TREE.  */
 
 tree
-build_qualified_type (tree type, int type_quals MEM_STAT_DECL)
+build_qualified_type (tree type, qualifier_set type_quals MEM_STAT_DECL)
 {
   tree t;
 
@@ -5878,7 +6027,7 @@ build_qualified_type (tree type, int type_quals MEM_STAT_DECL)
       t = build_variant_type_copy (type PASS_MEM_STAT);
       set_type_quals (t, type_quals);
 
-      if (((type_quals & TYPE_QUAL_ATOMIC) == TYPE_QUAL_ATOMIC))
+      if (type_quals.has (TYPE_QUAL_ATOMIC))
 	{
 	  /* See if this object can map to a basic atomic type.  */
 	  tree atomic_type = find_atomic_core_type (type);
@@ -6074,10 +6223,8 @@ decl_init_priority_insert (tree decl, priority_type priority)
       if (!snode)
 	return;
     }
-  else if (VAR_P (decl))
-    snode = varpool_node::get_create (decl);
   else
-    snode = cgraph_node::get_create (decl);
+    snode = symtab_node::get_create (decl);
   snode->set_init_priority (priority);
 }
 
@@ -11568,7 +11715,7 @@ signed_or_unsigned_type_for (int unsignedp, tree type)
   else
     return NULL_TREE;
 
-  if (TREE_CODE (type) == BITINT_TYPE)
+  if (BITINT_TYPE_P (type))
     return build_bitint_type (bits, unsignedp);
   return build_nonstandard_integer_type (bits, unsignedp);
 }
@@ -11841,7 +11988,8 @@ walk_type_fields (tree type, walk_tree_fn func, void *data,
    called with the DATA and the address of each sub-tree.  If FUNC returns a
    non-NULL value, the traversal is stopped, and the value returned by FUNC
    is returned.  If PSET is non-NULL it is used to record the nodes visited,
-   and to avoid visiting a node more than once.  */
+   and to avoid visiting a node more than once.
+   Note that TREE_PURPOSE is not walked.  */
 
 tree
 walk_tree_1 (tree *tp, walk_tree_fn func, void *data,
@@ -11997,6 +12145,16 @@ walk_tree_1 (tree *tp, walk_tree_fn func, void *data,
 	  WALK_SUBTREE (OMP_CLAUSE_OPERAND (t, i));
 	WALK_SUBTREE_TAIL (OMP_CLAUSE_CHAIN (t));
       }
+
+    case OMP_METADIRECTIVE:
+      /* Handle this explicitly as TREE_PURPOSE is usually not walked.  */
+      for (tree t2 = OMP_METADIRECTIVE_VARIANTS (t); t2; t2 = TREE_CHAIN (t2))
+	{
+	  WALK_SUBTREE (OMP_METADIRECTIVE_VARIANT_SELECTOR (t2));
+	  WALK_SUBTREE (OMP_METADIRECTIVE_VARIANT_DIRECTIVE (t2));
+	  WALK_SUBTREE (OMP_METADIRECTIVE_VARIANT_BODY (t2));
+	}
+      break;
 
     case TARGET_EXPR:
       {
@@ -14201,10 +14359,16 @@ type_with_interoperable_signedness (const_tree type)
      signed char and unsigned char.  Similarly fortran FE builds
      C_SIZE_T as signed type, while C defines it unsigned.  */
 
-  return tree_code_for_canonical_type_merging (TREE_CODE (type))
-	   == INTEGER_TYPE
-         && (TYPE_PRECISION (type) == TYPE_PRECISION (signed_char_type_node)
-	     || TYPE_PRECISION (type) == TYPE_PRECISION (size_type_node));
+  if (tree_code_for_canonical_type_merging (TREE_CODE (type)) == INTEGER_TYPE)
+    return (TYPE_PRECISION (type) == TYPE_PRECISION (signed_char_type_node)
+	    || TYPE_PRECISION (type) == TYPE_PRECISION (size_type_node));
+
+  /* The C standard allows aliasing between signed and unsigned variants
+     of the same type.  For INTEGER_TYPEs gimple_get_alias_set handles
+     this and this works because the integer type cache is pre-loaded
+     during streaming.  We do not do this for bitint_type_cache, so handle
+     the aliasing via assigning the same canonical type.  */
+  return TREE_CODE (type) == BITINT_TYPE;
 }
 
 /* Return true iff T1 and T2 are structurally identical for what
@@ -14524,7 +14688,10 @@ verify_opaque_type (const_tree t, tree tv, tree tc)
 	debug_tree (t2);
 	return;
       }
-    if (!OPAQUE_MODE_P (TYPE_MODE (t2)))
+    /* For C++ Reflection, we use the opaque type with a scalar integer
+       mode.  */
+    if (!OPAQUE_MODE_P (TYPE_MODE (t2))
+	&& !SCALAR_INT_MODE_P (TYPE_MODE (t2)))
       {
 	error ("type %s is not with opaque mode", kind_msg);
 	debug_tree (t2);
@@ -14980,9 +15147,8 @@ get_range_pos_neg (tree arg, gimple *stmt)
   while (!get_range_query (cfun)->range_of_expr (r, arg, stmt)
 	 || r.undefined_p () || r.varying_p ())
     {
-      gimple *g = SSA_NAME_DEF_STMT (arg);
-      if (is_gimple_assign (g)
-	  && CONVERT_EXPR_CODE_P (gimple_assign_rhs_code (g)))
+      auto *g = dyn_cast<gassign *> (SSA_NAME_DEF_STMT (arg));
+      if (g && CONVERT_EXPR_CODE_P (gimple_assign_rhs_code (g)))
 	{
 	  tree t = gimple_assign_rhs1 (g);
 	  if (INTEGRAL_TYPE_P (TREE_TYPE (t))
@@ -15656,9 +15822,7 @@ get_attr_nonstring_decl (tree expr, tree *ref)
   tree var = NULL_TREE;
   if (TREE_CODE (decl) == SSA_NAME)
     {
-      gimple *def = SSA_NAME_DEF_STMT (decl);
-
-      if (is_gimple_assign (def))
+      if (auto *def = dyn_cast<gassign *> (SSA_NAME_DEF_STMT (decl)))
 	{
 	  tree_code code = gimple_assign_rhs_code (def);
 	  if (code == ADDR_EXPR

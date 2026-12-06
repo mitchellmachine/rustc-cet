@@ -1,3 +1,310 @@
+2026-11-26  Eric Botcazou  <ebotcazou@adacore.com>
+
+	PR ada/128723
+	PR ada/129058
+	* sem_aggr.adb (Resolve_Array_Aggregate.Resolve_Aggr_Expr):
+	Copy the expression by means of New_Copy_Tree.
+	(Resolve_Delta_Array_Aggregate): Likewise.
+
+2026-11-23  Eric Botcazou  <ebotcazou@adacore.com>
+
+	* exp_ch4.adb (Expand_Allocator_Expression): Allocate the maximum
+	size when the designated type is a mutably tagged type.
+	(Expand_N_Allocator): Likewise.
+	* mutably_tagged.adb (Make_Mutably_Tagged_Conversion): Simplify
+	the existing condition and also reject the cases of an access to
+	object definition and the subtype mark of a qualified expression.
+
+2026-11-23  Eric Botcazou  <ebotcazou@adacore.com>
+
+	PR ada/115666
+	* sem_ch5.adb (Analyze_Assignment): In Ada 2005 and later, do not
+	add an implicit conversion when the RHS is of an anonymous access-
+	to-subprogram type here...
+	* sem_res.adb (Resolve): ...but here instead.
+	(Valid_Conversion): Fix reference to RM rule in error message.
+
+2026-11-23  Eric Botcazou  <ebotcazou@adacore.com>
+
+	PR ada/108610
+	* sem_cat.adb (Get_Categorization): Always return Pure if a pragma
+	Pure is present on the unit.
+
+2026-11-22  Konrad Schwarz  <konrad.schwarz@siemens.com>
+
+	PR ada/128510
+	* doc/gnat_rm.rst: Remove FDL Front-Cover Text.
+	* doc/gnat_ugn.rst: Likewise.
+	* gnat_rm.texi: Regenerate.
+	* gnat_ugn.texi: Likewise.
+
+2026-11-15  Eric Botcazou  <ebotcazou@adacore.com>
+
+	PR ada/128723
+	* sem_aggr.adb (Resolve_Array_Aggregate.Resolve_Aggr_Expr):
+	Preanalyze the expression directly inside a generic unit.
+	(Resolve_Delta_Array_Aggregate): Likewise.
+
+2026-11-15  Eric Botcazou  <ebotcazou@adacore.com>
+
+	PR ada/128693
+	* exp_util.adb (Build_Allocate_Deallocate_Proc): Generate a call to
+	SS_Allocate_Any_Controlled for the secondary stack pool.
+	* rtsfind.ads (RE_Id): Add RE_SS_Allocate_Any_Controlled.
+	(RE_Unit_Table): Add entry for RE_SS_Allocate_Any_Controlled.
+	* libgnat/s-stposu.ads (SS_Allocate_Any_Controlled): Declare.
+	* libgnat/s-stposu.adb: Add clauses for System.Secondary_Stack.
+	(SS_Allocate_Any_Controlled): New procedure.
+
+2026-11-15  Eric Botcazou  <ebotcazou@adacore.com>
+
+	* gcc-interface/gigi.h (ada_type_quals): Tweak.
+
+2026-11-12  Eric Botcazou  <ebotcazou@adacore.com>
+
+	* exp_ch4.adb (Expand_Concatenate): Introduce Rtyp local constant
+	to hold the first subtype of the root type of the result, and use
+	it throughout.  When the result may be null and this first subtype
+	is unconstrained, do not guard the expression built for the lower
+	bound with a redundant condition.  Fix the out-of-range condition
+	guarding the use of a slice for a bounded dynamic concatenation.
+
+2026-11-12  Eric Botcazou  <ebotcazou@adacore.com>
+
+	* gcc-interface/gigi.h (range_cannot_be_superflat): Declare.
+	* gcc-interface/decl.cc (range_cannot_be_superflat): Make public
+	and deal with more nodes denoting a discrete range.
+	(gnat_to_gnu_entity) <E_Array_Subtype>: Do not limit the detection
+	of the superflat case to N_Range nodes.
+	* gcc-interface/trans.cc (get_type_length): Add CANNOT_BE_SUPERFLAT
+	boolean parameter and return the simple formula when it is true.
+	(Attribute_to_gnu) <Attr_Range_Length>: Add third argument to the
+	call to get_type_length.
+	<Attr_Length>: Likewise, after fetching the array subtype of the
+	prefix and then the index of the appropriate dimension.
+
+2026-11-12  Eric Botcazou  <ebotcazou@adacore.com>
+
+	* exp_ch4.adb (Expand_N_If_Expression): Set the Cannot_Be_Superflat
+	flag in the special case of an unidimensional unconstrained array
+	result type and two dependent expressions of constrained subtypes
+	with known bounds.
+
+2026-11-12  Eric Botcazou  <ebotcazou@adacore.com>
+
+	* accessibility.adb (Function_Call_Or_Allocator_Level): Deal with a
+	named access result type in Ada 95 as in other language versions.
+
+2026-11-10  Arsen Arsenović  <aarsenovic@baylibre.com>
+
+	* gcc-interface/decl.cc (gnat_to_gnu_entity): Update uses of
+	qualifiers not to use 'int'.
+	(gnat_to_gnu_component_type): Ditto.
+	* gcc-interface/gigi.h (ada_type_quals): New.  Helper function
+	returning qualifiers for a type relevant to Ada.
+	(change_qualified_type): Update not to use 'int' for qualifiers.
+	* gcc-interface/utils.cc (update_pointer_to): Use ada_type_quals
+	instead of TYPE_QUALS.
+
+2026-11-09  Alexandre Oliva  <oliva@adacore.com>
+
+	* gcc-interface/Make-lang.in: Use ADAC to compile and detect
+	properties of Ada compiler.
+	(ADA_TOOLS_FLAGS_TO_PASS): Pass it down like CC.
+	* gcc-interface/Makefile.in (ADAC): New.  Use it to compile
+	Ada code.
+	(TOOLS_FLAGS_TO_PASS): Pass it down.
+
+2026-11-08  Andrea Boido  <andrea.boido@vector.com>
+
+	PR ada/128457
+	* sem_res.adb (Resolve_Membership_Op): Only perform the special
+	resolution if the left operand is of type universal_integer and
+	the right operand is of a smaller integer type.
+
+2026-11-04  Jonathan Yong  <10walls@gmail.com>
+
+	Revert:
+	2026-11-04  Jürgen Pfeifer  <juergen@familiepfeifer.de>
+		    Zhongteng Gui  <dragon-archer@outlook.com>
+
+	* gcc-interface/Makefile.in (gnatlib-shared-win32): Provide
+	import library.
+
+2026-11-04  Jürgen Pfeifer  <juergen@familiepfeifer.de>
+	    Zhongteng Gui  <dragon-archer@outlook.com>
+
+	* gcc-interface/Makefile.in (gnatlib-shared-win32): Provide
+	import library.
+
+2026-10-31  Eric Botcazou  <ebotcazou@adacore.com>
+
+	* exp_ch6.adb (Expand_Ctrl_Function_Call): Do not return early for
+	the qualified expression of an allocator if the call returns on the
+	secondary stack.
+
+2026-10-31  Eric Botcazou  <ebotcazou@adacore.com>
+
+	* sem_ch12.adb (Analyze_Structural_Associations): Even in the local
+	case, make sure that the implicit instantiation is performed in an
+	appropriate state by the semantic analyzer.
+
+2026-10-31  Ronan Desplanques  <desplanques@adacore.com>
+
+	* sem_ch3.adb (Process_Full_View): Remove bypass and factorize
+	legality check.
+
+2026-10-28  Eric Botcazou  <ebotcazou@adacore.com>
+
+	PR ada/89786
+	* gcc-interface/utils.cc (unchecked_convert): Deal specially with
+	the conversion of the result of a binary operation to an array.
+
+2026-10-27  Ronan Desplanques  <desplanques@adacore.com>
+
+	* sem_ch3.adb (Process_Full_View): Fix test.
+
+2026-10-26  Nicolas Boulenguez  <nicolas@debian.org>
+
+	PR ada/114065
+	* s-oscons-tmplt.c (SIZEOF_tv_nsec): Adjust for Glibc platforms.
+
+2026-10-26  Nicolas Boulenguez  <nicolas@debian.org>
+
+	PR ada/114065
+	* libgnat/g-sothco.ads (Immediat): Use aggregate initial value.
+	* libgnat/s-c_time.ads (Milliseconds_To_Timeval): Remove comment.
+
+2026-10-26  Nicolas Boulenguez  <nicolas@debian.org>
+
+	PR ada/114065
+	* gcc-interface/Makefile.in (cal.o): Remove.
+
+2026-10-22  Eric Botcazou  <ebotcazou@adacore.com>
+
+	PR ada/128044
+	* sem_ch12.adb (Save_Global_References.Reset_Entity): Remove old
+	kludge short-circuiting the resolution of expanded names.
+
+2026-10-22  Guillaume Gomez  <contact@guillaume-gomez.fr>
+
+	* gcc-interface/Make-lang.in: Add compilation of `attr-handlers.c` in
+	Ada front-end.
+	* gcc-interface/utils.cc (handle_novops_attribute)
+	(handle_noinline_attribute, handle_always_inline_attribute)
+	(handle_type_generic_attribute, handle_used_attribute)
+	(handle_target_attribute): Remove functions provided by
+	`attr-handlers.c`.
+	(ada_handle_const_attribute, ada_handle_nothrow_attribute)
+	(ada_handle_expected_throw_attribute, ada_handle_pure_attribute)
+	(ada_handle_nonnull_attribute, ada_handle_sentinel_attribute)
+	(ada_handle_noreturn_attribute, ada_handle_stack_protect_attribute)
+	(ada_handle_no_stack_protector_attribute, ada_handle_strub_attribute)
+	(ada_handle_noclone_attribute, ada_handle_noicf_attribute)
+	(ada_handle_noipa_attribute, ada_handle_leaf_attribute)
+	(ada_handle_malloc_attribute, ada_handle_flatten_attribute)
+	(ada_handle_uninitialized_attribute, ada_handle_cold_attribute)
+	(ada_handle_hot_attribute, ada_handle_simd_attribute)
+	(ada_handle_target_clones_attribute, ada_handle_vector_size_attribute)
+	(ada_handle_vector_type_attribute)
+	(ada_handle_zero_call_used_regs_attribute): Rename from `handle_*` to
+	`ada_handle_*` to avoid conflicts with the functions declared in
+	`attr-handlers.h`.
+	(gnat_internal_attributes): Update accordingly.
+
+2026-10-21  Eric Botcazou  <ebotcazou@adacore.com>
+
+	PR ada/18762
+	PR ada/31417
+	PR ada/38330
+	* sem_ch3.adb (Build_Derived_Record_Type): Set Has_Private_Ancestor
+	on the extension of a formal tagged private type.  Implement the RM
+	7.3(13) subclause consistently independently of whether the derived
+	type itself is declared with discriminants.
+	(Derive_Subprogram): Document the implementation of RM 6.3.1(7).
+	(Process_Full_View): Remove obsolete comment about RM 7.3(13).
+
+2026-10-19  Eric Botcazou  <ebotcazou@adacore.com>
+
+	PR ada/127994
+	* exp_aggr.adb (Late_Expansion): Add Ptr_Typ formal parameter and
+	pass it in the call to Build_Record_Aggr_Code.
+	(Build_Record_Aggr_Code): Add Ptr_Typ formal parameter and pass it
+	in the call to Build_Initialization_Call.
+	(Convert_Aggr_In_Allocator): Remove useless test and pass the type
+	of the temporary in the call to Late_Expansion.
+
+2026-10-19  Liam Powell  <liam@liampwll.com>
+
+	PR ada/127974
+	* libgnat/s-fatgen.adb (Valid): Turn Rep into an imported constant
+	and mask out the sign for the test on its Most Significant Word.
+
+2026-10-19  Eric Botcazou  <ebotcazou@adacore.com>
+
+	PR ada/127994
+	* checks.adb (Build_Discriminant_Checks): Replace all calls to
+	Sem_Util.Within_Init_Proc by calls to Exp_Util.Inside_Init_Proc.
+	* exp_aggr.adb (Build_Record_Aggr_Code): Likewise.
+	* exp_ch2.adb (Expand_Discriminant): Likewise.
+	* exp_ch7.adb (Establish_Transient_Scope): Likewise.
+	* exp_pakd.adb (Expand_Bit_Packed_Element_Set): Likewise.
+	* exp_util.adb (Expand_Subtype_From_Expr): Likewise.
+	* sem_ch3.adb (Analyze_Subtype_Declaration): Likewise.
+	(Build_Discriminated_Subtype): Likewise.
+	* sem_util.adb (Normalize_Actuals): Likewise.
+	(Within_Init_Proc): Delete.
+	* sem_util.ads (Within_Init_Proc): Likewise.
+
+2026-10-16  Eric Botcazou  <ebotcazou@adacore.com>
+
+	PR ada/126321
+	* sem_type.adb (Has_Compatible_Type): Remove code redundant with
+	the Covers routine, and deal specially with operations whose result
+	is of an universal numeric type when they are overloaded.
+
+2026-10-14  Eric Botcazou  <ebotcazou@adacore.com>
+
+	PR ada/127880
+	* contracts.adb (Make_Class_Precondition_Subps): Accept another
+	kind of wrapper subprograms.
+
+2026-10-12  Eric Botcazou  <ebotcazou@adacore.com>
+
+	* libgnat/system-linux-loongarch.ads (Address): Add size clause.
+
+2026-10-12  Yang Yujie  <yangyujie@loongson.cn>
+
+	* libgnat/system-linux-loongarch.ads(Support_Atomic_Primitives):
+	New boolean constant.
+
+2026-10-07  Hodong Kim  <hodong@nimfsoft.com>
+
+	PR ada/127759
+	* libgnat/g-socthi.adb (C_Accept): Do not call Disable_SIGPIPE
+	on failure.
+	(C_Socket): Likewise.
+
+2026-10-07  Eric Botcazou  <ebotcazou@adacore.com>
+
+	PR ada/126448
+	* sem_ch8.adb (Analyze_Subprogram_Renaming): Pass Nam instead of
+	Name (N) in the calls to Find_Renamed_Entity.  Remove if_statement
+	whose condition is always false.
+	(Find_Renamed_Entity): In the overloaded case and if the overload
+	resolution has succeeded, call Mark_Use_Clauses on the entity.
+
+2026-10-07  Eric Botcazou  <ebotcazou@adacore.com>
+
+	PR ada/126125
+	* sem_ch8.adb (Find_Direct_Name): Add missing guard to the manual
+	walk of the scope stack used to cope with the Rtsfind mechanism.
+
+2026-10-07  Eric Botcazou  <ebotcazou@adacore.com>
+
+	PR ada/127756
+	* exp_util.adb (Find_Protection_Type): Remove early return.
+
 2026-09-29  Eric Botcazou  <ebotcazou@adacore.com>
 
 	* exp_aggr.adb (Initialize_Discriminants): Delete.

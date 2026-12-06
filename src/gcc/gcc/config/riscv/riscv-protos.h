@@ -115,7 +115,7 @@ extern int riscv_address_insns (rtx, machine_mode, bool);
 extern int riscv_const_insns (rtx, bool);
 extern int riscv_split_const_insns (rtx);
 extern int riscv_load_store_insns (rtx, rtx_insn *);
-extern rtx riscv_emit_move (rtx, rtx);
+extern rtx_insn *riscv_emit_move (rtx, rtx);
 extern bool riscv_split_symbol (rtx, rtx, machine_mode, rtx *);
 extern bool riscv_split_symbol_type (enum riscv_symbol_type);
 extern rtx riscv_unspec_address (rtx, enum riscv_symbol_type);
@@ -154,6 +154,7 @@ extern void riscv_expand_float_scc (rtx, enum rtx_code, rtx, rtx,
 extern void riscv_expand_conditional_branch (rtx, enum rtx_code, rtx, rtx);
 extern rtx riscv_emit_unary (enum rtx_code code, rtx dest, rtx x);
 extern rtx riscv_emit_binary (enum rtx_code code, rtx dest, rtx x, rtx y);
+extern enum rtx_code riscv_flag_select_code (rtx, rtx, rtx);
 #endif
 extern bool riscv_expand_conditional_move (rtx, rtx, rtx, rtx);
 extern rtx riscv_legitimize_call_address (rtx, bool);
@@ -251,7 +252,7 @@ struct common_vector_cost
      specially below.  */
   const int fp_stmt_cost;
 
-  /* Gather/scatter vectorization cost.  */
+  /* Gather/scatter vectorization cost per element.  */
   const int gather_load_cost;
   const int scatter_store_cost;
 
@@ -270,8 +271,8 @@ struct common_vector_cost
   /* Cost of a scalar-to-vector operation.  */
   const int scalar_to_vec_cost;
 
-  /* Cost of a permute operation.  */
-  const int permute_cost;
+  /* Cost of a permute operation for LMUL 1, 2, 4, 8.  */
+  const int permute_cost[4];
 
   /* Cost of an aligned vector load.  */
   const int align_load_cost;
@@ -615,6 +616,24 @@ enum avl_type
   VLMAX = 1,
   VLS = 2,
 };
+
+enum vec_perm_op_type
+{
+  VEC_PERM_OP_SLIDE,
+  VEC_PERM_OP_GATHER,
+  VEC_PERM_OP_MERGE,
+  VEC_PERM_OP_COMPRESS,
+  VEC_PERM_OP_INTERLEAVE,
+  VEC_PERM_OP_ZIP,
+  VEC_PERM_OP_ALU
+};
+
+struct vec_perm_op
+{
+  enum vec_perm_op_type type;
+  machine_mode mode;
+};
+
 /* Routines implemented in riscv-vector-builtins.cc.  */
 void init_builtins (void);
 void reinit_builtins (void);
@@ -624,7 +643,8 @@ bool builtin_type_p (const_tree);
 #ifdef GCC_TARGET_H
 bool verify_type_context (location_t, type_context_kind, const_tree, bool);
 bool expand_vec_perm_const (machine_mode, machine_mode, rtx, rtx, rtx,
-			    const vec_perm_indices &);
+			    const vec_perm_indices &,
+			    vec<vec_perm_op> * = nullptr);
 #endif
 void handle_pragma_vector (void);
 tree builtin_decl (unsigned, bool);
@@ -666,10 +686,10 @@ enum mask_policy
 };
 
 /* Values for the VTYPE altfmt field.  Instructions that do not care about
-   altfmt leave the "altfmt" insn attribute at its default (INVALID_ATTRIBUTE);
-   FP8 instructions select between standard (ALTFMT_NONE, E4M3) and the
-   alternate format (ALTFMT_ALT, E5M2) by setting the attribute via an
-   operand.  */
+   altfmt leave the "altfmt" insn attribute at its default (INVALID_ATTRIBUTE).
+   FP8 instructions select between standard (ALTFMT_NONE, E4M3) and alternate
+   (ALTFMT_ALT, E5M2) formats.  Dot-product instructions use distinct UNSPECs
+   to select the signedness or FP8 format of vs1 statically.  */
 enum altfmt_type
 {
   ALTFMT_NONE = 0,
@@ -869,10 +889,27 @@ enum riscv_fusion_pairs
   RISCV_FUSE_BFEXT = HOST_WIDE_INT_1U << 10,
   RISCV_FUSE_EXPANDED_LD = HOST_WIDE_INT_1U << 11,
   RISCV_FUSE_B_ALUI = HOST_WIDE_INT_1U << 12,
+  RISCV_FUSE_SUB_SEQZ = HOST_WIDE_INT_1U << 13,
+  RISCV_FUSE_ADD_ST = HOST_WIDE_INT_1U << 14,
+  RISCV_FUSE_ADD_ANDI = HOST_WIDE_INT_1U << 15,
+  RISCV_FUSE_ANDI_ADD = HOST_WIDE_INT_1U << 16,
+  RISCV_FUSE_LOGIC_LOGIC = HOST_WIDE_INT_1U << 17,
+  RISCV_FUSE_SLLI_SRLI = HOST_WIDE_INT_1U << 18,
+  RISCV_FUSE_SRLI_ADD = HOST_WIDE_INT_1U << 19,
+  RISCV_FUSE_PREINDEX_ST = HOST_WIDE_INT_1U << 20,
+  RISCV_FUSE_POSTINDEX_LD = HOST_WIDE_INT_1U << 21,
+  RISCV_FUSE_POSTINDEX_ST = HOST_WIDE_INT_1U << 22,
+  RISCV_FUSE_LDST_PAIR_INC = HOST_WIDE_INT_1U << 23,
+  RISCV_FUSE_LDST_PAIR_DEC = HOST_WIDE_INT_1U << 24,
+  RISCV_FUSE_FLDFST_PAIR_INC = HOST_WIDE_INT_1U << 25,
+  RISCV_FUSE_FLDFST_PAIR_DEC = HOST_WIDE_INT_1U << 26,
 };
 
 extern bool riscv_macro_fusion_p (void);
 extern bool riscv_macro_fusion_pair_p (rtx_insn *, rtx_insn *);
+extern enum riscv_fusion_pairs riscv_get_fusion_pair_type (rtx_insn *,
+						    rtx_insn *);
+extern void riscv_sched_fusion_priority (rtx_insn *, int, int *, int *);
 extern unsigned HOST_WIDE_INT riscv_get_fusible_ops (void);
 
 /* Routines implemented in thead.cc.  */

@@ -1215,6 +1215,9 @@ riscv_subset_list::check_conflict_ext ()
 	error_at (*m_loc, "%<-march=%s%>: zcd conflicts with zcmp", m_arch);
     }
 
+  if (lookup ("zclsd") && lookup ("zcf"))
+    error_at (*m_loc, "%<-march=%s%>: zclsd conflicts with zcf", m_arch);
+
   if ((lookup ("v") || lookup ("zve32x")
 	 || lookup ("zve64x") || lookup ("zve32f")
 	 || lookup ("zve64f") || lookup ("zve64d")
@@ -1499,6 +1502,10 @@ static const riscv_extra_ext_flag_table_t riscv_extra_ext_flag_table[] =
   RISCV_EXT_FLAG_ENTRY ("zve64d",   x_riscv_vector_elen_flags, MASK_VECTOR_ELEN_FP_64),
   RISCV_EXT_FLAG_ENTRY ("zvfbfmin", x_riscv_vector_elen_flags, MASK_VECTOR_ELEN_BF_16),
   RISCV_EXT_FLAG_ENTRY ("zvfbfwma", x_riscv_vector_elen_flags, MASK_VECTOR_ELEN_BF_16),
+  RISCV_EXT_FLAG_ENTRY ("zvfwdota16bf", x_riscv_vector_elen_flags,
+			MASK_VECTOR_ELEN_BF_16),
+  RISCV_EXT_FLAG_ENTRY ("zvfwbdota16bf", x_riscv_vector_elen_flags,
+			MASK_VECTOR_ELEN_BF_16),
   RISCV_EXT_FLAG_ENTRY ("zvfhmin",  x_riscv_vector_elen_flags, MASK_VECTOR_ELEN_FP_16),
   RISCV_EXT_FLAG_ENTRY ("zvfh",     x_riscv_vector_elen_flags, MASK_VECTOR_ELEN_FP_16),
   RISCV_EXT_FLAG_ENTRY ("zvfofp8min", x_riscv_vector_elen_flags,

@@ -861,6 +861,14 @@ users:
   account: dehao
   inactive: true
 - sn: Chen
+  cn: Jiawei
+  email:
+  - jiawei@iscas.ac.cn
+  - jiawei@gcc.gnu.org
+  roles:
+  - WriteAfter
+  account: jiawei
+- sn: Chen
   cn: Zhongyao Chen
   email:
   - chenzhongyao.hit@gmail.com
@@ -1398,6 +1406,16 @@ users:
   roles:
   - WriteAfter
   account: lhtin
+- sn: Dos Reis
+  cn: Gabriel Dos Reis
+  email:
+  - gdr@integrable-solutions.net
+  - gdr@gcc.gnu.org
+  roles:
+  - WriteAfter
+  account: gdr
+  DCO:
+  - gdr@integrable-solutions.net
 - sn: Drepper
   cn: Ulrich Drepper
   email:
@@ -1697,7 +1715,8 @@ users:
   - david.faust@oss.qualcomm.com
   - dfaust@gcc.gnu.org
   roles:
-  - Reviewer: CTF, BTF, bpf port
+  - Maintainer: bpf port
+  - Reviewer: CTF, BTF
   - WriteAfter
   account: dfaust
   inactive_email:
@@ -2056,6 +2075,14 @@ users:
   - WriteAfter
   account: guihaoc
   inactive: true
+- sn: Guo
+  cn: Jie Guo
+  email:
+  - guojie@loongson.cn
+  - guojie@gcc.gnu.org
+  roles:
+  - WriteAfter
+  account: guojie
 - sn: Guo
   cn: Jiufu Guo
   email:
@@ -3821,6 +3848,15 @@ users:
   forgeid: jemarch
   DCO:
   - jemarch@gnu.org
+- sn: Marchi
+  cn: Simon Marchi
+  email:
+  - simon.marchi@efficios.com
+  - simark@gcc.gnu.org
+  roles:
+  - WriteAfter
+  account: simark
+  forgeid: simark
 - sn: Markianos-Wright
   cn: Stamatis Markianos-Wright
   email:
@@ -5597,6 +5633,21 @@ users:
   - WriteAfter
   account: davids
   inactive: true
+- sn: Shevlyakov
+  cn: Igor Shevlyakov
+  email:
+  - igor.shevlyakov@gmail.com
+  - ishevlyakov@gcc.gnu.org
+  - igor@tachyum.com
+  roles:
+  - WriteAfter
+  account: ishevlyakov
+  inactive_email:
+  - igor@microunity.com
+  - igor@windriver.com
+  DCO:
+  - igor@tachyum.com
+  - igor.shevlyakov@gmail.com
 - sn: Sidwell
   cn: Nathan Sidwell
   email:
@@ -5642,6 +5693,15 @@ users:
   roles:
   - WriteAfter
   account: sirl
+- sn: Sitorus
+  cn: Ezra Sitorus
+  email:
+  - ezra.sitorus@arm.com
+  - ezrasitorus@gcc.gnu.org
+  roles:
+  - WriteAfter
+  account: ezrasitorus
+  forgeid: ezrasitorus
 - sn: Sjodin
   cn: Jan Sjodin
   email:
@@ -5825,6 +5885,14 @@ users:
   inactive_email:
   - robert.suchanek@imgtec.com
   - robert.suchanek@mips.com
+- sn: Sun
+  cn: Qin Sun
+  email:
+  - qin.sun@intel.com
+  - qsun@gcc.gnu.org
+  roles:
+  - WriteAfter
+  account: qsun
 - sn: Supers1ngular
   cn: Supers1ngular
   email:
@@ -6175,6 +6243,14 @@ users:
   - WriteAfter
   account: itsimbal
   inactive: true
+- sn: Turner
+  cn: Matt Turner
+  email:
+  - mattst88@gmail.com
+  - mattst88@gcc.gnu.org
+  roles:
+  - WriteAfter
+  account: mattst88
 - sn: Uecker
   cn: Martin Uecker
   email:
@@ -6664,6 +6740,18 @@ users:
   - Xi Ruoyao
   inactive_email:
   - xry111@mengyan1223.wang
+- sn: Xie
+  cn: Zhiheng Xie
+  email:
+  - xiezhiheng@huawei.com
+  - xiezhiheng@gcc.gnu.org
+  roles:
+  - WriteAfter
+  account: xiezhiheng
+  aliases:
+  - xiezhiheng
+  DCO:
+  - xiezhiheng@huawei.com
 - sn: Xing
   cn: Mingjie Xing
   email:
@@ -6683,6 +6771,14 @@ users:
   - Maintainer: LoongArch port
   - WriteAfter: paul.hua.gm@gmail.com
   account: paulhua
+- sn: Xu
+  cn: Jiahao Xu
+  email:
+  - xujiahao@loongson.cn
+  - xujiahao@gcc.gnu.org
+  roles:
+  - WriteAfter
+  account: xujiahao
 - sn: Xu
   cn: Li Xu
   email:

@@ -1,3 +1,50 @@
+2026-11-10  Pietro Monteiro  <pietro@sociotechnical.xyz>
+
+	PR bootstrap/103459
+	* configure: Regenerate.
+	* configure.ac: Use AC_CANONICAL_TARGET instead of
+	AC_CANONICAL_SYSTEM.  Remove unneeded AC_SUBST(target_alias).
+
+2026-10-21  Yap Zhi Heng  <yapzhhg@gmail.com>
+
+	* rustc-lib-patches/patches/0001-core-ffi-c-str.for-rfl-patch: Backported patch to
+	support CStr parsing.
+	* rustc-lib-patches/patches/0002-alloc-vec-extract-if.for-rfl-patch: Backported vec's
+	implementation of extract_if.
+	* rustc-lib-patches/rustc-lib-patch.py: Script to apply the patch files to rustc-lib.
+	* rustc-lib-patches/README.md: the README file for this dir.
+
+2026-10-16  Pietro Monteiro  <pietro@sociotechnical.xyz>
+
+	* Makefile.in: Regenerate.
+	* aclocal.m4: Regenerate.
+	* libformat_parser/Makefile.in: Regenerate.
+	* libproc_macro_internal/Makefile.in: Regenerate.
+	* acinclude.m4: New file.  Include ../config/mmap.m4.
+
+2026-10-16  Pietro Monteiro  <pietro@sociotechnical.xyz>
+
+	PR bootstrap/103459
+	* configure: Regenerate.
+
+2026-10-13  Owen Avery  <powerboat9.gamer@gmail.com>
+
+	* rustc-lib/version-info: Regenerate, now mentions stdarch.
+	* contrib/vendor-libs.sh: New file.
+
+2026-10-09  Sam James  <sam@gentoo.org>
+
+	PR bootstrap/112422
+	* configure: Regenerate.
+	* configure.ac (AC_HEADER_SYS_WAIT): Delete.
+	(AC_CHECK_HEADERS): Delete
+
+2026-10-09  Sam James  <sam@gentoo.org>
+
+	PR bootstrap/112422
+	* configure: Regenerate.
+	* configure.ac: Drop AC_HEADER_STDC.
+
 2026-09-16  Enes Cevik  <enes@nsvke.com>
 
 	* rustc-lib/version-info:

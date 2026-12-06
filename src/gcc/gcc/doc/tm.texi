@@ -2400,18 +2400,10 @@ stack.
 Currently, GCC can only handle one group of stack-like registers, and
 they must be consecutively numbered.  Furthermore, the existing
 support for stack-like registers is specific to the 80387 floating
-point coprocessor.  If you have a new architecture that uses
-stack-like registers, you will need to do substantial work on
-@file{reg-stack.cc} and write your machine description to cooperate
-with it, as well as defining these macros.
+point coprocessor.
 
 @defmac STACK_REGS
 Define this if the machine has any stack-like registers.
-@end defmac
-
-@defmac STACK_REG_COVER_CLASS
-This is a cover class containing the stack registers.  Define this if
-the machine has any stack-like registers.
 @end defmac
 
 @defmac FIRST_STACK_REG
@@ -3091,6 +3083,35 @@ A target hook which can change allocno class for given pseudo from
   allocno and best class calculated by IRA.
   
   The default version of this target hook always returns given class.
+@end deftypefn
+
+@deftypefn {Target Hook} int TARGET_IRA_LOOP_REGION_FLATTEN_COST (int @var{call_freq}, int @var{border_freq}, int @var{border_edges})
+IRA removes a loop from its region tree when the register pressure in
+the loop and its parent is low.  If this hook is defined, IRA calls it
+before removing such a loop when more pseudos of some register class
+live through a call in the loop than the class has call-saved registers
+and the excess is covered by pseudos that live through the loop without
+being referenced in it.  Spilling those around the loop lets the others
+have call-saved registers.
+
+The hook returns the cost of removing the loop, that is of allocating
+it together with its parent.  A positive result means keeping the loop
+as an IRA region; otherwise IRA removes it.  The loop can still be
+removed for other reasons, for example when there are more than
+@option{--param ira-max-loops-num} loops.
+
+@var{call_freq} is the frequency of the calls in the loop that the
+pseudos of such a class live through, summed over the pseudos live on
+the entry and exit edges of the loop.  @var{border_freq} is the
+frequency of those edges, summed over the pseudos live on them, and
+@var{border_edges} is their number.  The calls and references in a
+subloop that stays a region are not counted.  A target with many more
+call-clobbered than call-saved registers can use the hook to keep loops
+whose pseudos would otherwise be saved and restored around calls.
+
+IRA first calls the hook with @var{call_freq} 1 and the other arguments
+0 and does not examine the loops of a function if that result is not
+positive.
 @end deftypefn
 
 @deftypefn {Target Hook} bool TARGET_LRA_P (void)
@@ -9863,6 +9884,22 @@ the @samp{%} specification that was used to request printing of the
 operand.  If the specification was just @samp{%@var{digit}} then
 @var{code} is 0; if the specification was @samp{%@var{ltr}
 @var{digit}} then @var{code} is the ASCII code for @var{ltr}.
+If the specification used the multi-character form
+@samp{%[@var{name}:@var{digit}]}, then @var{code} is the value
+returned by @code{TARGET_PRINT_OPERAND_MODIFIER}.
+User @code{asm} statements can combine this form with symbolic operand names
+by writing @samp{%[@var{name}:@var{asmSymbolicName}]}.  The front end
+resolves the symbolic operand name before final output, so the
+@code{PRINT_OPERAND} implementation still sees the same @var{code} as it
+would for @samp{%[@var{name}:@var{digit}]}.
+
+@findex output_operand_modifier_operand
+For @samp{%[@var{name}:@var{n},@var{m}]}, use
+@code{output_operand_modifier_operand (@var{code}, @var{i})} to access
+operand @var{i} in the list, counting from zero, using the @var{code}
+passed to @code{PRINT_OPERAND}.  It resolves @code{SUBREG}s and records
+symbol references as @code{output_operand} does.  It returns null if the
+position is absent.
 
 @findex reg_names
 If @var{x} is a register, this macro should print the register's name.
@@ -9875,6 +9912,13 @@ When the machine description has a specification @samp{%@var{punct}}
 with a null pointer for @var{x} and the punctuation character for
 @var{code}.
 @end defmac
+
+@deftypefn {Target Hook} int TARGET_PRINT_OPERAND_MODIFIER (string_slice @var{name}, bool @var{user_p})
+Return the code to pass to @code{TARGET_PRINT_OPERAND} for the named
+modifier @var{name}.  @var{user_p} is true for a modifier in a user
+@code{asm}.  Return zero if the modifier is unavailable in that context.
+Valid codes must be at least @code{PRINT_OPERAND_MODIFIER_BASE}.
+@end deftypefn
 
 @defmac PRINT_OPERAND_PUNCT_VALID_P (@var{code})
 A C expression which evaluates to true if @var{code} is a valid
@@ -10057,6 +10101,41 @@ of the preceding label.
 If this macro is not defined, nothing special is output at the end of
 the jump-table.
 @end defmac
+
+@deftypefn {Target Hook} void TARGET_ASM_JUMP_TABLE_BASE (FILE *@var{stream}, rtx_jump_table_data *@var{table}, unsigned long @var{labelno})
+Define this hook if the output of a dispatching jump defines the base that
+the entries of its jump table are relative to.  Several jumps can share one
+table, and the base then has to be defined once.  The hook is called once
+for a shared table, with the function's own section still selected,
+immediately before the label of the jump table @var{table}, whose label
+number is @var{labelno}.  It should write that base to the stdio stream
+@var{stream}, typically as a text label for a PC-relative table.
+
+A target whose table entries are absolute or relative to the label of the
+table has nothing to emit and does not need this hook.
+@end deftypefn
+
+@deftypefn {Target Hook} bool TARGET_CAN_SHARE_JUMP_TABLE_P (rtx_insn *@var{insn})
+Return true if the tablejump instruction @var{insn} can share its jump
+table with copies of itself.  The hook is called before duplication, with
+the current function's target options active.  It can inspect the instruction
+form and these options, but must not modify RTL or emit assembly.
+
+A shared table follows only one of the jumps through it.  Return false if
+@var{insn} finds its table, or the base of the table entries, from its own
+address or from a label that its output defines, unless
+@code{TARGET_ASM_JUMP_TABLE_BASE} emits that base once per table.  Also
+return false if a copy elsewhere in the function might not reach the table
+under the current target configuration, including the code model and
+section layout, or if a target pass expects a table to follow every jump
+through it.  This hook only permits creating shared tables.  It is not
+called to control their later output or verification.
+
+The default implementation returns true.  Define the hook as
+@code{hook_bool_rtx_insn_false} to disable shared jump tables.  Other
+duplication restrictions, including @code{TARGET_CANNOT_COPY_INSN_P}, still
+apply.
+@end deftypefn
 
 @deftypefn {Target Hook} void TARGET_ASM_POST_CFI_STARTPROC (FILE *@var{}, @var{tree})
 This target hook is used to emit assembly strings required by the target
@@ -11501,6 +11580,12 @@ keys added by this hook are made available at compile time by calling
 get_target_info.
 @end deftypefn
 
+@deftypefn {JIT Target Hook} void TARGET_JIT_INIT_BUILTINS (void)
+Register the target-specific builtin functions that need to be registered
+manually, like arm_neon.h intrinsics. The builtins added by this hook are
+made available by calling gcc_jit_context_get_target_builtin_function.
+@end deftypefn
+
 @node Named Address Spaces
 @section Adding support for named address spaces
 @cindex named address spaces
@@ -11542,23 +11627,37 @@ c_register_addr_space ("__ea", ADDR_SPACE_EA);
 @deftypefn {Target Hook} scalar_int_mode TARGET_ADDR_SPACE_POINTER_MODE (addr_space_t @var{address_space})
 Define this to return the machine mode to use for pointers to
 @var{address_space} if the target supports named address spaces.
+
+Targets that support vectors of pointers should return only the scalar base
+mode here, but permit the vector modes in
+@code{TARGET_ADDR_SPACE_VALID_POINTER_MODE}.
+
 The default version of this hook returns @code{ptr_mode}.
 @end deftypefn
 
 @deftypefn {Target Hook} scalar_int_mode TARGET_ADDR_SPACE_ADDRESS_MODE (addr_space_t @var{address_space})
 Define this to return the machine mode to use for addresses in
 @var{address_space} if the target supports named address spaces.
+
+Targets that support vectors of addresses should return only the scalar base
+mode here, but permit the vector modes in
+@code{TARGET_ADDR_SPACE_LEGITIMATE_ADDRESS_P} and
+@code{TARGET_ADDR_SPACE_LEGITIMIZE_ADDRESS}.
+
 The default version of this hook returns @code{Pmode}.
 @end deftypefn
 
-@deftypefn {Target Hook} bool TARGET_ADDR_SPACE_VALID_POINTER_MODE (scalar_int_mode @var{mode}, addr_space_t @var{as})
+@deftypefn {Target Hook} bool TARGET_ADDR_SPACE_VALID_POINTER_MODE (machine_mode @var{mode}, addr_space_t @var{as})
 Define this to return nonzero if the port can handle pointers
-with machine mode @var{mode} to address space @var{as}.  This target
-hook is the same as the @code{TARGET_VALID_POINTER_MODE} target hook,
-except that it includes explicit named address space support.  The default
-version of this hook returns true for the modes returned by either the
-@code{TARGET_ADDR_SPACE_POINTER_MODE} or @code{TARGET_ADDR_SPACE_ADDRESS_MODE}
-target hooks for the given address space.
+with machine mode @var{mode} to address space @var{as}.  This hook can
+also be used to allow pointers to use vector modes (e.g. to permit
+@samp{(mem:V4SI (reg:V4DI))}).  This target hook is the same as the
+@code{TARGET_VALID_POINTER_MODE} target hook, except that it includes
+explicit named address space support, and does not mandate
+@code{scalar_int_mode}.  The default version of this hook returns true for
+the modes returned by either the @code{TARGET_ADDR_SPACE_POINTER_MODE}
+or @code{TARGET_ADDR_SPACE_ADDRESS_MODE} target hooks for the given address
+space.
 @end deftypefn
 
 @deftypefn {Target Hook} bool TARGET_ADDR_SPACE_LEGITIMATE_ADDRESS_P (machine_mode @var{mode}, rtx @var{exp}, bool @var{strict}, addr_space_t @var{as}, code_helper @var{ch})
@@ -12648,6 +12747,15 @@ This function prepares to emit a comparison insn for the first compare in a
  insns are saved in @var{gen_seq}.  They will be emitted when all the
  compares in the conditional comparison are generated without error.
  @var{code} is the @code{rtx_code} of the compare for @var{op0} and @var{op1}.
+@end deftypefn
+
+@deftypefn {Target Hook} ccmp_first_kind TARGET_CCMP_FIRST_PREFERENCE (machine_mode @var{mode}, tree_code @var{code}, const_tree @var{op0}, const_tree @var{op1})
+Return how strongly the comparison of @var{op0} and @var{op1} with tree
+code @var{code} and mode @var{mode} should start a conditional-compare
+sequence.  Return @code{CCMP_FIRST_REQUIRED} if the comparison cannot be
+conditional, @code{CCMP_FIRST_PREFERRED} if starting with it is profitable,
+@code{CCMP_FIRST_NONE} if its position does not matter, or
+@code{CCMP_FIRST_UNSUPPORTED} if it cannot be part of the sequence.
 @end deftypefn
 
 @deftypefn {Target Hook} rtx TARGET_GEN_CCMP_NEXT (rtx_insn **@var{prep_seq}, rtx_insn **@var{gen_seq}, rtx @var{prev}, rtx_code @var{cmp_code}, tree @var{op0}, tree @var{op1}, rtx_code @var{bit_code})

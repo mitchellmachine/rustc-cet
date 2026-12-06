@@ -8,6 +8,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "EnzymeMLIR.h"
+#include "EnzymeMLIRPasses.h"
 
 #include "mlir/CAPI/IR.h"
 #include "mlir/CAPI/Pass.h"
@@ -22,25 +23,14 @@
 MLIR_DEFINE_CAPI_DIALECT_REGISTRATION(Enzyme, enzyme,
                                       mlir::enzyme::EnzymeDialect)
 
-void enzymeRegisterPasses(void) {
-  mlir::enzyme::registerDifferentiatePass();
-  mlir::enzyme::registerExpandImpulsePass();
-  mlir::enzyme::registerBatchPass();
-  mlir::enzyme::registerBatchDiffPass();
-  mlir::enzyme::registerDifferentiateWrapperPass();
-  mlir::enzyme::registerInlineEnzymeIntoRegionPass();
-  mlir::enzyme::registerOutlineEnzymeFromRegionPass();
-  mlir::enzyme::registerPrintActivityAnalysisPass();
-  mlir::enzyme::registerPrintAliasAnalysisPass();
-  mlir::enzyme::registerRemoveUnusedEnzymeOpsPass();
+using namespace mlir::enzyme;
+
+extern "C" {
+#include "Passes/Passes.capi.cpp.inc"
 }
 
 void enzymeRegisterDialectExtensions(MlirDialectRegistry registry) {
   mlir::enzyme::registerCoreDialectAutodiffInterfaces(*unwrap(registry));
-}
-
-MlirPass enzymeCreateDifferentiatePass(void) {
-  return wrap(mlir::enzyme::createDifferentiatePass().release());
 }
 
 MlirPass enzymeCreateDifferentiatePassWithOptions(MlirStringRef postpasses,
@@ -49,22 +39,6 @@ MlirPass enzymeCreateDifferentiatePassWithOptions(MlirStringRef postpasses,
   opts.postpasses = std::string(postpasses.data, postpasses.length);
   opts.verifyPostPasses = verifyPostPasses;
   return wrap(mlir::enzyme::createDifferentiatePass(opts).release());
-}
-
-MlirPass enzymeCreateConvertEnzymeToMemRefPass(void) {
-  return wrap(mlir::enzyme::createEnzymeOpsToMemRefPass().release());
-}
-
-MlirPass enzymeCreateBatchPass(void) {
-  return wrap(mlir::enzyme::createBatchPass().release());
-}
-
-MlirPass enzymeCreateBatchDiffPass(void) {
-  return wrap(mlir::enzyme::createBatchDiffPass().release());
-}
-
-MlirPass enzymeCreateRemoveUnusedEnzymeOpsPass(void) {
-  return wrap(mlir::enzyme::createRemoveUnusedEnzymeOpsPass().release());
 }
 
 MlirAttribute enzymeActivityAttrGet(MlirContext ctx, uint32_t activity) {

@@ -243,9 +243,9 @@ gomp_task_handle_depend (struct gomp_task *task, struct gomp_task *parent,
       struct gomp_task *tsk = parent->depend_all_memory;
       if (tsk->dependers == NULL)
 	{
-	  tsk->dependers
-	    = gomp_malloc (sizeof (struct gomp_dependers_vec)
-			   + 6 * sizeof (struct gomp_task *));
+	  tsk->dependers = (struct gomp_dependers_vec *) gomp_malloc
+	    (sizeof (struct gomp_dependers_vec)
+	     + 6 * sizeof (struct gomp_task *));
 	  tsk->dependers->n_elem = 1;
 	  tsk->dependers->allocated = 6;
 	  tsk->dependers->elem[0] = task;
@@ -256,11 +256,11 @@ gomp_task_handle_depend (struct gomp_task *task, struct gomp_task *parent,
 	    {
 	      tsk->dependers->allocated
 		= tsk->dependers->allocated * 2 + 2;
-	      tsk->dependers
-		= gomp_realloc (tsk->dependers,
-				sizeof (struct gomp_dependers_vec)
-				+ (tsk->dependers->allocated
-				   * sizeof (struct gomp_task *)));
+	      tsk->dependers = (struct gomp_dependers_vec *) gomp_realloc
+		(tsk->dependers,
+		 sizeof (struct gomp_dependers_vec)
+		 + (tsk->dependers->allocated
+		    * sizeof (struct gomp_task *)));
 	    }
 	  tsk->dependers->elem[tsk->dependers->n_elem++] = task;
 	}
@@ -302,9 +302,9 @@ gomp_task_handle_depend (struct gomp_task *task, struct gomp_task *parent,
 		      ent->redundant = true;
 		      if (tsk->dependers == NULL)
 			{
-			  tsk->dependers
-			    = gomp_malloc (sizeof (struct gomp_dependers_vec)
-					   + 6 * sizeof (struct gomp_task *));
+			  tsk->dependers = (struct gomp_dependers_vec *) gomp_malloc
+			    (sizeof (struct gomp_dependers_vec)
+			     + 6 * sizeof (struct gomp_task *));
 			  tsk->dependers->n_elem = 1;
 			  tsk->dependers->allocated = 6;
 			  tsk->dependers->elem[0] = task;
@@ -322,11 +322,11 @@ gomp_task_handle_depend (struct gomp_task *task, struct gomp_task *parent,
 			{
 			  tsk->dependers->allocated
 			    = tsk->dependers->allocated * 2 + 2;
-			  tsk->dependers
-			    = gomp_realloc (tsk->dependers,
-					    sizeof (struct gomp_dependers_vec)
-					    + (tsk->dependers->allocated
-					       * sizeof (struct gomp_task *)));
+			  tsk->dependers = (struct gomp_dependers_vec *) gomp_realloc
+			    (tsk->dependers,
+			     sizeof (struct gomp_dependers_vec)
+			     + (tsk->dependers->allocated
+				* sizeof (struct gomp_task *)));
 			}
 		      tsk->dependers->elem[tsk->dependers->n_elem++] = task;
 		      task->num_dependees++;
@@ -399,9 +399,9 @@ gomp_task_handle_depend (struct gomp_task *task, struct gomp_task *parent,
 	      struct gomp_task *tsk = ent->task;
 	      if (tsk->dependers == NULL)
 		{
-		  tsk->dependers
-		    = gomp_malloc (sizeof (struct gomp_dependers_vec)
-				   + 6 * sizeof (struct gomp_task *));
+		  tsk->dependers = (struct gomp_dependers_vec *) gomp_malloc
+		    (sizeof (struct gomp_dependers_vec)
+		     + 6 * sizeof (struct gomp_task *));
 		  tsk->dependers->n_elem = 1;
 		  tsk->dependers->allocated = 6;
 		  tsk->dependers->elem[0] = task;
@@ -418,11 +418,11 @@ gomp_task_handle_depend (struct gomp_task *task, struct gomp_task *parent,
 		{
 		  tsk->dependers->allocated
 		    = tsk->dependers->allocated * 2 + 2;
-		  tsk->dependers
-		    = gomp_realloc (tsk->dependers,
-				    sizeof (struct gomp_dependers_vec)
-				    + (tsk->dependers->allocated
-				       * sizeof (struct gomp_task *)));
+		  tsk->dependers = (struct gomp_dependers_vec *) gomp_realloc
+		    (tsk->dependers,
+		     sizeof (struct gomp_dependers_vec)
+		     + (tsk->dependers->allocated
+			* sizeof (struct gomp_task *)));
 		}
 	      tsk->dependers->elem[tsk->dependers->n_elem++] = task;
 	      task->num_dependees++;
@@ -618,8 +618,8 @@ GOMP_task (void (*fn) (void *), void *data, void (*cpyfn) (void *, void *),
       if (flags & GOMP_TASK_FLAG_DEPEND)
 	depend_size = ((uintptr_t) (depend[0] ? depend[0] : depend[1])
 		       * sizeof (struct gomp_task_depend_entry));
-      task = gomp_malloc (sizeof (*task) + depend_size
-			  + arg_size + arg_align - 1);
+      task = (struct gomp_task *) gomp_malloc
+	(sizeof (*task) + depend_size + arg_size + arg_align - 1);
       arg = (char *) (((uintptr_t) (task + 1) + depend_size + arg_align - 1)
 		      & ~(uintptr_t) (arg_align - 1));
       gomp_init_task (task, parent, gomp_icv (false));
@@ -776,7 +776,8 @@ priority_queue_move_task_first (enum priority_queue_type type,
     }
   else
     list = &head->l;
-  priority_list_remove (list, task_to_priority_node (type, task), 0);
+  priority_list_remove (list, task_to_priority_node (type, task),
+			MEMMODEL_RELAXED);
   priority_list_insert (type, list, task, task->priority,
 			PRIORITY_INSERT_BEGIN, type == PQ_CHILDREN,
 			task->parent_depends_on);
@@ -954,7 +955,7 @@ gomp_create_target_task (struct gomp_device_descr *devicep,
       /* ... and reserve enough room.  */
       task_alloc_size += devicep->session.size;
     }
-  task = gomp_malloc (task_alloc_size);
+  task = (struct gomp_task *) gomp_malloc (task_alloc_size);
   gomp_init_task (task, parent, gomp_icv (false));
   task->priority = 0;
   task->kind = GOMP_TASK_WAITING;
@@ -969,7 +970,7 @@ gomp_create_target_task (struct gomp_device_descr *devicep,
   if (session_start_offset)
     {
       uintptr_t session_ptr = (uintptr_t) task + session_start_offset;
-      ttask->offload_session = (void *) session_ptr;
+      ttask->offload_session = (struct gomp_offload_session *) session_ptr;
     }
 
   memcpy (ttask->hostaddrs, hostaddrs, mapnum * sizeof (void *));
@@ -1570,10 +1571,39 @@ gomp_task_run_post_remove_taskgroup (struct gomp_task *child_task)
 }
 
 void
-gomp_barrier_handle_tasks (gomp_barrier_state_t state)
+gomp_barrier_handle_tasks (gomp_barrier_state_t state, gomp_barrier_t *bar,
+			   unsigned increment)
 {
   struct gomp_thread *thr = gomp_thread ();
-  struct gomp_team *team = thr->ts.team;
+  /* acquire-release between the store in `gomp_team_start` because otherwise
+     very small chance that the `team->barrier` we just read is seen as
+     uninitialised (despite happening before the assignment of `nthr->ts.team`
+     in the primary thread) and that uninitialised value happens to match
+     `bar`.  */
+  struct gomp_team *team = __atomic_load_n (&thr->ts.team, MEMMODEL_ACQUIRE);
+  /* When performing the barrier in between iterations of non-nested threads in
+     `gomp_thread_start`, there's the race condition where:
+     - Secondary thread calls this function.
+     - Some other thread finishes the last task.
+     - Barrier is marked as completed.
+     - Primary thread continues to starting a new parallel region.
+     - Primary thread creates a new team.
+     - Primary thread stores the team on this secondary threads TLS storage
+       (before we read the `thr->ts.team` value above.
+     We pass `bar` in from the barrier functions in order to identify this
+     case.  When this happens we know that all tasks on the barrier have
+     completed (otherwise the primary thread would not have continued past the
+     barrier).  Hence we can simply return.
+
+     This race condition was mostly harmless (attempt to run tasks on the
+     barrier of this new team, but new team would have no tasks on it anyway).
+     With the switch to only have one barrier per iteration in
+     `gomp_thread_start` we add the possibility that we could perform tasks on
+     "the next" parallel region (no longer a second synch point between the
+     above race condition and where new tasks could be scheduled).  This
+     outcome is something we want to avoid.  */
+  if (&team->barrier != bar)
+    return;
   struct gomp_task *task = thr->task;
   struct gomp_task *child_task = NULL;
   struct gomp_task *to_free = NULL;
@@ -1591,7 +1621,7 @@ gomp_barrier_handle_tasks (gomp_barrier_state_t state)
      When `task_count == 0` we're not going to perform tasks anyway, so the
      problem of PR122314 is naturally avoided.  */
   if (team->task_count != 0
-      && gomp_barrier_has_completed (state, &team->barrier))
+      && gomp_barrier_has_completed (state, &team->barrier, increment))
     {
       gomp_mutex_unlock (&team->task_lock);
       return;
@@ -1601,9 +1631,10 @@ gomp_barrier_handle_tasks (gomp_barrier_state_t state)
     {
       if (team->task_count == 0)
 	{
-	  gomp_team_barrier_done (&team->barrier, state);
+	  gomp_team_barrier_done (&team->barrier, state, increment);
 	  gomp_mutex_unlock (&team->task_lock);
-	  gomp_team_barrier_wake (&team->barrier, 0);
+	  if (gomp_team_barrier_wake_on_increment (increment))
+	    gomp_team_barrier_wake (&team->barrier, 0);
 	  return;
 	}
       gomp_team_barrier_set_waiting_for_tasks (&team->barrier);
@@ -1638,7 +1669,7 @@ gomp_barrier_handle_tasks (gomp_barrier_state_t state)
       else if (team->task_count == 0
 	       && gomp_team_barrier_waiting_for_tasks (&team->barrier))
 	{
-	  gomp_team_barrier_done (&team->barrier, state);
+	  gomp_team_barrier_done (&team->barrier, state, increment);
 	  gomp_mutex_unlock (&team->task_lock);
 	  gomp_team_barrier_wake (&team->barrier, 0);
 	  if (to_free)
@@ -2214,7 +2245,7 @@ static inline struct gomp_taskgroup *
 gomp_taskgroup_init (struct gomp_taskgroup *prev)
 {
   struct gomp_taskgroup *taskgroup
-    = gomp_malloc (sizeof (struct gomp_taskgroup));
+    = (struct gomp_taskgroup *) gomp_malloc (sizeof (struct gomp_taskgroup));
   taskgroup->prev = prev;
   priority_queue_init (&taskgroup->taskgroup_queue);
   taskgroup->reductions = prev ? prev->reductions : NULL;
@@ -2264,7 +2295,7 @@ GOMP_taskgroup_end (void)
 	 is #pragma omp target nowait that creates an implicit
 	 team with a single thread.  In this case, we want to wait
 	 for all outstanding tasks in this team.  */
-      gomp_team_barrier_wait (&team->barrier);
+      gomp_team_barrier_wait (&team->barrier, thr->ts.team_id);
       return;
     }
 
@@ -2719,7 +2750,7 @@ GOMP_workshare_task_reduction_unregister (bool cancelled)
     htab_free ((struct htab *) data[5]);
 
   if (!cancelled)
-    gomp_team_barrier_wait (&team->barrier);
+    gomp_team_barrier_wait (&team->barrier, thr->ts.team_id);
 }
 
 int

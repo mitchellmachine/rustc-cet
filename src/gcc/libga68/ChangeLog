@@ -1,3 +1,78 @@
+2026-12-01  Jose E. Marchesi  <jemarch@gnu.org>
+
+	* libtool-version: Bump SONAME to 3:0:0.
+
+2026-11-10  Pietro Monteiro  <pietro@sociotechnical.xyz>
+
+	PR bootstrap/103459
+	* configure: Regenerate.
+	* configure.ac: Use AC_CANONICAL_TARGET instead of
+	AC_CANONICAL_SYSTEM.  Remove unneeded AC_CANONICAL_HOST.
+	Remove unneeded AC_SUBST(target_alias).
+
+2026-11-08  Jose E. Marchesi  <jemarch@gnu.org>
+
+	PR algol68/128378
+	* ga68.map: Fix typo for POSIX_fileodefault.
+
+2026-11-08  Jose E. Marchesi  <jemarch@gnu.org>
+
+	* gnu.a68.in: New file.
+	* Makefile.am (gnu.a68): New rule.
+	(BUILT_SOURCES): Add gnu.a68.
+	(libga68_la_DEPENDENCIES): Add gnu.lo
+	(libga68_la_LIBADD): Likewise.
+	* Makefile.in: Regenerate.
+
+2026-11-04  Pietro Monteiro  <pietro@sociotechnical.xyz>
+
+	PR bootstrap/103459
+	* configure.ac: Replace AC_CONFIG_HEADER with AC_CONFIG_HEADERS.
+
+2026-10-26  James LeBlanc  <jpl.algol68@gmail.com>
+	    Jose E. Marchesi  <jemarch@gnu.org>
+
+	* standard.a68.in (=): New operator on SIZETY compl.
+	(EQ): Likewise.
+	(/=): Likewise.
+	(NE): Likewise.
+	(+): Likewise
+	(+:=): Likewise.
+	(PLUSAB): Likewise.
+	(-): Likewise.
+	(-:=): Likewise.
+	(MINUSAB): Likewise.
+	(*): Likewise.
+	(*:=): Likewise.
+	(TIMESAB): Likewise.
+	(/): Likewise.
+	(/:=): Likewise.
+	(DIVAB): Likewise.
+	(CONJ): Likewise.
+	(ABS): Likewise.
+	(ARG): Likewise.
+
+2026-10-26  Jose E. Marchesi  <jemarch@gnu.org>
+
+	* Makefile.in: Regenerate.
+
+2026-10-26  Jose E. Marchesi  <jemarch@gnu.org>
+
+	* configure.ac: Invoke LT_LIB_M and add $LIBM to
+	SPEC_LIBGA68_DEPS.
+	* configure: Regenerate.
+	* Makefile.am (libga68_la_LDFLAGS): Link with $(LIBM).
+
+2026-10-16  Pietro Monteiro  <pietro@sociotechnical.xyz>
+
+	* Makefile.in: Regenerate.
+	* acinclude.m4: Include ../config/mmap.m4.
+
+2026-10-16  Pietro Monteiro  <pietro@sociotechnical.xyz>
+
+	PR bootstrap/103459
+	* configure: Regenerate.
+
 2026-08-06  Trevor Woerner  <twoerner@gmail.com>
 
 	* configure: Regenerate.

@@ -178,7 +178,7 @@ static bool ia64_skip_rtx_p (const_rtx);
 static int ia64_speculate_insn (rtx_insn *, ds_t, rtx *);
 static bool ia64_needs_block_p (ds_t);
 static rtx ia64_gen_spec_check (rtx_insn *, rtx_insn *, ds_t);
-static int ia64_spec_check_p (rtx);
+static int ia64_spec_check_p (rtx_insn *);
 static int ia64_spec_check_src_p (rtx);
 static rtx gen_tls_get_addr (void);
 static rtx gen_thread_pointer (void);
@@ -189,11 +189,11 @@ static void ia64_compute_frame_size (HOST_WIDE_INT);
 static void setup_spill_pointers (int, rtx, HOST_WIDE_INT);
 static void finish_spill_pointers (void);
 static rtx spill_restore_mem (rtx, HOST_WIDE_INT);
-static void do_spill (rtx (*)(rtx, rtx, rtx), rtx, HOST_WIDE_INT, rtx);
-static void do_restore (rtx (*)(rtx, rtx, rtx), rtx, HOST_WIDE_INT);
-static rtx gen_movdi_x (rtx, rtx, rtx);
-static rtx gen_fr_spill_x (rtx, rtx, rtx);
-static rtx gen_fr_restore_x (rtx, rtx, rtx);
+static void do_spill (rtx_insn *(*)(rtx, rtx, rtx), rtx, HOST_WIDE_INT, rtx);
+static void do_restore (rtx_insn *(*)(rtx, rtx, rtx), rtx, HOST_WIDE_INT);
+static rtx_insn *gen_movdi_x (rtx, rtx, rtx);
+static rtx_insn *gen_fr_spill_x (rtx, rtx, rtx);
+static rtx_insn *gen_fr_restore_x (rtx, rtx, rtx);
 
 static void ia64_option_override (void);
 static bool ia64_can_eliminate (const int, const int);
@@ -266,7 +266,7 @@ static int insert_bundle_state (struct bundle_state *);
 static void initiate_bundle_state_table (void);
 static void finish_bundle_state_table (void);
 static int try_issue_nops (struct bundle_state *, int);
-static int try_issue_insn (struct bundle_state *, rtx);
+static int try_issue_insn (struct bundle_state *, rtx_insn *);
 static void issue_nops_and_insn (struct bundle_state *, int, rtx_insn *,
 				 int, int);
 static int get_max_pos (state_t);
@@ -1584,7 +1584,8 @@ ia64_split_tmode (rtx out[2], rtx in, bool reversed, bool dead)
 void
 ia64_split_tmode_move (rtx operands[])
 {
-  rtx in[2], out[2], insn;
+  rtx in[2], out[2];
+  rtx_insn *insn;
   rtx fixup[2];
   bool dead = false;
   bool reversed = false;
@@ -2375,7 +2376,7 @@ ia64_expand_atomic_op (enum rtx_code code, rtx mem, rtx val,
 		       rtx old_dst, rtx new_dst, enum memmodel model)
 {
   machine_mode mode = GET_MODE (mem);
-  rtx old_reg, new_reg, cmp_reg, ar_ccv, label;
+  rtx old_reg, new_reg, cmp_reg, ar_ccv;
   enum insn_code icode;
 
   /* Special case for using fetchadd.  */
@@ -2438,7 +2439,7 @@ ia64_expand_atomic_op (enum rtx_code code, rtx mem, rtx val,
 
   old_reg = gen_reg_rtx (DImode);
   cmp_reg = gen_reg_rtx (DImode);
-  label = gen_label_rtx ();
+  rtx_code_label *label = gen_label_rtx ();
 
   if (mode != DImode)
     {
@@ -3207,7 +3208,7 @@ spill_restore_mem (rtx reg, HOST_WIDE_INT cfa_off)
 }
 
 static void
-do_spill (rtx (*move_fn) (rtx, rtx, rtx), rtx reg, HOST_WIDE_INT cfa_off,
+do_spill (rtx_insn *(*move_fn) (rtx, rtx, rtx), rtx reg, HOST_WIDE_INT cfa_off,
 	  rtx frame_reg)
 {
   int iter = spill_fill_data.next_iter;
@@ -3249,7 +3250,8 @@ do_spill (rtx (*move_fn) (rtx, rtx, rtx), rtx reg, HOST_WIDE_INT cfa_off,
 }
 
 static void
-do_restore (rtx (*move_fn) (rtx, rtx, rtx), rtx reg, HOST_WIDE_INT cfa_off)
+do_restore (rtx_insn *(*move_fn) (rtx, rtx, rtx), rtx reg,
+	    HOST_WIDE_INT cfa_off)
 {
   int iter = spill_fill_data.next_iter;
   rtx_insn *insn;
@@ -3263,22 +3265,22 @@ do_restore (rtx (*move_fn) (rtx, rtx, rtx), rtx reg, HOST_WIDE_INT cfa_off)
    exist so that we can give gr_spill/gr_fill the offset they need and
    use a consistent function interface.  */
 
-static rtx
+static rtx_insn *
 gen_movdi_x (rtx dest, rtx src, rtx offset ATTRIBUTE_UNUSED)
 {
-  return gen_movdi (dest, src);
+  return gen_insn_movdi (dest, src);
 }
 
-static rtx
+static rtx_insn *
 gen_fr_spill_x (rtx dest, rtx src, rtx offset ATTRIBUTE_UNUSED)
 {
-  return gen_fr_spill (dest, src);
+  return gen_insn_fr_spill (dest, src);
 }
 
-static rtx
+static rtx_insn *
 gen_fr_restore_x (rtx dest, rtx src, rtx offset ATTRIBUTE_UNUSED)
 {
-  return gen_fr_restore (dest, src);
+  return gen_insn_fr_restore (dest, src);
 }
 
 #define PROBE_INTERVAL (1 << STACK_CHECK_PROBE_INTERVAL_EXP)
@@ -8256,7 +8258,7 @@ ia64_skip_rtx_p (const_rtx x)
 /* If INSN is a speculative load, return its UNSPEC code.
    Return -1 otherwise.  */
 static int
-get_insn_spec_code (const_rtx insn)
+get_insn_spec_code (const rtx_insn *insn)
 {
   rtx pat, reg, mem;
 
@@ -8333,7 +8335,7 @@ ia64_get_insn_checked_ds (rtx_insn *insn)
    MODE_NO and with ZERO_EXTEND (if EXTEND_P is true).
    If GEN_P is false, just calculate the index of needed speculation check.  */
 static rtx
-ia64_gen_spec_load (rtx insn, ds_t ts, int mode_no)
+ia64_gen_spec_load (rtx_insn *insn, ds_t ts, int mode_no)
 {
   rtx pat, new_pat;
   gen_func_t gen_load;
@@ -8572,9 +8574,9 @@ ia64_gen_spec_check (rtx_insn *insn, rtx_insn *label, ds_t ds)
 
 /* Return nonzero, if X is branchy recovery check.  */
 static int
-ia64_spec_check_p (rtx x)
+ia64_spec_check_p (rtx_insn *insn)
 {
-  x = PATTERN (x);
+  rtx x = PATTERN (insn);
   if (GET_CODE (x) == COND_EXEC)
     x = COND_EXEC_CODE (x);
   if (GET_CODE (x) == SET)
@@ -8848,7 +8850,7 @@ try_issue_nops (struct bundle_state *curr_state, int nops_num)
    function returns FALSE and frees the current state.  */
 
 static int
-try_issue_insn (struct bundle_state *curr_state, rtx insn)
+try_issue_insn (struct bundle_state *curr_state, rtx_insn *insn)
 {
   if (insn && state_transition (curr_state->dfa_state, insn) >= 0)
     {

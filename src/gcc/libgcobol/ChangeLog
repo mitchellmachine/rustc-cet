@@ -1,3 +1,162 @@
+2026-11-20  Robert Dubner  <rdubner@symas.com>
+
+	* libgcobol.cc (is_alpha_a_number): Bug fix; calculate offset
+	properly.
+	(__gg__parser_set_conditional): Likewise
+	(__gg__match_exception): Match exact EC before category, and match
+	category before EC-ALL.
+
+2026-11-19  Robert Dubner  <rdubner@symas.com>
+
+	* libgcobol.cc (__gg__refer_from_string): Accept correct value.
+
+2026-11-19  Robert Dubner  <rdubner@symas.com>
+
+	* libgcobol.map: __gg__char_national has been added to the map.
+	* unstring.cc (unstring_fixed): A bad input pointer is left
+	unchanged; the OVERFLOW flag is still being set.
+	* testsuite/perform-stack.cc: New test.
+	* testsuite/runpath.py: New test.
+
+2026-11-18  Robert Dubner  <rdubner@symas.com>
+
+	* unstring.cc (unstring_fixed): Keep the first listed delimiter when
+	matches start at the same position.
+
+2026-11-18  Robert Dubner  <rdubner@symas.com>
+
+	* unstring.cc (unstring_fixed): When checking for delimiters skip
+	any that are shorter than the current "winner".
+
+2026-11-16  Robert Dubner  <rdubner@symas.com>
+
+	* Makefile.in: Restore generated whitespace.
+
+2026-11-16  Robert Dubner  <rdubner@symas.com>
+
+	* Makefile.am: Add some tests to the build.
+	* Makefile.in: Regenerated.
+	* libgcobol.cc (struct perform_invocation_cleanup): struct for
+	run-time debugging information.
+	(static_assert): Check sizes and signatures.
+	(class perform_stack_update): Support for GDB logical PERFORM
+	backtrace.
+	(__gg__pseudo_return_push): Likewise.
+	(__gg__pseudo_return_pop): Likewise.
+	(__gg__debug_pseudo_return_bookmark): Likewise.
+	(__gg__pseudo_return_flush): Likewise.
+	(__gg__debug_perform_unwind): Likewise.
+	(__gg__allocate): module_name_stack moved elsewhere.
+	* libgcobol.map: New functions added.
+	* perform-stack.h: New file.
+
+2026-11-10  Pietro Monteiro  <pietro@sociotechnical.xyz>
+
+	PR bootstrap/103459
+	* configure: Regenerate.
+	* configure.ac: Use AC_CANONICAL_TARGET instead of
+	AC_CANONICAL_SYSTEM.  Remove unneeded AC_SUBST(target_alias).
+
+2026-11-04  Pietro Monteiro  <pietro@sociotechnical.xyz>
+
+	PR bootstrap/103459
+	* configure.ac: Replace AC_CONFIG_HEADER with AC_CONFIG_HEADERS.
+
+2026-11-02  Pietro Monteiro  <pietro@sociotechnical.xyz>
+
+	PR bootstrap/103459
+	* configure: Regenerate.
+	* configure.ac: Remove AC_LIBTOOL_DLOPEN and change LT_INIT to LT_INIT([dlopen]).
+
+2026-10-26  Robert Dubner  <rdubner@symas.com>
+
+	* charmaps.cc (struct currency_state): Currency state follows
+	its program-id during debugging. Likewise.
+	(__gg__get_currency_state): Likewise.
+	(__gg__activate_currency_state): Likewise.
+	(__gg__new_currency_state): Likewise.
+	(__gg__update_debug_currency_sign): Likewise.
+	* charmaps.h (struct currency_state): Likewise.
+	(__gg__new_currency_state): Likewise.
+	(__gg__get_currency_state): Likewise.
+	(__gg__activate_currency_state): Likewise.
+	(__gg__update_debug_currency_sign): Likewise.
+	* gfileio.cc (do_acu_hyphen_translation): Get rid of compiler
+	warning.
+	(sequential_file_write): Likewise.
+	* libgcobol.cc (struct program_state): Currency state.
+	(initialize_program_state): Likewise.
+	(__gg__push_program_state): Likewise.
+	(__gg__pop_program_state): Likewise.
+	(__gg__push_local_variable): Likewise.
+	(__gg__pop_local_variables): Likewise.
+	* libgcobol.map: Likewise.
+	* valconv.cc (__gg__currency_sign_init): Likewise.
+	(__gg__currency_sign): Likewise.
+
+2026-10-20  Robert Dubner  <rdubner@symas.com>
+
+	* configure.ac: Make --disable-libgcobol-rpath the default.
+	* configure: Regenerate.
+
+2026-10-19  Robert Dubner  <rdubner@symas.com>
+
+	* Makefile.am: Incorporate new files.
+	* Makefile.in: Regenerate.
+	* configure: Regenerate.
+	* configure.ac: Specify linker targets.
+	* libgcobol.spec.in: Switch to LIBGCOBOL_RPATH_SPEC.
+	* README.runpath: New file.
+	* mk-rpath-spec.sh: New file.
+
+2026-10-19  James K. Lowden  <jklowden@cobolworx.com>
+
+	* gcobolio.h (class gcobol_io_t): Class is public for plugin use.
+	(__gg__file_io_funcs): New function.
+	* gfileio.cc (class gcobol_io_t): Use header-file definition.
+
+2026-10-19  James K. Lowden  <jklowden@cobolworx.com>
+
+	* gfileio.cc (sequential_file_write): SEQUENTIAL as 0 ADVANCING, ever.
+
+2026-10-19  James K. Lowden  <jklowden@cobolworx.com>
+
+	* gfileio.cc (__gg__file_io_funcs): New public function.
+	(__gg__file_remove): Whitespace.
+
+2026-10-19  James K. Lowden  <jklowden@cobolworx.com>
+
+	* valconv.cc: Change uc_category_fatal_e to ec_category_fatal_e.
+
+2026-10-19  Robert Dubner  <rdubner@symas.com>
+
+	* libgcobol.cc (__gg__routine_to_call): Support full name.
+
+2026-10-16  Pietro Monteiro  <pietro@sociotechnical.xyz>
+
+	* Makefile.in: Regenerate.
+	* acinclude.m4: Include ../config/mmap.m4.
+
+2026-10-16  Pietro Monteiro  <pietro@sociotechnical.xyz>
+
+	PR bootstrap/103459
+	* configure: Regenerate.
+
+2026-10-07  Robert Dubner  <rdubner@symas.com>
+
+	* Makefile.am: Include libgcobol.map, libgcobol_compat_gnu.map, and
+	libgcobol_posix.map as -Wl,--version-script inputs.
+	* Makefile.in: Regenerated.
+	* compat/gnu/lib/cbl_gpi.cc (__gg__get_module_names): Minor change
+	to how the external is declared and referenced.
+	(callstack): Likewise.
+	* libgcobol.cc (NO_RDIGITS): Lengthy comment about "How to use
+	symbol versioning".
+	(__gg__module_name_pop): Likewise.
+	* libgcobol.map: New file.
+	* libgcobol_compat_gnu.map: New file.
+	* libgcobol_posix.map: New file.
+
 2026-10-01  Nick Rozinsky  <nick.rozinsky@gmail.com>
 
 	* Makefile.am: Add gettime.cc and posix-clock-gettime.{cbl,cpy}

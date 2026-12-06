@@ -1803,7 +1803,7 @@ ix86_asm_output_function_label (FILE *out_file, const char *fname,
 void
 ix86_asm_output_labelref (FILE *file, const char *prefix, const char *label)
 {
-  if (ASSEMBLER_DIALECT == ASM_ATT)
+  if (ASSEMBLER_DIALECT == ASM_ATT && !name_needs_quotes (label))
     fprintf (file, "%s%s", prefix, label);
   else
     fprintf (file, "\"%s%s\"", prefix, label);
@@ -2270,22 +2270,121 @@ merge_classes (enum x86_64_reg_class class1, enum x86_64_reg_class class2)
   return X86_64_SSE_CLASS;
 }
 
+/* ABI changes of classify_argument that are diagnosed by -Wpsabi.  Each
+   of them is a place where the classification differs from the one of an
+   older GCC release.
+
+   To add a change, add a bit here and a case to inform_psabi_change, and
+   call psabi_new_behavior_p at the place where the classification
+   depends on it.  */
+
+enum psabi_change
+{
+  PSABI_LONG_DOUBLE_UNION = 1 << 0,
+  PSABI_COMPLEX_FLOAT_MEMBER = 1 << 1,
+  PSABI_FLEXIBLE_ARRAY_STRUCT = 1 << 2,
+  PSABI_ZERO_WIDTH_BITFIELD = 1 << 3,
+  PSABI_ZERO_WIDTH_BITFIELD_UNION = 1 << 4,
+  PSABI_UNALIGNED_MEMBER = 1 << 5
+};
+
+/* State of the classification, shared by all recursive calls.  */
+
+struct classify_state
+{
+  /* The changes whose new behavior was applied.  */
+  unsigned int seen;
+  /* The changes that are classified with the old behavior.  */
+  unsigned int legacy;
+};
+
+/* Return true if the new behavior of CHANGE should be applied and record
+   it in STATE.  This is called only if the classification of the current
+   field or member depends on CHANGE.  The old behavior is selected by
+   the wrapper of classify_argument to find out whether CHANGE alters the
+   classification of the whole type.
+
+   A change can use this only if the code that follows an unsuccessful
+   call classifies the type exactly as the older GCC release did.  The
+   notes for the older changes that do not satisfy this are emitted
+   directly where the classification differs.  */
+
+static bool
+psabi_new_behavior_p (classify_state &state, unsigned int change)
+{
+  if (state.legacy & change)
+    return false;
+
+  state.seen |= change;
+  return true;
+}
+
+/* Return true if TYPE is a flexible array member type.  */
+
+static bool
+flexible_array_p (const_tree type)
+{
+  return (TYPE_MODE (type) == BLKmode
+	  && TREE_CODE (type) == ARRAY_TYPE
+	  && TYPE_SIZE (type) == NULL_TREE
+	  && TYPE_DOMAIN (type) != NULL_TREE
+	  && TYPE_MAX_VALUE (TYPE_DOMAIN (type)) == NULL_TREE);
+}
+
+/* Return true if a member of type TYPE at bit offset BIT_POS violates
+   the psABI rule that an object containing unaligned fields has class
+   MEMORY.  The alignment of scalar members is checked at the leaves of
+   classify_argument, but that check is skipped for an aggregate whose
+   only fields are bit-fields, and for _BitInt(N) with N > 32, whose WORDS
+   includes the bit offset.  Check the offset against the alignment of
+   the member's type for aggregates and _BitInt here, and for an array of
+   them against the alignment of its element type.
+
+   Use the natural alignment of the type, like the check of scalar members
+   does with the mode alignment, and not the alignment of a variant that
+   the aligned attribute of a typedef has raised or lowered.  */
+
+static bool
+misaligned_member_p (tree type, HOST_WIDE_INT bit_pos)
+{
+  type = TYPE_MAIN_VARIANT (strip_array_types (type));
+  return ((AGGREGATE_TYPE_P (type) || BITINT_TYPE_P (type))
+	  && bit_pos % TYPE_ALIGN (type) != 0);
+}
+
+/* Return true if BIT_OFFSET is at the start of an eightbyte, the 64-bit
+   unit that the x86-64 psABI classifies as a whole.  */
+
+static bool
+x86_64_eightbyte_aligned_p (int bit_offset)
+{
+  return bit_offset % 64 == 0;
+}
+
 /* Classify the argument of type TYPE and mode MODE.
    CLASSES will be filled by the register class used to pass each word
    of the operand.  The number of words is returned.  In case the parameter
    should be passed in memory, 0 is returned. As a special case for zero
    sized containers, classes[0] will be NO_CLASS and 1 is returned.
 
-   BIT_OFFSET is used internally for handling records and specifies offset
-   of the offset in bits modulo 512 to avoid overflow cases.
+   BIT_OFFSET is used internally when classifying aggregates (records,
+   arrays and unions).  It is the position of TYPE, in bits, from the start
+   of the outermost object being classified, taken modulo 512 to avoid
+   overflow cases.  It is 0 for the outermost type.
 
-   See the x86-64 PS ABI for details.
-*/
+   CLASSES is indexed relative to the first eightbyte of TYPE.  When
+   computing which eightbytes a field or element occupies, only
+   BIT_OFFSET % 64 (the misalignment of TYPE within its first eightbyte)
+   is added to its position, because whole eightbytes are accounted for by
+   the caller when it merges the returned classes.  Alignment checks and
+   the recursive classification of members use the full BIT_OFFSET.
+
+   See the x86-64 PS ABI for details.  */
 
 static int
 classify_argument (machine_mode mode, const_tree type,
 		   enum x86_64_reg_class classes[MAX_CLASSES], int bit_offset,
-		   int &zero_width_bitfields)
+		   classify_state &state)
 {
   HOST_WIDE_INT bytes
     = mode == BLKmode ? int_size_in_bytes (type) : (int) GET_MODE_SIZE (mode);
@@ -2329,124 +2428,201 @@ classify_argument (machine_mode mode, const_tree type,
       switch (TREE_CODE (type))
 	{
 	case RECORD_TYPE:
-	  /* And now merge the fields of structure.  */
+	  /* Merge the classes of the fields of the structure.  */
 	  for (field = TYPE_FIELDS (type); field; field = DECL_CHAIN (field))
 	    {
 	      if (TREE_CODE (field) == FIELD_DECL)
 		{
-		  int num;
+		  tree field_type = TREE_TYPE (field);
 
-		  if (TREE_TYPE (field) == error_mark_node)
+		  if (field_type == error_mark_node)
 		    continue;
 
-		  /* Bitfields are always classified as integer.  Handle them
-		     early, since later code would consider them to be
-		     misaligned integers.  */
+		  /* Bit position of FIELD relative to the first
+		     eightbyte of TYPE, keeping only the misalignment
+		     within an eightbyte.  */
+		  HOST_WIDE_INT field_rel_bitpos
+		    = bit_offset % 64 + int_bit_position (field);
+
+		  /* Index of the first eightbyte of
+		     TYPE that FIELD occupies.  */
+		  int first_word = field_rel_bitpos / 64;
+
+		  /* Bitfields are always classified as integer.
+		     Handle them early, since later code would
+		     consider them to be misaligned integers.  */
 		  if (DECL_BIT_FIELD (field))
 		    {
 		      if (integer_zerop (DECL_SIZE (field)))
 			{
 			  if (DECL_FIELD_CXX_ZERO_WIDTH_BIT_FIELD (field))
 			    continue;
-			  if (zero_width_bitfields != 2)
-			    {
-			      zero_width_bitfields = 1;
-			      continue;
-			    }
+
+			  if (psabi_new_behavior_p
+			      (state, PSABI_ZERO_WIDTH_BITFIELD))
+			    continue;
 			}
-		      for (i = (int_bit_position (field)
-				+ (bit_offset % 64)) / 8 / 8;
-			   i < ((int_bit_position (field) + (bit_offset % 64))
-			        + tree_to_shwi (DECL_SIZE (field))
-				+ 63) / 8 / 8; i++)
+
+		      HOST_WIDE_INT field_bitsize
+			= tree_to_shwi (DECL_SIZE (field));
+
+		      /* Merge INTEGER into every eightbyte the bit-field
+			 touches, rounding the end up to a whole eightbyte.  */
+		      for (i = first_word;
+			   i < CEIL (field_rel_bitpos + field_bitsize, 64);
+			   i++)
 			classes[i]
 			  = merge_classes (X86_64_INTEGER_CLASS, classes[i]);
 		    }
 		  else
 		    {
-		      int pos;
-
-		      type = TREE_TYPE (field);
-
 		      /* Flexible array member is ignored.  */
-		      if (TYPE_MODE (type) == BLKmode
-			  && TREE_CODE (type) == ARRAY_TYPE
-			  && TYPE_SIZE (type) == NULL_TREE
-			  && TYPE_DOMAIN (type) != NULL_TREE
-			  && (TYPE_MAX_VALUE (TYPE_DOMAIN (type))
-			      == NULL_TREE))
-			{
-			  static bool warned;
+		      if (flexible_array_p (field_type)
+			  && (psabi_new_behavior_p
+			      (state, PSABI_FLEXIBLE_ARRAY_STRUCT)))
+			continue;
 
-			  if (!warned && warn_psabi)
-			    {
-			      warned = true;
-			      inform (input_location,
-				      "the ABI of passing struct with"
-				      " a flexible array member has"
-				      " changed in GCC 4.4");
-			    }
-			  continue;
-			}
-		      num = classify_argument (TYPE_MODE (type), type,
-					       subclasses,
-					       (int_bit_position (field)
-						+ bit_offset) % 512,
-					       zero_width_bitfields);
+		      /* Position of FIELD, in bits, from the start
+			 of the outermost object being classified.  */
+		      HOST_WIDE_INT member_bitpos
+			= bit_offset + int_bit_position (field);
+
+		      if (misaligned_member_p (field_type, member_bitpos)
+			  && (psabi_new_behavior_p
+			      (state, PSABI_UNALIGNED_MEMBER)))
+			return 0;
+
+		      int num = classify_argument (TYPE_MODE (field_type),
+						   field_type, subclasses,
+						   member_bitpos % 512,
+						   state);
 		      if (!num)
 			return 0;
-		      pos = (int_bit_position (field)
-			     + (bit_offset % 64)) / 8 / 8;
-		      for (i = 0; i < num && (i + pos) < words; i++)
-			classes[i + pos]
-			  = merge_classes (subclasses[i], classes[i + pos]);
+
+		      for (i = 0; i < num && (first_word + i) < words; i++)
+			classes[first_word + i]
+			  = merge_classes (subclasses[i],
+					   classes[first_word + i]);
 		    }
 		}
 	    }
 	  break;
 
 	case ARRAY_TYPE:
-	  /* Arrays are handled as small records.  */
+	  /* Arrays are handled as small records.  The psABI classifies each
+	     element, so classify every element at its actual offset and merge
+	     the classes of the elements sharing an eightbyte.  Classifying
+	     only the first element is not enough when the element size is not
+	     a multiple of a word: the elements then sit at different offsets
+	     within their eightbytes, and padding that the classification
+	     ignores (for example from a zero-width bit-field) shifts the
+	     layout.  */
 	  {
-	    int num;
-	    num = classify_argument (TYPE_MODE (TREE_TYPE (type)),
-				     TREE_TYPE (type), subclasses, bit_offset,
-				     zero_width_bitfields);
-	    if (!num)
+	    tree elt_type = TREE_TYPE (type);
+
+	    HOST_WIDE_INT elt_bytes = int_size_in_bytes (elt_type);
+
+	    if (elt_bytes < 0)
 	      return 0;
 
-	    /* The partial classes are now full classes.  */
-	    if (subclasses[0] == X86_64_SSESF_CLASS && bytes != 4)
-	      subclasses[0] = X86_64_SSE_CLASS;
-	    if (subclasses[0] == X86_64_SSEHF_CLASS && bytes != 2)
-	      subclasses[0] = X86_64_SSE_CLASS;
-	    if (subclasses[0] == X86_64_INTEGERSI_CLASS
-		&& !((bit_offset % 64) == 0 && bytes == 4))
-	      subclasses[0] = X86_64_INTEGER_CLASS;
+	    /* An array larger than two eightbytes is passed in registers
+	       only if the first eightbyte is SSE and all the others are
+	       SSEUP, which is possible only for a single element.  */
+	    if (words > 2 && elt_bytes != bytes)
+	      return 0;
 
-	    for (i = 0; i < words; i++)
-	      classes[i] = subclasses[i % num];
+	    /* A zero-sized array is classified by classifying one element.  */
+	    HOST_WIDE_INT nelts = bytes > 0 ? bytes / elt_bytes : 1;
+
+	    HOST_WIDE_INT elt_bitsize = elt_bytes * BITS_PER_UNIT;
+
+	    for (HOST_WIDE_INT k = 0; k < nelts; k++)
+	      {
+		/* Position of element K, in bits, from the start of the
+		   outermost object being classified.  */
+		HOST_WIDE_INT elt_bitpos = bit_offset + k * elt_bitsize;
+
+		int num = classify_argument (TYPE_MODE (elt_type), elt_type,
+					     subclasses, elt_bitpos % 512,
+					     state);
+		if (!num)
+		  return 0;
+
+		/* The partial classes are now full classes, unless the
+		   whole array (BYTES, not just one element) is a single
+		   scalar of that size.  */
+		switch (subclasses[0])
+		  {
+		  case X86_64_SSESF_CLASS:
+		    if (bytes != GET_MODE_SIZE (SFmode))
+		      subclasses[0] = X86_64_SSE_CLASS;
+		    break;
+		  case X86_64_SSEHF_CLASS:
+		    if (bytes != GET_MODE_SIZE (HFmode))
+		      subclasses[0] = X86_64_SSE_CLASS;
+		    break;
+		  case X86_64_INTEGERSI_CLASS:
+		    if (bytes != GET_MODE_SIZE (SImode)
+			|| !x86_64_eightbyte_aligned_p (bit_offset))
+		      subclasses[0] = X86_64_INTEGER_CLASS;
+		    break;
+		  default:
+		    break;
+		  }
+
+		/* Bit position of element K relative to the first
+		   eightbyte of the array, keeping only the misalignmen
+		   within an eightbyte.  */
+		HOST_WIDE_INT elt_rel_bitpos
+		  = bit_offset % 64 + k * elt_bitsize;
+
+		/* Index of the first eightbyte of
+		   the array that element K occupies.  */
+		int first_word = elt_rel_bitpos / 64;
+
+		for (i = 0; i < num && (first_word + i) < words; i++)
+		  {
+		    classes[first_word + i]
+		      = merge_classes (subclasses[i], classes[first_word + i]);
+		    if (classes[first_word + i] == X86_64_MEMORY_CLASS)
+		      return 0;
+		  }
+	      }
 
 	    break;
 	  }
+
 	case UNION_TYPE:
 	case QUAL_UNION_TYPE:
-	  /* Unions are similar to RECORD_TYPE but offset is always 0.
-	     */
+	  /* Unions are similar to RECORD_TYPE but offset is always 0.  */
 	  for (field = TYPE_FIELDS (type); field; field = DECL_CHAIN (field))
 	    {
 	      if (TREE_CODE (field) == FIELD_DECL)
 		{
-		  int num;
+		  tree field_type = TREE_TYPE (field);
 
-		  if (TREE_TYPE (field) == error_mark_node)
+		  if (field_type == error_mark_node)
 		    continue;
 
-		  num = classify_argument (TYPE_MODE (TREE_TYPE (field)),
-					   TREE_TYPE (field), subclasses,
-					   bit_offset, zero_width_bitfields);
+		  /* A zero-width bit-field occupies no storage.  */
+		  if (DECL_BIT_FIELD (field)
+		      && integer_zerop (DECL_SIZE (field))
+		      && psabi_new_behavior_p
+			 (state, PSABI_ZERO_WIDTH_BITFIELD_UNION))
+		    continue;
+
+		  /* Members of a packed union can be misaligned.  */
+		  if (!DECL_BIT_FIELD (field)
+		      && misaligned_member_p (field_type, bit_offset)
+		      && psabi_new_behavior_p (state, PSABI_UNALIGNED_MEMBER))
+		    return 0;
+
+		  int num = classify_argument (TYPE_MODE (field_type),
+					       field_type, subclasses,
+					       bit_offset, state);
 		  if (!num)
 		    return 0;
+
 		  for (i = 0; i < num && i < words; i++)
 		    classes[i] = merge_classes (subclasses[i], classes[i]);
 		}
@@ -2502,20 +2678,16 @@ classify_argument (machine_mode mode, const_tree type,
 	  /* If X86_64_X87UP_CLASS isn't preceded by X86_64_X87_CLASS,
 	     everything should be passed in memory.  */
 	  if (classes[i] == X86_64_X87UP_CLASS
-	      && (classes[i - 1] != X86_64_X87_CLASS))
+	      && (i == 0 || classes[i - 1] != X86_64_X87_CLASS))
 	    {
-	      static bool warned;
-
 	      /* The first one should never be X86_64_X87UP_CLASS.  */
 	      gcc_assert (i != 0);
-	      if (!warned && warn_psabi)
-		{
-		  warned = true;
-		  inform (input_location,
-			  "the ABI of passing union with %<long double%>"
-			  " has changed in GCC 4.4");
-		}
-	      return 0;
+
+	      if (psabi_new_behavior_p (state, PSABI_LONG_DOUBLE_UNION))
+		return 0;
+
+	      /* GCC before 4.4 changed the class to X86_64_SSE_CLASS.  */
+	      classes[i] = X86_64_SSE_CLASS;
 	    }
 	}
       return words;
@@ -2603,13 +2775,13 @@ classify_argument (machine_mode mode, const_tree type,
       return 0;
     case E_HFmode:
     case E_BFmode:
-      if (!(bit_offset % 64))
+      if (x86_64_eightbyte_aligned_p (bit_offset))
 	classes[0] = X86_64_SSEHF_CLASS;
       else
 	classes[0] = X86_64_SSE_CLASS;
       return 1;
     case E_SFmode:
-      if (!(bit_offset % 64))
+      if (x86_64_eightbyte_aligned_p (bit_offset))
 	classes[0] = X86_64_SSESF_CLASS;
       else
 	classes[0] = X86_64_SSE_CLASS;
@@ -2628,7 +2800,7 @@ classify_argument (machine_mode mode, const_tree type,
     case E_HCmode:
     case E_BCmode:
       classes[0] = X86_64_SSE_CLASS;
-      if (!(bit_offset % 64))
+      if (x86_64_eightbyte_aligned_p (bit_offset))
 	return 1;
       else
 	{
@@ -2637,22 +2809,13 @@ classify_argument (machine_mode mode, const_tree type,
 	}
     case E_SCmode:
       classes[0] = X86_64_SSE_CLASS;
-      if (!(bit_offset % 64))
+      /* GCC before 4.4 always used a single class.  */
+      if (x86_64_eightbyte_aligned_p (bit_offset)
+	  || !psabi_new_behavior_p (state, PSABI_COMPLEX_FLOAT_MEMBER))
 	return 1;
-      else
-	{
-	  static bool warned;
 
-	  if (!warned && warn_psabi)
-	    {
-	      warned = true;
-	      inform (input_location,
-		      "the ABI of passing structure with %<complex float%>"
-		      " member has changed in GCC 4.4");
-	    }
-	  classes[1] = X86_64_SSESF_CLASS;
-	  return 2;
-	}
+      classes[1] = X86_64_SSESF_CLASS;
+      return 2;
     case E_DCmode:
       classes[0] = X86_64_SSEDF_CLASS;
       classes[1] = X86_64_SSEDF_CLASS;
@@ -2701,10 +2864,10 @@ classify_argument (machine_mode mode, const_tree type,
     case E_V8BFmode:
     case E_V2DFmode:
     case E_V2DImode:
+    case E_V1TImode:
       classes[0] = X86_64_SSE_CLASS;
       classes[1] = X86_64_SSEUP_CLASS;
       return 2;
-    case E_V1TImode:
     case E_V1DImode:
     case E_V2SFmode:
     case E_V2SImode:
@@ -2736,40 +2899,134 @@ classify_argument (machine_mode mode, const_tree type,
     }
 }
 
-/* Wrapper around classify_argument with the extra zero_width_bitfields
-   argument, to diagnose GCC 12.1 ABI differences for C.  */
+/* Inform about the ABI change CHANGE.  */
+
+static void
+inform_psabi_change (unsigned int change)
+{
+  switch (change)
+    {
+    case PSABI_LONG_DOUBLE_UNION:
+      inform (input_location,
+	      "the ABI of passing union with %<long double%>"
+	      " has changed in GCC 4.4");
+      break;
+
+    case PSABI_COMPLEX_FLOAT_MEMBER:
+      inform (input_location,
+	      "the ABI of passing structure with %<complex float%>"
+	      " member has changed in GCC 4.4");
+      break;
+
+    case PSABI_FLEXIBLE_ARRAY_STRUCT:
+      inform (input_location,
+	      "the ABI of passing struct with a flexible array member"
+	      " has changed in GCC 4.4");
+      break;
+
+    case PSABI_ZERO_WIDTH_BITFIELD:
+      {
+	const char *url
+	  = CHANGES_ROOT_URL "gcc-12/changes.html#zero_width_bitfields";
+
+	inform (input_location,
+		"the ABI of passing C structures with zero-width bit-fields"
+		" has changed in GCC %{12.1%}", url);
+      }
+      break;
+
+    case PSABI_ZERO_WIDTH_BITFIELD_UNION:
+      inform (input_location,
+	      "the ABI of passing unions with zero-width bit-fields"
+	      " has changed in GCC 17.1");
+      break;
+
+    case PSABI_UNALIGNED_MEMBER:
+      inform (input_location,
+	      "the ABI of passing structures and unions with unaligned"
+	      " members has changed in GCC 17.1");
+      break;
+
+    default:
+      gcc_unreachable ();
+    }
+}
+
+/* Return the class that is passed in the same kind of register as the
+   partial class CLASS_.  The partial classes tell only how much of an
+   eightbyte is used.  */
+
+static enum x86_64_reg_class
+psabi_full_class (enum x86_64_reg_class class_)
+{
+  switch (class_)
+    {
+    case X86_64_INTEGERSI_CLASS:
+      return X86_64_INTEGER_CLASS;
+    case X86_64_SSEHF_CLASS:
+    case X86_64_SSESF_CLASS:
+    case X86_64_SSEDF_CLASS:
+      return X86_64_SSE_CLASS;
+    default:
+      return class_;
+    }
+}
+
+/* Wrapper around classify_argument with the extra classify_state
+   argument, to diagnose ABI differences.  */
 
 static int
 classify_argument (machine_mode mode, const_tree type,
 		   enum x86_64_reg_class classes[MAX_CLASSES], int bit_offset)
 {
-  int zero_width_bitfields = 0;
-  static bool warned = false;
-  int n = classify_argument (mode, type, classes, bit_offset,
-			     zero_width_bitfields);
-  if (!zero_width_bitfields || warned || !warn_psabi)
-    return n;
-  enum x86_64_reg_class alt_classes[MAX_CLASSES];
-  zero_width_bitfields = 2;
-  if (classify_argument (mode, type, alt_classes, bit_offset,
-			 zero_width_bitfields) != n)
-    zero_width_bitfields = 3;
-  else
-    for (int i = 0; i < n; i++)
-      if (classes[i] != alt_classes[i])
-	{
-	  zero_width_bitfields = 3;
-	  break;
-	}
-  if (zero_width_bitfields == 3)
-    {
-      warned = true;
-      const char *url
-	= CHANGES_ROOT_URL "gcc-12/changes.html#zero_width_bitfields";
+  /* The changes that have been diagnosed.  */
+  static unsigned int warned = 0;
+  classify_state state = { 0, 0 };
 
-      inform (input_location,
-	      "the ABI of passing C structures with zero-width bit-fields"
-	      " has changed in GCC %{12.1%}", url);
+  int n = classify_argument (mode, type, classes, bit_offset, state);
+
+  /* More than 2 classes is only possible for a single 256-bit or
+     512-bit vector register: SSE followed by all SSEUP.  This is
+     relied upon by function_arg_advance_64, function_arg_64 and
+     ix86_gimplify_va_arg, which pass unnamed 256-bit and 512-bit
+     vector parameters on stack when classify_argument returns more
+     than 2 classes.  */
+  if (flag_checking && n > 2)
+    {
+      gcc_assert ((n == 4 || n == 8) && classes[0] == X86_64_SSE_CLASS);
+      for (int i = 1; i < n; i++)
+	gcc_assert (classes[i] == X86_64_SSEUP_CLASS);
+    }
+
+  unsigned int pending = state.seen & ~warned;
+  if (!pending || !warn_psabi)
+    return n;
+
+  /* Classify again with the old behavior of every change that has not
+     been diagnosed yet, one change at a time, and diagnose the changes
+     that alter the classification.  */
+  for (unsigned int change = 1; pending; change <<= 1)
+    {
+      if (!(pending & change))
+	continue;
+
+      pending &= ~change;
+
+      enum x86_64_reg_class alt_classes[MAX_CLASSES];
+      classify_state alt_state = { 0, change };
+      bool differs
+	= (classify_argument
+	   (mode, type, alt_classes, bit_offset, alt_state) != n);
+
+      for (int i = 0; !differs && i < n; i++)
+	differs = (psabi_full_class (classes[i])
+		   != psabi_full_class (alt_classes[i]));
+
+      if (differs)
+	{
+	  warned |= change;
+	  inform_psabi_change (change);
+	}
     }
   return n;
 }
@@ -2970,7 +3227,7 @@ construct_container (machine_mode mode, machine_mode orig_mode,
 	  /* Use TImode for BLKmode values in 2 integer registers.  */
 	  exp[0] = gen_rtx_EXPR_LIST (VOIDmode,
 				      gen_rtx_REG (TImode, intreg[0]),
-				      GEN_INT (0));
+				      const0_rtx);
 	  ret = gen_rtx_PARALLEL (mode, rtvec_alloc (1));
 	  XVECEXP (ret, 0, 0) = exp[0];
 	  return ret;
@@ -3239,10 +3496,11 @@ function_arg_advance_64 (CUMULATIVE_ARGS *cum, machine_mode mode,
 			 const_tree type, HOST_WIDE_INT words, bool named)
 {
   int int_nregs, sse_nregs;
+  enum x86_64_reg_class regclass[MAX_CLASSES];
 
-  /* Unnamed 512 and 256bit vector mode parameters are passed on stack.  */
-  if (!named && (VALID_AVX512F_REG_MODE (mode)
-		 || VALID_AVX256_REG_MODE (mode)))
+  /* Unnamed 512 and 256bit vector parameters are passed on stack.  See
+     function_arg_64.  */
+  if (!named && classify_argument (mode, type, regclass, 0) > 2)
     return 0;
 
   if (!examine_argument (mode, type, false, &int_nregs, &sse_nregs)
@@ -3256,6 +3514,13 @@ function_arg_advance_64 (CUMULATIVE_ARGS *cum, machine_mode mode,
     }
   else
     {
+      /* An argument of empty type takes no space on the stack, even
+	 when classify_argument gives it a register class (e.g. for a
+	 class with an unnamed bit-field).  Don't advance over it,
+	 otherwise ix86_va_start computes a wrong overflow_arg_area.  */
+      if (type && TYPE_EMPTY_P (type))
+	return 0;
+
       int align = ix86_function_arg_boundary (mode, type) / BITS_PER_WORD;
       cum->words = ROUND_UP (cum->words, align);
       cum->words += words;
@@ -3492,32 +3757,14 @@ function_arg_64 (const CUMULATIVE_ARGS *cum, machine_mode mode,
 		       : cum->sse_regno)
 		    : -1);
 
-  switch (mode)
-    {
-    default:
-      break;
-
-    case E_V16HFmode:
-    case E_V16BFmode:
-    case E_V8SFmode:
-    case E_V8SImode:
-    case E_V32QImode:
-    case E_V16HImode:
-    case E_V4DFmode:
-    case E_V4DImode:
-    case E_V32HFmode:
-    case E_V32BFmode:
-    case E_V16SFmode:
-    case E_V16SImode:
-    case E_V64QImode:
-    case E_V32HImode:
-    case E_V8DFmode:
-    case E_V8DImode:
-      /* Unnamed 256 and 512bit vector mode parameters are passed on stack.  */
-      if (!named)
-	return NULL;
-      break;
-    }
+  /* Unnamed 256 and 512bit vector parameters are passed on stack.
+     classify_argument returns more than 2 classes only for SSE followed
+     by all SSEUP, i.e. a single 256-bit or 512-bit vector register.
+     Besides the vector modes, this covers BLKmode aggregates such as a
+     union with such a vector member.  */
+  enum x86_64_reg_class regclass[MAX_CLASSES];
+  if (!named && classify_argument (mode, type, regclass, 0) > 2)
+    return NULL;
 
   const int *parm_regs;
   if (cum->preserve_none_abi)
@@ -4058,8 +4305,7 @@ zero_all_st_registers (HARD_REG_SET need_zeroed_hardregs)
 
   for (unsigned int i = 0; i < num_of_st; i++)
     {
-      rtx insn;
-      insn = emit_insn (gen_rtx_SET (st_reg, st_reg));
+      rtx_insn *insn = emit_insn (gen_rtx_SET (st_reg, st_reg));
       add_reg_note (insn, REG_DEAD, st_reg);
     }
   return num_of_st;
@@ -4274,7 +4520,7 @@ function_value_32 (machine_mode orig_mode, machine_mode mode,
 	= gen_rtx_EXPR_LIST (VOIDmode,
 			     gen_rtx_REG (SImode,
 					  TARGET_SSE2 ? FIRST_SSE_REG : AX_REG),
-			     GEN_INT (0));
+			     const0_rtx);
       return ret;
     }
 
@@ -5036,34 +5282,15 @@ ix86_gimplify_va_arg (tree valist, tree type, gimple_seq *pre_p,
   rsize = CEIL (size, UNITS_PER_WORD);
 
   nat_mode = type_natural_mode (type, NULL, false);
-  switch (nat_mode)
-    {
-    case E_V16HFmode:
-    case E_V16BFmode:
-    case E_V8SFmode:
-    case E_V8SImode:
-    case E_V32QImode:
-    case E_V16HImode:
-    case E_V4DFmode:
-    case E_V4DImode:
-    case E_V32HFmode:
-    case E_V32BFmode:
-    case E_V16SFmode:
-    case E_V16SImode:
-    case E_V64QImode:
-    case E_V32HImode:
-    case E_V8DFmode:
-    case E_V8DImode:
-      /* Unnamed 256 and 512bit vector mode parameters are passed on stack.  */
-      container = NULL;
-      break;
-
-    default:
-      container = construct_container (nat_mode, TYPE_MODE (type),
-				       type, false, X86_64_REGPARM_MAX,
-				       X86_64_SSE_REGPARM_MAX, intreg, 0);
-      break;
-    }
+  /* Unnamed 256 and 512bit vector parameters are passed on stack.  See
+     function_arg_64.  */
+  enum x86_64_reg_class regclass[MAX_CLASSES];
+  if (classify_argument (nat_mode, type, regclass, 0) > 2)
+    container = NULL;
+  else
+    container = construct_container (nat_mode, TYPE_MODE (type),
+				     type, false, X86_64_REGPARM_MAX,
+				     X86_64_SSE_REGPARM_MAX, intreg, 0);
 
   /* Pull the value out of the saved registers.  */
 
@@ -5325,7 +5552,7 @@ ix86_gimplify_va_arg (tree valist, tree type, gimple_seq *pre_p,
    in movabs* patterns.  */
 
 bool
-ix86_check_movabs (rtx insn, int opnum)
+ix86_check_movabs (rtx_insn *insn, int opnum)
 {
   rtx set, mem;
 
@@ -5342,7 +5569,7 @@ ix86_check_movabs (rtx insn, int opnum)
 
 /* Return true if XVECEXP idx of INSN satisfies MOVS arguments.  */
 bool
-ix86_check_movs (rtx insn, int idx)
+ix86_check_movs (rtx_insn *insn, int idx)
 {
   rtx pat = PATTERN (insn);
   gcc_assert (GET_CODE (pat) == PARALLEL);
@@ -5363,7 +5590,7 @@ ix86_check_movs (rtx insn, int idx)
 
 /* Return false if INSN contains a MEM with a non-default address space.  */
 bool
-ix86_check_no_addr_space (rtx insn)
+ix86_check_no_addr_space (rtx_insn *insn)
 {
   subrtx_var_iterator::array_type array;
   FOR_EACH_SUBRTX_VAR (iter, array, PATTERN (insn), ALL)
@@ -7718,7 +7945,7 @@ ix86_emit_save_reg_using_mov (machine_mode mode, unsigned int regno,
 {
   struct machine_function *m = cfun->machine;
   rtx reg = gen_rtx_REG (mode, regno);
-  rtx mem, addr, base, insn;
+  rtx mem, addr, base;
   unsigned int align = GET_MODE_ALIGNMENT (mode);
 
   addr = choose_baseaddr (cfa_offset, &align);
@@ -7729,7 +7956,7 @@ ix86_emit_save_reg_using_mov (machine_mode mode, unsigned int regno,
   gcc_assert (! (cfa_offset & (align / BITS_PER_UNIT - 1)));
   set_mem_align (mem, align);
 
-  insn = emit_insn (gen_rtx_SET (mem, reg));
+  rtx_insn *insn = emit_insn (gen_rtx_SET (mem, reg));
   RTX_FRAME_RELATED_P (insn) = 1;
 
   base = addr;
@@ -7823,12 +8050,15 @@ static GTY(()) rtx queued_cfa_restores;
    manipulation insn.  The value is on the stack at CFA - CFA_OFFSET.
    Don't add the note if the previously saved value will be left untouched
    within stack red-zone till return, as unwinders can find the same value
-   in the register and on the stack.  */
+   in the register and on the stack.  This doesn't apply to DRAP frames,
+   where registers are saved using frame-pointer-relative expression rules
+   that become invalid once the frame pointer is restored.  */
 
 static void
 ix86_add_cfa_restore_note (rtx_insn *insn, rtx reg, HOST_WIDE_INT cfa_offset)
 {
   if (!crtl->shrink_wrapped
+      && !stack_realign_drap
       && cfa_offset <= cfun->machine->fs.red_zone_offset)
     return;
 
@@ -7845,7 +8075,7 @@ ix86_add_cfa_restore_note (rtx_insn *insn, rtx reg, HOST_WIDE_INT cfa_offset)
 /* Add queued REG_CFA_RESTORE notes if any to INSN.  */
 
 static void
-ix86_add_queued_cfa_restore_notes (rtx insn)
+ix86_add_queued_cfa_restore_notes (rtx_insn *insn)
 {
   rtx last;
   if (!queued_cfa_restores)
@@ -7864,13 +8094,13 @@ ix86_add_queued_cfa_restore_notes (rtx insn)
    zero if %r11 register is live and cannot be freely used and positive
    otherwise.  */
 
-static rtx
+static rtx_insn *
 pro_epilogue_adjust_stack (rtx dest, rtx src, rtx offset,
 			   int style, bool set_cfa)
 {
   struct machine_function *m = cfun->machine;
   rtx addend = offset;
-  rtx insn;
+  rtx_insn *insn;
   bool add_frame_related_expr = false;
 
   if (!x86_64_immediate_operand (offset, Pmode))
@@ -8198,13 +8428,16 @@ get_scratch_register_on_entry (struct scratch_reg *sr)
 	       && !static_chain_p
 	       && drap_regno != CX_REG)
 	regno = CX_REG;
-      else if (ix86_save_reg (BX_REG, true, false))
+      else if (ix86_save_reg (BX_REG, true, false)
+	       && drap_regno != BX_REG)
 	regno = BX_REG;
       /* esi is the static chain register.  */
       else if (!(regparm == 3 && static_chain_p)
-	       && ix86_save_reg (SI_REG, true, false))
+	       && ix86_save_reg (SI_REG, true, false)
+	       && drap_regno != SI_REG)
 	regno = SI_REG;
-      else if (ix86_save_reg (DI_REG, true, false))
+      else if (ix86_save_reg (DI_REG, true, false)
+	       && drap_regno != DI_REG)
 	regno = DI_REG;
       else
 	{
@@ -8239,7 +8472,8 @@ release_scratch_register_on_entry (struct scratch_reg *sr, HOST_WIDE_INT offset,
       if (release_via_pop)
 	{
 	  struct machine_function *m = cfun->machine;
-	  rtx x, insn = emit_insn (gen_pop (sr->reg));
+	  rtx_insn *insn = emit_insn (gen_pop (sr->reg));
+	  rtx x;
 
 	  /* The RX FRAME_RELATED_P mechanism doesn't know about pop.  */
 	  RTX_FRAME_RELATED_P (insn) = 1;
@@ -8362,7 +8596,7 @@ ix86_adjust_stack_and_probe (HOST_WIDE_INT size,
       for (i = probe_interval; i <= size; i += probe_interval)
 	{
 	  /* Allocate PROBE_INTERVAL bytes.  */
-	  rtx insn
+	  rtx_insn *insn
 	    = pro_epilogue_adjust_stack (stack_pointer_rtx, stack_pointer_rtx,
 					 GEN_INT (-probe_interval), -1,
 					 m->fs.cfa_reg == stack_pointer_rtx);
@@ -8412,7 +8646,7 @@ ix86_adjust_stack_and_probe (HOST_WIDE_INT size,
       /* Step 2: compute final value of the loop counter.  Use lea if
 	 possible.  */
       rtx addr = plus_constant (Pmode, stack_pointer_rtx, -rounded_size);
-      rtx insn;
+      rtx_insn *insn;
       if (address_no_seg_operand (addr, Pmode))
 	insn = emit_insn (gen_rtx_SET (sr.reg, addr));
       else
@@ -8792,46 +9026,85 @@ ix86_find_all_reg_uses (HARD_REG_SET &regset,
     }
 }
 
-/* Return true if the hard register REGNO used for a stack access is
-   defined in a basic block that dominates the block where it is used.  */
+/* Return true if a definition reaching USE uses a register in
+   HARD_STACK_SLOT_ACCESS outside of memory, directly or through the
+   definitions of registers in STACK_SLOT_ACCESS, like "rax = rax + rdi".
+   UD chains are computed on the first call, which sets CHAIN_P.
+   VISITED has the UIDs of insns known not to compute a stack address.  */
 
 static bool
-ix86_access_stack_p (unsigned int regno, basic_block bb,
-		     HARD_REG_SET &set_up_by_prologue,
-		     HARD_REG_SET &prologue_used,
-		     auto_bitmap reg_dominate_bbs_known[],
-		     auto_bitmap reg_dominate_bbs[])
+ix86_access_stack_p (df_ref use,
+		     HARD_REG_SET &stack_slot_access,
+		     HARD_REG_SET &hard_stack_slot_access,
+		     bool &chain_p, bitmap visited)
 {
-  if (bitmap_bit_p (reg_dominate_bbs_known[regno], bb->index))
-    return bitmap_bit_p (reg_dominate_bbs[regno], bb->index);
+  if (!chain_p)
+    {
+      /* df_analyze is safe here.  This is called in prologue expansion
+	 right after df_analyze, so no insn rescan is pending and the
+	 refs which the caller is walking won't change.  */
+      gcc_checking_assert (bitmap_empty_p (&df->insns_to_delete)
+			   && bitmap_empty_p (&df->insns_to_rescan)
+			   && bitmap_empty_p (&df->insns_to_notes_rescan)
+			   && !df->redo_entry_and_exit);
+      chain_p = true;
+      df_set_flags (DF_RD_PRUNE_DEAD_DEFS);
+      df_chain_add_problem (DF_UD_CHAIN);
+      df_analyze ();
+    }
 
-  bitmap_set_bit (reg_dominate_bbs_known[regno], bb->index);
+  auto_vec<df_ref, 16> worklist;
+  worklist.safe_push (use);
 
-  /* Get all BBs which set REGNO and dominate the current BB from all
-     DEFs of REGNO.  */
-  for (df_ref def = DF_REG_DEF_CHAIN (regno);
-       def;
-       def = DF_REF_NEXT_REG (def))
-    if (!DF_REF_IS_ARTIFICIAL (def)
-	&& !DF_REF_FLAGS_IS_SET (def, DF_REF_MAY_CLOBBER)
-	&& !DF_REF_FLAGS_IS_SET (def, DF_REF_MUST_CLOBBER))
-      {
-	basic_block set_bb = DF_REF_BB (def);
-	if (dominated_by_p (CDI_DOMINATORS, bb, set_bb))
-	  {
-	    rtx_insn *insn = DF_REF_INSN (def);
-	    /* Return true if INSN requires stack.  */
-	    if (requires_stack_frame_p (insn, prologue_used,
-					set_up_by_prologue))
-	      {
-		bitmap_set_bit (reg_dominate_bbs[regno], bb->index);
-		return true;
-	      }
-	  }
-      }
+  /* The UIDs of the insns added to VISITED by this walk.  They are
+     fully checked only if false is returned.  */
+  auto_bitmap walked;
 
-  /* When we get here, REGNO used in the current BB doesn't access
-     stack.  */
+  do
+    {
+      use = worklist.pop ();
+
+      /* Check all DEFs of the register which reach USE.  */
+      for (df_link *link = DF_REF_CHAIN (use); link; link = link->next)
+	{
+	  df_ref def = link->ref;
+	  /* There are no clobbers in UD chains since RD doesn't generate
+	     them.  */
+	  if (!DF_REF_IS_ARTIFICIAL (def))
+	    {
+	      rtx_insn *insn = DF_REF_INSN (def);
+	      if (!NONJUMP_INSN_P (insn)
+		  || !bitmap_set_bit (visited, INSN_UID (insn)))
+		continue;
+
+	      bitmap_set_bit (walked, INSN_UID (insn));
+
+	      /* Return true if INSN uses a register in
+		 HARD_STACK_SLOT_ACCESS outside of memory.  Otherwise, check
+		 the registers in STACK_SLOT_ACCESS used outside of memory
+		 by INSN.  */
+	      df_ref insn_use;
+	      FOR_EACH_INSN_USE (insn_use, insn)
+		{
+		  if (DF_REF_REG_MEM_P (insn_use))
+		    continue;
+		  unsigned int regno = DF_REF_REGNO (insn_use);
+		  if (TEST_HARD_REG_BIT (hard_stack_slot_access, regno))
+		    {
+		      /* Remove the insns of this walk from VISITED since
+			 they may not have been fully checked.  */
+		      bitmap_and_compl_into (visited, walked);
+		      return true;
+		    }
+		  if (TEST_HARD_REG_BIT (stack_slot_access, regno))
+		    worklist.safe_push (insn_use);
+		}
+	    }
+	}
+    }
+  while (!worklist.is_empty ());
+
+  /* When we get here, the register used by USE doesn't access stack.  */
   return false;
 }
 
@@ -8970,8 +9243,6 @@ ix86_find_max_used_stack_alignment (unsigned int &stack_alignment,
   /* Registers on HARD_STACK_SLOT_ACCESS always access stack.  */
   HARD_REG_SET hard_stack_slot_access = stack_slot_access;
 
-  calculate_dominance_info (CDI_DOMINATORS);
-
   unsigned int regno;
 
   do
@@ -8984,8 +9255,8 @@ ix86_find_max_used_stack_alignment (unsigned int &stack_alignment,
   hard_reg_set_iterator hrsi;
   stack_access_data data;
 
-  auto_bitmap reg_dominate_bbs_known[FIRST_PSEUDO_REGISTER];
-  auto_bitmap reg_dominate_bbs[FIRST_PSEUDO_REGISTER];
+  bool chain_p = false;
+  auto_bitmap visited;
 
   data.stack_alignment = &stack_alignment;
 
@@ -8998,6 +9269,10 @@ ix86_find_max_used_stack_alignment (unsigned int &stack_alignment,
 	  if (DF_REF_IS_ARTIFICIAL (ref))
 	    continue;
 
+	  /* Only a register used in memory address may access stack.  */
+	  if (!DF_REF_REG_MEM_P (ref))
+	    continue;
+
 	  rtx_insn *insn = DF_REF_INSN (ref);
 
 	  if (!NONJUMP_INSN_P (insn))
@@ -9007,11 +9282,9 @@ ix86_find_max_used_stack_alignment (unsigned int &stack_alignment,
 	     STACK_ALIGNMENT.  */
 	  if (ix86_need_alignment_p (insn, stack_alignment)
 	      && (TEST_HARD_REG_BIT (hard_stack_slot_access, regno)
-		  || ix86_access_stack_p (regno, BLOCK_FOR_INSN (insn),
-					  set_up_by_prologue,
-					  prologue_used,
-					  reg_dominate_bbs_known,
-					  reg_dominate_bbs)))
+		  || ix86_access_stack_p (ref, stack_slot_access,
+					  hard_stack_slot_access,
+					  chain_p, visited)))
 	    {
 	      /* Update stack alignment if REGNO is used for stack
 		 access.  */
@@ -9021,7 +9294,12 @@ ix86_find_max_used_stack_alignment (unsigned int &stack_alignment,
 	}
     }
 
-  free_dominance_info (CDI_DOMINATORS);
+  /* Remove the RD and chain problems added by ix86_access_stack_p.  */
+  if (chain_p)
+    {
+      df_remove_problem (df_rd);
+      df_clear_flags (DF_RD_PRUNE_DEAD_DEFS);
+    }
 }
 
 /* Finalize stack_realign_needed and frame_pointer_needed flags, which
@@ -9094,8 +9372,12 @@ ix86_finalize_stack_frame_flags (void)
       if (cfun->machine->stack_frame_required)
 	{
 	  /* Stack frame is required.  If stack alignment needed is less
-	     than incoming stack boundary, don't realign stack.  */
-	  stack_realign = incoming_stack_boundary < stack_alignment;
+	     than incoming stack boundary, don't realign stack.  Never turn
+	     stack realignment on here: crtl isn't updated, so the next
+	     call, e.g. from the epilogue, would compute a different
+	     STACK_REALIGN from crtl.  */
+	  if (stack_realign)
+	    stack_realign = incoming_stack_boundary < stack_alignment;
 	  if (!stack_realign)
 	    {
 	      crtl->max_used_stack_slot_alignment
@@ -9309,7 +9591,7 @@ void
 ix86_expand_prologue (void)
 {
   struct machine_function *m = cfun->machine;
-  rtx insn, t;
+  rtx t;
   HOST_WIDE_INT allocate;
   bool int_registers_saved;
   bool sse_registers_saved;
@@ -9391,7 +9673,7 @@ ix86_expand_prologue (void)
 	     I don't expect Wine generates dwarf2 unwind info for the
 	     system libraries that use this feature.  */
 
-	  insn = emit_insn (gen_blockage ());
+	  rtx_insn *insn = emit_insn (gen_blockage ());
 
 	  push = gen_push (hard_frame_pointer_rtx);
 	  mov = gen_rtx_SET (hard_frame_pointer_rtx,
@@ -9423,7 +9705,7 @@ ix86_expand_prologue (void)
   else if (ix86_static_chain_on_stack)
     {
       static_chain = ix86_static_chain (cfun->decl, false);
-      insn = emit_insn (gen_push (static_chain));
+      rtx_insn *insn = emit_insn (gen_push (static_chain));
       emit_insn (gen_blockage ());
 
       /* We don't want to interpret this push insn as a register save,
@@ -9440,6 +9722,7 @@ ix86_expand_prologue (void)
   if (stack_realign_drap)
     {
       int align_bytes = crtl->stack_alignment_needed / BITS_PER_UNIT;
+      rtx_insn *insn;
 
       /* Can't use DRAP in interrupt function.  */
       if (cfun->machine->func_type != TYPE_NORMAL)
@@ -9486,7 +9769,7 @@ ix86_expand_prologue (void)
 	  /* Replicate static chain on the stack so that static chain
 	     can be reached via (argp - 2) slot.  This is needed for
 	     nested function with stack realignment.  */
-	  insn = emit_insn (gen_push (static_chain));
+	  rtx_insn *insn = emit_insn (gen_push (static_chain));
 	  RTX_FRAME_RELATED_P (insn) = 1;
 	}
     }
@@ -9500,12 +9783,13 @@ ix86_expand_prologue (void)
     {
       /* Note: AT&T enter does NOT have reversed args.  Enter is probably
          slower on all targets.  Also sdb didn't like it.  */
-      insn = emit_insn (gen_push (hard_frame_pointer_rtx));
+      rtx_insn *insn = emit_insn (gen_push (hard_frame_pointer_rtx));
       RTX_FRAME_RELATED_P (insn) = 1;
 
       if (m->fs.sp_offset == frame.hard_frame_pointer_offset)
 	{
-	  insn = emit_move_insn (hard_frame_pointer_rtx, stack_pointer_rtx);
+	  rtx_insn *insn
+	    = emit_move_insn (hard_frame_pointer_rtx, stack_pointer_rtx);
 	  RTX_FRAME_RELATED_P (insn) = 1;
 
 	  if (m->fs.cfa_reg == stack_pointer_rtx)
@@ -9750,7 +10034,7 @@ ix86_expand_prologue (void)
 
       if (eax_live)
 	{
-	  insn = emit_insn (gen_push (eax));
+	  rtx_insn *insn = emit_insn (gen_push (eax));
 	  allocate -= UNITS_PER_WORD;
 	  /* Note that SEH directives need to continue tracking the stack
 	     pointer even after the frame pointer has been set up.  */
@@ -9770,7 +10054,7 @@ ix86_expand_prologue (void)
       if (r10_live)
 	{
 	  r10 = gen_rtx_REG (Pmode, R10_REG);
-	  insn = emit_insn (gen_push (r10));
+	  rtx_insn *insn = emit_insn (gen_push (r10));
 	  allocate -= UNITS_PER_WORD;
 	  if (sp_is_cfa_reg || TARGET_SEH)
 	    {
@@ -9789,7 +10073,7 @@ ix86_expand_prologue (void)
       emit_insn (gen_allocate_stack_worker_probe (Pmode, eax, eax));
 
       /* Use the fact that AX still contains ALLOCATE.  */
-      insn = emit_insn (gen_pro_epilogue_adjust_stack_sub
+      rtx_insn *insn = emit_insn (gen_pro_epilogue_adjust_stack_sub
 			(Pmode, stack_pointer_rtx, stack_pointer_rtx, eax));
 
       if (sp_is_cfa_reg || TARGET_SEH)
@@ -9831,7 +10115,7 @@ ix86_expand_prologue (void)
   /* If we haven't already set up the frame pointer, do so now.  */
   if (frame_pointer_needed && !m->fs.fp_valid)
     {
-      insn = gen_add3_insn (hard_frame_pointer_rtx, stack_pointer_rtx,
+      rtx_insn *insn = gen_add3_insn (hard_frame_pointer_rtx, stack_pointer_rtx,
 			    GEN_INT (frame.stack_pointer_offset
 				     - frame.hard_frame_pointer_offset));
       insn = emit_insn (insn);
@@ -9856,7 +10140,7 @@ ix86_expand_prologue (void)
   if (!TARGET_64BIT && pic_offset_table_rtx && crtl->profile && !flag_fentry)
     {
       rtx pic = gen_rtx_REG (Pmode, REAL_PIC_OFFSET_TABLE_REGNUM);
-      insn = emit_insn (gen_set_got (pic));
+      rtx_insn *insn = emit_insn (gen_set_got (pic));
       RTX_FRAME_RELATED_P (insn) = 1;
       add_reg_note (insn, REG_CFA_FLUSH_QUEUE, NULL_RTX);
       emit_insn (gen_prologue_use (pic));
@@ -10567,7 +10851,7 @@ ix86_expand_epilogue (int style)
 
 	      pro_epilogue_adjust_stack (stack_pointer_rtx, sa,
 					 const0_rtx, style,
-					 flag_cf_protection);
+					 flag_cf_protection & CF_RETURN);
 	    }
 	  else
 	    {
@@ -10759,7 +11043,7 @@ ix86_expand_epilogue (int style)
       /* In case of return from EH a simple return cannot be used
 	 as a return address will be compared with a shadow stack
 	 return address.  Use indirect jump instead.  */
-      if (style == 2 && flag_cf_protection)
+      if (style == 2 && (flag_cf_protection & CF_RETURN))
 	{
 	  /* Register used in indirect jump must be in word_mode.  But
 	     Pmode may not be the same as word_mode for x32.  */
@@ -11201,7 +11485,7 @@ ix86_expand_split_stack_prologue (void)
 				pop, false);
   add_function_usage_to (call_insn, call_fusage);
   if (!TARGET_64BIT)
-    add_reg_note (call_insn, REG_ARGS_SIZE, GEN_INT (0));
+    add_reg_note (call_insn, REG_ARGS_SIZE, const0_rtx);
   /* Indicate that this function can't jump to non-local gotos.  */
   make_reg_eh_region_note_nothrow_nononlocal (call_insn);
 
@@ -11637,8 +11921,29 @@ ix86_use_by_pieces_infrastructure_p (unsigned HOST_WIDE_INT size,
   if (cfun->machine->by_pieces_in_use)
     return true;
 
+  /* compare_by_pieces pairs up word-sized pieces before branching (see
+     ix86_compare_by_pieces_branch_ratio), which is the code a double-word
+     compare expands to.  Halve SIZE so the word-mode estimate gives the
+     same cutoff as the double-word path.  */
+  if (op == COMPARE_BY_PIECES
+      && COMPARE_MAX_PIECES == UNITS_PER_WORD
+      && speed_p)
+    size = (size >> 1) + (size & 1);
+
   return default_use_by_pieces_infrastructure_p (size, align, op,
 						 speed_p);
+}
+
+/* Implement TARGET_COMPARE_BY_PIECES_BRANCH_RATIO.  */
+
+static int
+ix86_compare_by_pieces_branch_ratio (machine_mode mode)
+{
+  if (mode == word_mode
+      && COMPARE_MAX_PIECES == UNITS_PER_WORD
+      && optimize_insn_for_speed_p ())
+    return 2;
+  return 1;
 }
 
 /* Allow {LABEL | SYMBOL}_REF - SYMBOL_REF-FOR-PICBASE for Mach-O as
@@ -14075,7 +14380,7 @@ print_reg (rtx x, int code, FILE *file)
   if (code == 'V')
     {
       if (GENERAL_REGNO_P (regno))
-	msize = GET_MODE_SIZE (word_mode);
+	msize = UNITS_PER_WORD;
       else
 	error ("%<V%> modifier on non-integer register");
     }
@@ -14087,7 +14392,7 @@ print_reg (rtx x, int code, FILE *file)
     case 16:
     case 12:
     case 8:
-      if (GENERAL_REGNO_P (regno) && msize > GET_MODE_SIZE (word_mode))
+      if (GENERAL_REGNO_P (regno) && msize > UNITS_PER_WORD)
 	warning (0, "unsupported size for integer register");
       /* FALLTHRU */
     case 4:
@@ -14545,7 +14850,7 @@ ix86_print_operand (FILE *file, rtx x, int code)
 	    case LTGT:
 	      if (TARGET_AVX)
 		{
-		  fputs ("neq_oq", file);
+		  fputs ("neq_os", file);
 		  break;
 		}
 	     /* FALLTHRU */
@@ -15610,21 +15915,22 @@ ix86_check_avx_upper_stores (rtx dest, const_rtx, void *data)
     }
 }
 
-/* Return needed mode for entity in optimize_mode_switching pass.  */
+/* Return needed mode for entity in optimize_mode_switching pass.
+   LIVE is the set of hard registers live before INSN.  */
 
 static int
-ix86_avx_u128_mode_needed (rtx_insn *insn)
+ix86_avx_u128_mode_needed (rtx_insn *insn, HARD_REG_SET live)
 {
   if (DEBUG_INSN_P (insn))
     return AVX_U128_ANY;
 
-  if (CALL_P (insn))
+  if (auto call = dyn_cast<rtx_call_insn *> (insn))
     {
       rtx link;
 
       /* Needed mode is set to AVX_U128_CLEAN if there are
 	 no 256bit or 512bit modes used in function arguments. */
-      for (link = CALL_INSN_FUNCTION_USAGE (insn);
+      for (link = CALL_INSN_FUNCTION_USAGE (call);
 	   link;
 	   link = XEXP (link, 1))
 	{
@@ -15640,26 +15946,41 @@ ix86_avx_u128_mode_needed (rtx_insn *insn)
       /* Needed mode is set to AVX_U128_CLEAN if there are no 256bit
 	 nor 512bit registers used in the function return register.  */
       bool avx_upper_reg_found = false;
-      note_stores (insn, ix86_check_avx_upper_stores,
+      note_stores (call, ix86_check_avx_upper_stores,
 		   &avx_upper_reg_found);
       if (avx_upper_reg_found)
 	return AVX_U128_DIRTY;
 
-      /* If the function is known to preserve some SSE registers,
-	 RA and previous passes can legitimately rely on that for
-	 modes wider than 256 bits.  It's only safe to issue a
-	 vzeroupper if all SSE registers are clobbered.  */
-      const function_abi &abi = insn_callee_abi (insn);
-      if (vzeroupper_pattern (PATTERN (insn), VOIDmode)
-	  /* Should be safe to issue an vzeroupper before sibling_call_p.
-	     Also there not mode_exit for sibling_call, so there could be
-	     missing vzeroupper for that.  */
-	  || !(SIBLING_CALL_P (insn)
-	       || hard_reg_set_subset_p (reg_class_contents[SSE_REGS],
-					 abi.mode_clobbers (V4DImode))))
+      if (vzeroupper_pattern (PATTERN (call), VOIDmode))
 	return AVX_U128_ANY;
 
-      return AVX_U128_CLEAN;
+      /* Should be safe to issue a vzeroupper before sibling_call_p.  */
+      if (SIBLING_CALL_P (call))
+	return AVX_U128_CLEAN;
+
+      const function_abi &abi = insn_callee_abi (call);
+
+      /* IPA-RA conservatively records fixed registers as used by the
+	 callee, e.g. xmm8-xmm15 for ia32, so ignore them.  */
+      HARD_REG_SET sse_clobbers
+	= (reg_class_contents[SSE_REGS] & ~fixed_reg_set
+	   & abi.mode_clobbers (V4DImode));
+
+      /* A callee with no SSE register writes does not need clean upper
+	 state.  */
+      if (hard_reg_set_empty_p (sse_clobbers))
+	return AVX_U128_ANY;
+
+      /* vzeroupper must not clobber values preserved across the call.  */
+      live &= reg_class_contents[SSE_REGS] & ~sse_clobbers;
+
+      /* Exclude registers that die at the call.  */
+      for (link = REG_NOTES (insn); link; link = XEXP (link, 1))
+	if (REG_NOTE_KIND (link) == REG_DEAD && REG_P (XEXP (link, 0)))
+	  remove_from_hard_reg_set (&live, GET_MODE (XEXP (link, 0)),
+				    REGNO (XEXP (link, 0)));
+
+      return hard_reg_set_empty_p (live) ? AVX_U128_CLEAN : AVX_U128_ANY;
     }
 
   rtx set = single_set (insn);
@@ -15755,14 +16076,14 @@ ix86_i387_mode_needed (int entity, rtx_insn *insn)
    prior to the execution of insn.  */
 
 static int
-ix86_mode_needed (int entity, rtx_insn *insn, HARD_REG_SET)
+ix86_mode_needed (int entity, rtx_insn *insn, HARD_REG_SET live)
 {
   switch (entity)
     {
     case X86_DIRFLAG:
       return ix86_dirflag_mode_needed (insn);
     case AVX_U128:
-      return ix86_avx_u128_mode_needed (insn);
+      return ix86_avx_u128_mode_needed (insn, live);
     case I387_ROUNDEVEN:
     case I387_TRUNC:
     case I387_FLOOR:
@@ -15787,22 +16108,22 @@ ix86_avx_u128_mode_after (int mode, rtx_insn *insn)
 
   /* We know that state is clean after CALL insn if there are no
      256bit or 512bit registers used in the function return register. */
-  if (CALL_P (insn))
+  if (auto call = dyn_cast<rtx_call_insn *> (insn))
     {
       bool avx_upper_reg_found = false;
-      note_stores (insn, ix86_check_avx_upper_stores, &avx_upper_reg_found);
+      note_stores (call, ix86_check_avx_upper_stores, &avx_upper_reg_found);
 
       if (avx_upper_reg_found)
 	return AVX_U128_DIRTY;
 
       /* If the function doesn't clobber any sse registers or only clobber
-	 128-bit part, Then vzeroupper isn't issued before the function exit.
-	 the status not CLEAN but ANY after the function.  */
-      const function_abi &abi = insn_callee_abi (insn);
-      if (!(SIBLING_CALL_P (insn)
+	 128-bit part, then vzeroupper isn't issued before the function exit,
+	 and the function doesn't change the status.  */
+      const function_abi &abi = insn_callee_abi (call);
+      if (!(SIBLING_CALL_P (call)
 	    || hard_reg_set_subset_p (reg_class_contents[SSE_REGS],
 				      abi.mode_clobbers (V4DImode))))
-	return AVX_U128_ANY;
+	return mode;
 
       return  AVX_U128_CLEAN;
     }
@@ -16247,7 +16568,7 @@ insn_defines_reg (unsigned int regno1, unsigned int regno2,
    REGNO as a part of address expression.  */
 
 static bool
-insn_uses_reg_mem (unsigned int regno, rtx insn)
+insn_uses_reg_mem (unsigned int regno, rtx_insn *insn)
 {
   df_ref use;
 
@@ -16822,7 +17143,7 @@ ix86_dep_by_shift_count_body (const_rtx set_body, const_rtx use_body)
    USE_INSN.  */
 
 bool
-ix86_dep_by_shift_count (const_rtx set_insn, const_rtx use_insn)
+ix86_dep_by_shift_count (const rtx_insn *set_insn, const rtx_insn *use_insn)
 {
   return ix86_dep_by_shift_count_body (PATTERN (set_insn),
 				       PATTERN (use_insn));
@@ -17056,7 +17377,7 @@ int ix86_get_flags_cc (rtx_code code)
    CC mode is at least as constrained as REQ_MODE.  */
 
 bool
-ix86_match_ccmode (rtx insn, machine_mode req_mode)
+ix86_match_ccmode (rtx_insn *insn, machine_mode req_mode)
 {
   rtx set;
   machine_mode set_mode;
@@ -17207,7 +17528,7 @@ ix86_cc_mode (enum rtx_code code, rtx op0, rtx op1)
    INSN has source and destination with suitable matching CC modes.  */
 
 bool
-ix86_match_ptest_ccmode (rtx insn)
+ix86_match_ptest_ccmode (rtx_insn *insn)
 {
   rtx set, src;
   machine_mode set_mode;
@@ -17481,7 +17802,7 @@ ix86_output_indirect_branch_via_reg (rtx call_op, bool sibcall_p)
     {
       if (thunk_name != NULL)
 	{
-	  if ((REX_INT_REGNO_P (regno) || REX_INT_REGNO_P (regno))
+	  if ((REX_INT_REGNO_P (regno) || REX2_INT_REGNO_P (regno))
 	      && ix86_indirect_branch_cs_prefix)
 	    fprintf (asm_out_file, "\tcs\n");
 	  fprintf (asm_out_file, "\tcall\t");
@@ -18275,7 +18596,7 @@ ix86_class_likely_spilled_p (reg_class_t);
 /* Returns true if lhs of insn is HW function argument register and set up
    is_spilled to true if it is likely spilled HW register.  */
 static bool
-insn_is_function_arg (rtx insn, bool* is_spilled)
+insn_is_function_arg (rtx_insn *insn, bool* is_spilled)
 {
   rtx dst;
 
@@ -18284,12 +18605,12 @@ insn_is_function_arg (rtx insn, bool* is_spilled)
   /* Call instructions are not movable, ignore it.  */
   if (CALL_P (insn))
     return false;
-  insn = PATTERN (insn);
-  if (GET_CODE (insn) == PARALLEL)
-    insn = XVECEXP (insn, 0, 0);
-  if (GET_CODE (insn) != SET)
+  rtx pat = PATTERN (insn);
+  if (GET_CODE (pat) == PARALLEL)
+    pat = XVECEXP (pat, 0, 0);
+  if (GET_CODE (pat) != SET)
     return false;
-  dst = SET_DEST (insn);
+  dst = SET_DEST (pat);
   if (REG_P (dst) && HARD_REGISTER_P (dst)
       && ix86_function_arg_regno_p (REGNO (dst)))
     {
@@ -19271,6 +19592,24 @@ ix86_fold_builtin (tree fndecl, int n_args,
 	      else
 		return fold_const_call (CFN_CLZ, type, arg);
 	    }
+	  break;
+
+	case IX86_BUILTIN_CRC32QI:
+	case IX86_BUILTIN_CRC32HI:
+	case IX86_BUILTIN_CRC32SI:
+	case IX86_BUILTIN_CRC32DI:
+	  gcc_assert (n_args == 2);
+	  if (tree_fits_uhwi_p (args[0]) && tree_fits_uhwi_p (args[1]))
+	  {
+	    unsigned HOST_WIDE_INT crc = tree_to_uhwi (args[0]);
+	    crc &= 0xffffffff;
+	    unsigned HOST_WIDE_INT data = tree_to_uhwi (args[1]);
+	    unsigned short data_bits = TYPE_PRECISION (TREE_TYPE (args[1]));
+	    unsigned HOST_WIDE_INT res = calculate_reversed_crc (crc, data,
+								 0x1EDC6F41,
+								 32, data_bits);
+	    return build_int_cstu (TREE_TYPE (TREE_TYPE (fndecl)), res);
+	  }
 	  break;
 
 	case IX86_BUILTIN_BEXTR32:
@@ -20428,7 +20767,7 @@ ix86_gimple_fold_builtin (gimple_stmt_iterator *gsi)
 	  else if (tree_to_uhwi (arg4) != 8)
 	    /* Invalid round argument.  */
 	    break;
-	  else if (HONOR_NANS (arg0))
+	  else if (HONOR_NANS (arg0) || flag_trapping_math)
 	    /* Lowering to comparison would raise exceptions which
 	       shouldn't be raised.  */
 	    break;
@@ -20662,7 +21001,7 @@ ix86_veclibabi_aocl (combined_fn fn, tree type_out, tree type_in)
      are used to fill out unused positions in the arrays.  */
   static const int supported_n[][2][3] = {
   /*   Single prec. ,  Double prec.  */
-    { { 16,  0,  0 }, {  2,  4,  8 } }, /* TAN.  */
+    { {  4,  8, 16 }, {  2,  4,  8 } }, /* TAN.  */
     { {  4,  8, 16 }, {  2,  4,  8 } }, /* EXP.  */
     { {  4,  8, 16 }, {  2,  4,  8 } }, /* EXP2.  */
     { {  4,  8, 16 }, {  2,  4,  8 } }, /* LOG.  */
@@ -20671,15 +21010,18 @@ ix86_veclibabi_aocl (combined_fn fn, tree type_out, tree type_in)
     { {  4,  8, 16 }, {  2,  4,  8 } }, /* SIN.  */
     { {  4,  8, 16 }, {  2,  4,  8 } }, /* POW.  */
     { {  4,  8, 16 }, {  2,  4,  8 } }, /* ERF.  */
-    { {  4,  8, 16 }, {  2,  8,  0 } }, /* ATAN.  */
+    { {  4,  8, 16 }, {  2,  4,  8 } }, /* ATAN.  */
     { {  4,  8, 16 }, {  2,  0,  0 } }, /* LOG10.  */
-    { {  4,  0,  0 }, {  2,  0,  0 } }, /* EXP10.  */
+    { {  4,  8, 16 }, {  2,  4,  8 } }, /* EXP10.  */
     { {  4,  0,  0 }, {  2,  0,  0 } }, /* LOG1P.  */
-    { {  4,  8, 16 }, {  8,  0,  0 } }, /* ASIN.  */
-    { {  4, 16,  0 }, {  0,  0,  0 } }, /* ACOS.  */
-    { {  4,  8, 16 }, {  0,  0,  0 } }, /* TANH.  */
+    { {  4,  8, 16 }, {  2,  4,  8 } }, /* ASIN.  */
+    { {  4,  8, 16 }, {  2,  4,  8 } }, /* ACOS.  */
+    { {  4,  8, 16 }, {  2,  4,  8 } }, /* TANH.  */
     { {  4,  0,  0 }, {  0,  0,  0 } }, /* EXPM1.  */
-    { {  4,  8,  0 }, {  0,  0,  0 } }, /* COSH.  */
+    { {  4,  8, 16 }, {  2,  4,  8 } }, /* COSH.  */
+    { {  4,  8, 16 }, {  2,  4,  8 } }, /* ERFC.  */
+    { {  4,  8,  0 }, {  2,  0,  0 } }, /* CBRT.  */
+    { {  0,  0,  0 }, {  2,  4,  8 } }, /* ATAN2.  */
   };
 
   /* We cannot simply index the supported_n array with FN since multiple FNs
@@ -20706,6 +21048,9 @@ ix86_veclibabi_aocl (combined_fn fn, tree type_out, tree type_in)
     CASE_CFN_TANH  : i = 15; break;
     CASE_CFN_EXPM1 : i = 16; break;
     CASE_CFN_COSH  : i = 17; break;
+    CASE_CFN_ERFC  : i = 18; break;
+    CASE_CFN_CBRT  : i = 19; break;
+    CASE_CFN_ATAN2 : i = 20; break;
     default: return NULL_TREE;
     }
 
@@ -20742,6 +21087,8 @@ ix86_veclibabi_aocl (combined_fn fn, tree type_out, tree type_in)
   /* Append the operation name (steal it from the name of a builtin).  */
   tree fndecl = mathfn_built_in (el_mode == DFmode
 				 ? double_type_node : float_type_node, fn);
+  if (!fndecl)
+    return NULL_TREE;
   bname = IDENTIFIER_POINTER (DECL_NAME (fndecl));
   sprintf (name + name_len, "%s", bname + 10);
 
@@ -20759,6 +21106,209 @@ ix86_veclibabi_aocl (combined_fn fn, tree type_out, tree type_in)
 			   FUNCTION_DECL, get_identifier (name), fntype);
   TREE_PUBLIC (new_fndecl) = 1;
   DECL_EXTERNAL (new_fndecl) = 1;
+  TREE_READONLY (new_fndecl) = 1;
+
+  return new_fndecl;
+}
+
+/* Handler for an HVML-style interface to
+   a library with vectorized intrinsics.  */
+
+tree
+ix86_veclibabi_hvml (combined_fn fn, tree type_out, tree type_in)
+{
+  /* This accommodates the longest current HVML symbol.  The operation-name
+     append below asserts the bound for future additions.  */
+  char name[30] = "hvml_v";
+  /* sizeof includes the trailing NUL, so the prefix length is 6.  */
+  int name_len = sizeof ("hvml_v") - 1;
+  tree fntype, new_fndecl, args;
+  unsigned arity;
+  machine_mode el_mode, in_mode;
+  int n, in_n;
+
+  /* HVML is 64-bit only and is suitable only for unsafe math, since it
+     trades off some accuracy for increased performance.  */
+  if (!TARGET_64BIT || !flag_unsafe_math_optimizations)
+    return NULL_TREE;
+
+  el_mode = TYPE_MODE (TREE_TYPE (type_out));
+  n = TYPE_VECTOR_SUBPARTS (type_out);
+  in_mode = TYPE_MODE (TREE_TYPE (type_in));
+  in_n = TYPE_VECTOR_SUBPARTS (type_in);
+  if (el_mode != in_mode || n != in_n)
+    return NULL_TREE;
+
+  gcc_checking_assert (n > 0);
+
+  /* Decide whether there exists a function for the combination of FN, the
+     mode and the vector width.  Return early if it doesn't.  */
+  if (el_mode != DFmode && el_mode != SFmode)
+    return NULL_TREE;
+
+  /* Select supported vector widths for FN in supported_n, with single
+     precision first and double precision second.  Zeros pad unused widths.
+     Keep each set with its case so the mapping cannot get out of sync.  */
+  const int (*supported_n)[3];
+#define GET_VW_INFO(...) \
+  { \
+    static const int widths[2][3] = { __VA_ARGS__ }; \
+    supported_n = widths; \
+    break; \
+  }
+  switch (fn)
+    {
+    CASE_CFN_ACOS:
+      GET_VW_INFO ({  4,  8,  0 }, {  2,  4,  8 });
+    CASE_CFN_ACOSH:
+      GET_VW_INFO ({  4,  8,  0 }, {  2,  4,  0 });
+    CASE_CFN_ACOSPI:
+      GET_VW_INFO ({  4,  8,  0 }, {  2,  4,  0 });
+    CASE_CFN_ASIN:
+      GET_VW_INFO ({  4,  8, 16 }, {  2,  4,  8 });
+    CASE_CFN_ASINH:
+      GET_VW_INFO ({  4,  8,  0 }, {  2,  4,  0 });
+    CASE_CFN_ASINPI:
+      GET_VW_INFO ({  4,  8,  0 }, {  2,  4,  0 });
+    CASE_CFN_ATAN:
+      GET_VW_INFO ({  4,  8, 16 }, {  2,  4,  8 });
+    CASE_CFN_ATAN2:
+      GET_VW_INFO ({  4,  8, 16 }, {  2,  4,  8 });
+    CASE_CFN_ATAN2PI:
+      GET_VW_INFO ({  4,  8,  0 }, {  2,  4,  0 });
+    CASE_CFN_ATANH:
+      GET_VW_INFO ({  4,  8, 16 }, {  2,  4,  8 });
+    CASE_CFN_ATANPI:
+      GET_VW_INFO ({  4,  8,  0 }, {  2,  4,  0 });
+    CASE_CFN_CBRT:
+      GET_VW_INFO ({  4,  8, 16 }, {  2,  4,  8 });
+    CASE_CFN_COS:
+      GET_VW_INFO ({  4,  8, 16 }, {  2,  4,  8 });
+    CASE_CFN_COSH:
+      GET_VW_INFO ({  4,  8, 16 }, {  2,  4,  8 });
+    CASE_CFN_COSPI:
+      GET_VW_INFO ({  4,  8,  0 }, {  2,  4,  0 });
+    CASE_CFN_ERF:
+      GET_VW_INFO ({  4, 16,  0 }, {  2,  4,  0 });
+    CASE_CFN_ERFC:
+      GET_VW_INFO ({  4,  8,  0 }, {  2,  4,  0 });
+    CASE_CFN_EXP:
+      GET_VW_INFO ({  4,  8, 16 }, {  2,  4,  8 });
+    CASE_CFN_EXP2:
+      GET_VW_INFO ({  4,  8,  0 }, {  2,  4,  8 });
+    CASE_CFN_EXP10:
+      GET_VW_INFO ({  4,  8,  0 }, {  2,  4,  0 });
+    CASE_CFN_EXPM1:
+      GET_VW_INFO ({  4,  8, 16 }, {  2,  4,  8 });
+    CASE_CFN_FDIM:
+      GET_VW_INFO ({  4,  8,  0 }, {  2,  4,  0 });
+    CASE_CFN_FMOD:
+      GET_VW_INFO ({  4,  8,  0 }, {  2,  4,  8 });
+    CASE_CFN_HYPOT:
+      GET_VW_INFO ({  4,  8,  0 }, {  2,  4,  0 });
+    CASE_CFN_LOG:
+      GET_VW_INFO ({  4,  8, 16 }, {  2,  4,  8 });
+    CASE_CFN_LOG1P:
+      GET_VW_INFO ({  4,  8, 16 }, {  2,  4,  8 });
+    CASE_CFN_LOG2:
+      GET_VW_INFO ({  4,  8,  0 }, {  2,  4,  8 });
+    CASE_CFN_LOG10:
+      GET_VW_INFO ({  4,  8, 16 }, {  2,  4,  8 });
+    CASE_CFN_LOGB:
+      GET_VW_INFO ({  4,  8,  0 }, {  2,  4,  0 });
+    CASE_CFN_NEXTAFTER:
+      GET_VW_INFO ({  4,  8,  0 }, {  2,  4,  0 });
+    CASE_CFN_POW:
+      GET_VW_INFO ({  4,  8, 16 }, {  2,  4,  8 });
+    CASE_CFN_REMAINDER:
+      GET_VW_INFO ({  4,  8,  0 }, {  2,  4,  0 });
+    CASE_CFN_SIN:
+      GET_VW_INFO ({  4,  8, 16 }, {  2,  4,  8 });
+    CASE_CFN_SINH:
+      GET_VW_INFO ({  4,  8, 16 }, {  2,  4,  8 });
+    CASE_CFN_SINPI:
+      GET_VW_INFO ({  4,  8,  0 }, {  2,  4,  0 });
+    CASE_CFN_TAN:
+      GET_VW_INFO ({  4,  8, 16 }, {  2,  4,  8 });
+    CASE_CFN_TANH:
+      GET_VW_INFO ({  4,  8, 16 }, {  2,  4,  8 });
+    CASE_CFN_TANPI:
+      GET_VW_INFO ({  4,  8,  0 }, {  2,  4,  0 });
+    CASE_CFN_TGAMMA:
+      GET_VW_INFO ({  4,  8,  0 }, {  2,  4,  0 });
+    default: return NULL_TREE;
+    }
+#undef GET_VW_INFO
+
+  int j = el_mode == DFmode;
+  bool n_is_supported = false;
+  for (unsigned k = 0; k < 3; k++)
+    if (supported_n[j][k] == n)
+      {
+	n_is_supported = true;
+	break;
+      }
+  if (!n_is_supported)
+    return NULL_TREE;
+
+  /* Append the precision and vector width to the function name.  */
+  name[name_len++] = el_mode == DFmode ? 'd' : 's';
+  switch (n)
+    {
+    case 2:
+    case 4:
+    case 8:
+      name[name_len++] = '0' + n;
+      break;
+    case 16:
+      name[name_len++] = '1';
+      name[name_len++] = '6';
+      break;
+    default:
+      gcc_unreachable ();
+    }
+  name[name_len++] = '_';
+
+  tree fndecl = mathfn_built_in (el_mode == DFmode
+				 ? double_type_node : float_type_node, fn);
+  if (!fndecl)
+    return NULL_TREE;
+
+  /* HVML spells the natural logarithm operation "ln".  */
+  if (DECL_FUNCTION_CODE (fndecl) == BUILT_IN_LOGF
+      || DECL_FUNCTION_CODE (fndecl) == BUILT_IN_LOG)
+    {
+      gcc_checking_assert (name_len + sizeof ("ln") <= sizeof (name));
+      sprintf (name + name_len, "%s", "ln");
+    }
+  else
+    {
+      /* Append the operation name (steal it from the name of a builtin).  */
+      const char *bname = IDENTIFIER_POINTER (DECL_NAME (fndecl)) + 10;
+      size_t bname_len = strlen (bname);
+      gcc_checking_assert (name_len + bname_len < sizeof (name));
+      sprintf (name + name_len, "%s", bname);
+
+      /* Single-precision scalar builtins end in 'f'; HVML symbols do not.  */
+      if (el_mode == SFmode)
+	name[name_len + bname_len - 1] = '\0';
+    }
+
+  arity = 0;
+  for (args = DECL_ARGUMENTS (fndecl); args; args = TREE_CHAIN (args))
+    arity++;
+
+  if (arity == 1)
+    fntype = build_function_type_list (type_out, type_in, NULL);
+  else
+    fntype = build_function_type_list (type_out, type_in, type_in, NULL);
+
+  /* Build a function declaration for the vectorized function.  */
+  new_fndecl = build_decl (BUILTINS_LOCATION, FUNCTION_DECL,
+			   get_identifier (name), fntype);
+  TREE_PUBLIC (new_fndecl) = 1;
+  DECL_EXTERNAL (new_fndecl) = 1;
+  DECL_IS_NOVOPS (new_fndecl) = 1;
   TREE_READONLY (new_fndecl) = 1;
 
   return new_fndecl;
@@ -21181,7 +21731,7 @@ ix86_preferred_reload_class (rtx x, reg_class_t regclass)
     {
       if (TARGET_INTER_UNIT_MOVES_FROM_VEC
 	  && TARGET_INTER_UNIT_MOVES_TO_VEC
-	  && GET_MODE_SIZE (mode) <= GET_MODE_SIZE (word_mode))
+	  && GET_MODE_SIZE (mode) <= UNITS_PER_WORD)
 	return INT_SSE_CLASS_P (regclass) ? regclass : NO_REGS;
       else
 	return SSE_CLASS_P (regclass) ? regclass : NO_REGS;
@@ -21366,6 +21916,23 @@ ix86_callee_save_cost (spill_cost_type, unsigned int hard_regno, machine_mode,
       return mem_cost - 2;
     }
   return mem_cost;
+}
+
+/* Implement TARGET_IRA_LOOP_REGION_FLATTEN_COST.  With APX, 25 of the 31
+   allocatable general registers are call-clobbered, so keep a loop with
+   one entry and one exit edge when its calls are more frequent than the
+   moves on its border.  */
+
+static int
+ix86_ira_loop_region_flatten_cost (int call_freq, int border_freq,
+				   int border_edges)
+{
+  if (!TARGET_APX_EGPR || !optimize_function_for_speed_p (cfun))
+    return 0;
+  /* Each further border edge needs its own moves.  */
+  if (border_edges > 2)
+    return 0;
+  return call_freq - border_freq;
 }
 
 /* Return true if a set of DST by the expression SRC should be allowed.
@@ -22635,6 +23202,43 @@ ix86_division_cost (const struct processor_costs *cost,
     return cost->divide[MODE_INDEX (mode)];
 }
 
+/* Return a rough cost of the scalar integer TRUNC_DIV_EXPR, TRUNC_MOD_EXPR
+   or EXACT_DIV_EXPR CODE in MODE by the nonzero constant DIVISOR,
+   approximating expand_divmod in expmed.cc.  UNS is true for unsigned
+   operations.  */
+
+static int
+ix86_const_divmod_cost (const struct processor_costs *cost,
+			enum tree_code code, machine_mode mode,
+			tree divisor, bool uns)
+{
+  bool mod_p = code == TRUNC_MOD_EXPR;
+  if (tree_int_cst_sgn (divisor) == 1 && integer_pow2p (divisor))
+    {
+      /* Unsigned or exact division/modulo is a single shift or mask.  */
+      if (uns || code == EXACT_DIV_EXPR)
+	return mod_p ? cost->add : cost->shift_const;
+
+      /* Signed division/modulo adjusts negative dividends first.  */
+      return cost->shift_const + 2 * cost->add + (mod_p ? cost->add : 0);
+    }
+
+  int mult = ix86_multiplication_cost (cost, mode);
+
+  /* Exact division multiplies by the modular inverse.  */
+  if (code == EXACT_DIV_EXPR)
+    return mult;
+
+  /* Truncating division uses high-part multiply, shift and add.  */
+  int c = mult + cost->shift_const + cost->add;
+
+  /* Modulo computes X - (X / D) * D.  */
+  if (mod_p)
+    c += mult + cost->add;
+
+  return c;
+}
+
 /* Return cost of shift in MODE.
    If CONSTANT_OP1 is true, the op1 value is known and set in OP1_VAL.
    AND_IN_OP1 specify in op1 is result of AND and SHIFT_AND_TRUNCATE
@@ -22837,13 +23441,21 @@ ix86_insn_cost (rtx_insn *insn, bool speed)
 
   rtx pat = PATTERN (insn);
   /* A USE of a memory is more expensive than a use of a REG.
-     For example *<absneg>mode2_1's use of a signbit mask.  */
+     For example *<absneg>mode2_1's use of a signbit mask, which is
+     wrapped in an UNSPEC_ABS_MASK or UNSPEC_NEG_MASK.  */
   if (GET_CODE (pat) == PARALLEL)
     {
       for (int i = 0; i < XVECLEN (pat, 0); i++)
 	{
 	  rtx x = XVECEXP (pat, 0, i);
-	  if (GET_CODE (x) == USE && MEM_P (XEXP (x, 0)))
+	  if (GET_CODE (x) != USE)
+	    continue;
+	  x = XEXP (x, 0);
+	  if (GET_CODE (x) == UNSPEC
+	      && (XINT (x, 1) == UNSPEC_ABS_MASK
+		  || XINT (x, 1) == UNSPEC_NEG_MASK))
+	    x = XVECEXP (x, 0, 0);
+	  if (MEM_P (x))
 	    insn_cost += !speed ? COSTS_N_BYTES (4)
 				: TARGET_64BIT ? COSTS_N_INSNS (1) + 1
 					       : COSTS_N_INSNS (3) + 1;
@@ -23015,6 +23627,16 @@ ix86_rtx_costs (rtx x, machine_mode mode, int outer_code_i, int opno,
       if (TARGET_64BIT && mode == DImode
 	  && GET_MODE (XEXP (x, 0)) == SImode)
 	*total = 1;
+      /* Zero extension to a double-word mode (TImode on x86-64, DImode
+	 on ia32) is not a single movzx: the upper word must be cleared
+	 by a separate instruction.  Charge for it; a zero or too-low
+	 cost makes the extension look free, so CSE copies the extended
+	 value into every double-word store and STV can no longer share
+	 one vector register.  */
+      else if (speed && GET_MODE_SIZE (mode) > UNITS_PER_WORD
+	       && outer_code == SET
+	       && GET_MODE (XEXP (x, 0)) == word_mode)
+	*total = cost->add;
       else if (TARGET_ZERO_EXTEND_WITH_AND)
 	*total = cost->add;
       else
@@ -23022,7 +23644,16 @@ ix86_rtx_costs (rtx x, machine_mode mode, int outer_code_i, int opno,
       return false;
 
     case SIGN_EXTEND:
-      *total = cost->movsx;
+      /* Similarly to zero_extend for a double-word mode, but cost one
+	 more than zero_extend, so that when the sign bit is known to be
+	 zero, zero_extend is preferred to sign_extend: zero_extend needs
+	 an extra xor, while sign_extend needs an extra cdq.  */
+      if (speed && GET_MODE_SIZE (mode) > UNITS_PER_WORD
+	  && outer_code == SET
+	  && GET_MODE (XEXP (x, 0)) == word_mode)
+	*total = cost->add + 1;
+      else
+	*total = cost->movsx;
       return false;
 
     case ASHIFT:
@@ -23666,6 +24297,32 @@ ix86_rtx_costs (rtx x, machine_mode mode, int outer_code_i, int opno,
 		*total += rtx_cost (cond, mode, code, 2, speed);
 	    }
 	  return true;
+
+	case UNSPEC_SSE_MOVCC:
+	  {
+	    /* (op2 & op1) | (~op2 & op0), see ix86_expand_sse_movcc.  */
+	    rtx op_false = XVECEXP (x, 0, 0);
+	    rtx op_true = XVECEXP (x, 0, 1);
+	    rtx mask = XVECEXP (x, 0, 2);
+	    int ninsns = 3;
+	    /* A comparison of the two arms is a min or max, a zero arm
+	       leaves a single and or andnot, and two constant arms an and
+	       and an xor; see ix86_expand_sse_movcc_logic.  */
+	    if (COMPARISON_P (mask)
+		|| op_false == CONST0_RTX (mode)
+		|| op_true == CONST0_RTX (mode))
+	      ninsns = 1;
+	    else if (CONST_VECTOR_P (op_false) && CONST_VECTOR_P (op_true))
+	      ninsns = 2;
+	    *total = ninsns * ix86_vec_cost (mode, cost->sse_op);
+	    if (!REG_P (op_false) && op_false != CONST0_RTX (mode))
+	      *total += rtx_cost (op_false, mode, code, 0, speed);
+	    if (!REG_P (op_true) && op_true != CONST0_RTX (mode))
+	      *total += rtx_cost (op_true, mode, code, 1, speed);
+	    if (!REG_P (mask) && !COMPARISON_P (mask))
+	      *total += rtx_cost (mask, mode, code, 2, speed);
+	    return true;
+	  }
 
 	case UNSPEC_MOVMSK:
 	  *total = cost->sse_op;
@@ -24707,6 +25364,10 @@ x86_function_profiler (FILE *file, int labelno ATTRIBUTE_UNUSED)
 	sname = fentry_section;
 
       fprintf (file, "\t.section %s, \"a\",@progbits\n", sname);
+      /* Align the entries to their size: the linker only uses packed
+	 relative relocations (RELR) for them in position independent
+	 output if they are aligned.  */
+      ASM_OUTPUT_ALIGN (file, TARGET_64BIT ? 3 : 2);
       fprintf (file, "\t.%s 1b\n", TARGET_64BIT ? "quad" : "long");
       fprintf (file, "\t.previous\n");
     }
@@ -24732,9 +25393,10 @@ ix86_min_insn_size (rtx_insn *insn)
 
   /* Important case - calls are always 5 bytes.
      It is common to have many calls in the row.  */
-  if (CALL_P (insn)
-      && symbolic_reference_mentioned_p (PATTERN (insn))
-      && !SIBLING_CALL_P (insn))
+  auto call = dyn_cast<rtx_call_insn *> (insn);
+  if (call
+      && symbolic_reference_mentioned_p (PATTERN (call))
+      && !SIBLING_CALL_P (call))
     return 5;
   len = get_attr_length (insn);
   if (len <= 1)
@@ -25893,7 +26555,7 @@ ix86_stack_protect_guard (void)
   if (TARGET_SSP_TLS_GUARD)
     {
       tree type_node = lang_hooks.types.type_for_mode (ptr_mode, 1);
-      int qual = ENCODE_QUAL_ADDR_SPACE (ix86_stack_protector_guard_reg);
+      qualifier_set qual {TYPE_UNQUALIFIED, ix86_stack_protector_guard_reg};
       tree type = build_qualified_type (type_node, qual);
       tree t;
 
@@ -26497,6 +27159,63 @@ ix86_max_noce_ifcvt_seq_cost (edge e)
 	 * ix86_tune_cost->br_mispredict_scale;
 }
 
+/* Return true if INSN sets a register to an UNSPEC_SSE_MOVCC with a
+   register mask, i.e. one split by *sse_movcc_logic<mode>.  After combine
+   the mask can also be a comparison of the arms, which is a min or max.  */
+
+static bool
+ix86_sse_movcc_insn_p (rtx_insn *insn)
+{
+  rtx set = single_set (insn);
+  return (set
+	  && GET_CODE (SET_SRC (set)) == UNSPEC
+	  && XINT (SET_SRC (set), 1) == UNSPEC_SSE_MOVCC
+	  && register_operand (XVECEXP (SET_SRC (set), 0, 2),
+			       GET_MODE (SET_SRC (set))));
+}
+
+/* If SEQ contains an insn for which ix86_sse_movcc_insn_p is true, return
+   a copy of SEQ with each such insn replaced by its split form, see
+   ix86_expand_sse_movcc_logic.  Return NULL otherwise.  The copy is only
+   used for costing.  */
+
+static rtx_insn *
+ix86_split_sse_movcc_for_cost (rtx_insn *seq)
+{
+  bool found = false;
+  for (rtx_insn *insn = seq; insn; insn = NEXT_INSN (insn))
+    {
+      if (!NONDEBUG_INSN_P (insn))
+	continue;
+      if (ix86_sse_movcc_insn_p (insn))
+	{
+	  found = true;
+	  break;
+	}
+    }
+  if (!found)
+    return NULL;
+
+  start_sequence ();
+  for (rtx_insn *insn = seq; insn; insn = NEXT_INSN (insn))
+    {
+      if (!NONDEBUG_INSN_P (insn))
+	continue;
+      if (ix86_sse_movcc_insn_p (insn))
+	{
+	  rtx set = single_set (insn);
+	  rtx src = SET_SRC (set);
+	  /* (unspec [op_false op_true mask] UNSPEC_SSE_MOVCC).  */
+	  ix86_expand_sse_movcc_logic (SET_DEST (set), XVECEXP (src, 0, 2),
+				       XVECEXP (src, 0, 1),
+				       XVECEXP (src, 0, 0));
+	}
+      else
+	emit_insn (copy_rtx (PATTERN (insn)));
+    }
+  return end_sequence ();
+}
+
 /* Return true if SEQ is a good candidate as a replacement for the
    if-convertible sequence described in IF_INFO.  */
 
@@ -26531,21 +27250,16 @@ ix86_noce_conversion_profitable_p (rtx_insn *seq, struct noce_if_info *if_info)
 	}
     }
 
-  /* W/o TARGET_SSE4_1, it takes 3 instructions (pand, pandn and por)
-     for movdfcc/movsfcc, and could possibly fail cost comparison.
-     Increase branch cost will hurt performance for other modes, so
-     specially add some preference for floating point ifcvt.  */
-  if (!TARGET_SSE4_1 && if_info->x
-      && GET_MODE_CLASS (GET_MODE (if_info->x)) == MODE_FLOAT
-      && if_info->speed_p)
-    {
-      unsigned cost = seq_cost (seq, true);
-
-      if (cost <= if_info->original_cost)
-	return true;
-
-      return cost <= (if_info->max_seq_cost + COSTS_N_INSNS (2));
-    }
+  /* The parallel cost model in default_noce_conversion_profitable_p only
+     handles sequences whose insns each cost COSTS_N_INSNS (1), and falls
+     back to the serial cost otherwise.  An UNSPEC_SSE_MOVCC costs three
+     insns, since it is split into (mask & a) | (~mask & b) after combine.
+     Cost a throw-away copy of SEQ with each of them split instead, which
+     is more accurate: the and and andnot are independent and can issue
+     in parallel.  The parallel model is only used for speed.  */
+  if (if_info->speed_p)
+    if (rtx_insn *split_seq = ix86_split_sse_movcc_for_cost (seq))
+      seq = split_seq;
 
   return default_noce_conversion_profitable_p (seq, if_info);
 }
@@ -26560,7 +27274,8 @@ public:
 			      stmt_vec_info stmt_info, slp_tree node,
 			      tree vectype, int misalign,
 			      vect_cost_model_location where) override;
-  unsigned int add_slp_cost (slp_tree, const array_slice<stmt_info_for_cost> &);
+  unsigned int add_slp_cost (slp_tree,
+			     const array_slice<stmt_info_for_cost> &) override;
   void finish_cost (const vector_costs *) override;
   bool better_main_loop_than_p (const vector_costs *) const override;
   bool better_epilogue_loop_than_p (const vector_costs *other,
@@ -26707,23 +27422,25 @@ ix86_vector_costs::add_stmt_cost (int count, vect_cost_for_stmt kind,
 				       : ix86_cost->sse_op);
 	  break;
 
-	case MULT_EXPR:
-	  /* For MULT_HIGHPART_EXPR, x86 only supports pmulhw,
-	     take it as MULT_EXPR.  */
 	case MULT_HIGHPART_EXPR:
 	  if (kind == vector_stmt && GET_MODE_INNER (mode) == DImode)
 	    {
 	      /* ix86_expand_umulvndi_highpart, 4 SImode -> DImode
-		 widening multiplies.  */
-	      stmt_cost = ix86_multiplication_cost (ix86_cost, SImode) * 4;
-	      /* 5 shifts by 32bit, 1 and, 4 adds.  */
-	      stmt_cost += ix86_vec_cost (mode, ix86_cost->sse_op) * 10;
+		 widening multiplies plus 5 shifts by 32bit, 1 and,
+		 4 adds.  */
+	      stmt_cost = ix86_vec_cost (mode, ix86_cost->mulss * 4
+					       + ix86_cost->sse_op * 10);
 	    }
 	  else
+	    /* For MULT_HIGHPART_EXPR, x86 only supports pmulhw,
+	       take it as MULT_EXPR.  */
 	    stmt_cost = ix86_multiplication_cost (ix86_cost, mode);
 	  break;
-	  /* There's no direct instruction for WIDEN_MULT_EXPR,
-	     take emulation into account.  */
+	case MULT_EXPR:
+	  stmt_cost = ix86_multiplication_cost (ix86_cost, mode);
+	  break;
+	/* There's no direct instruction for WIDEN_MULT_EXPR,
+	   take emulation into account.  */
 	case WIDEN_MULT_EXPR:
 	  stmt_cost = ix86_widen_mult_cost (ix86_cost, mode,
 					    TYPE_UNSIGNED (vectype));
@@ -26740,15 +27457,30 @@ ix86_vector_costs::add_stmt_cost (int count, vect_cost_for_stmt kind,
 	    stmt_cost = ix86_cost->add;
 	  break;
 	case TRUNC_DIV_EXPR:
+	case TRUNC_MOD_EXPR:
+	case EXACT_DIV_EXPR:
+	  {
+	    tree op2 = gimple_assign_rhs2 (stmt_info->stmt);
+	    if (kind == scalar_stmt
+		&& SCALAR_INT_MODE_P (mode)
+		&& GET_MODE_SIZE (mode) <= UNITS_PER_WORD
+		&& TREE_CODE (op2) == INTEGER_CST
+		&& !integer_zerop (op2))
+	      {
+		stmt_cost = ix86_const_divmod_cost
+			      (ix86_cost, subcode, mode, op2,
+			       TYPE_UNSIGNED (TREE_TYPE (op2)));
+		break;
+	      }
+	  }
+	  /* FALLTHRU */
 	case CEIL_DIV_EXPR:
 	case FLOOR_DIV_EXPR:
 	case ROUND_DIV_EXPR:
-	case TRUNC_MOD_EXPR:
 	case CEIL_MOD_EXPR:
 	case FLOOR_MOD_EXPR:
 	case RDIV_EXPR:
 	case ROUND_MOD_EXPR:
-	case EXACT_DIV_EXPR:
 	  stmt_cost = ix86_division_cost (ix86_cost, mode);
 	  break;
 
@@ -26978,10 +27710,10 @@ ix86_vector_costs::add_stmt_cost (int count, vect_cost_for_stmt kind,
 	    if (kind == vector_stmt && GET_MODE_INNER (mode) == DImode)
 	      {
 		/* ix86_expand_umulvndi_highpart, 4 SImode -> DImode
-		   widening multiplies.  */
-		stmt_cost = ix86_multiplication_cost (ix86_cost, SImode) * 4;
-		/* 5 shifts by 32bit, 1 and, 4 adds.  */
-		stmt_cost += ix86_vec_cost (mode, ix86_cost->sse_op) * 10;
+		   widening multiplies plus 5 shifts by 32bit, 1 and,
+		   4 adds.  */
+		stmt_cost = ix86_vec_cost (mode, ix86_cost->mulss * 4
+						 + ix86_cost->sse_op * 10);
 	      }
 	    else
 	      stmt_cost = ix86_multiplication_cost (ix86_cost, mode);
@@ -27071,7 +27803,7 @@ ix86_vector_costs::add_stmt_cost (int count, vect_cost_for_stmt kind,
 
 		  /* Vectorizer lane_reducing_op_p supports DOT_PROX_EXPR,
 		     WIDEN_SUM_EXPR and SAD_EXPR, x86 backend only supports
-		     SAD_EXPR (usad{v16qi,v32qi,v64qi}) and DOT_PROD_EXPR.  */
+		     SAD_EXPR (usad{v4siv16qi,v8siv32qi,v16siv64qi}) and DOT_PROD_EXPR.  */
 		case DOT_PROD_EXPR:
 		  rhs1 = gimple_assign_rhs1 (stmt_info->stmt);
 		  mode_rhs = TYPE_MODE (TREE_TYPE (rhs1));
@@ -27092,8 +27824,8 @@ ix86_vector_costs::add_stmt_cost (int count, vect_cost_for_stmt kind,
 			/* vpdpbssd.  */
 			native_vnni_p
 			  = (GET_MODE_SIZE (mode) == 64
-			     ? TARGET_AVX10_2
-			     : (TARGET_AVXVNNIINT8 || TARGET_AVX10_2));
+			     ? TARGET_AVX10V1AUX
+			     : (TARGET_AVXVNNIINT8 || TARGET_AVX10V1AUX));
 		    }
 		  m_num_reduc[X86_REDUC_DOT_PROD] += count * scale;
 
@@ -27249,18 +27981,19 @@ ix86_vector_costs::add_slp_cost (slp_tree node,
 	      || TREE_VISITED (op))
 	    continue;
 	  TREE_VISITED (op) = 1;
-	  gimple *def = SSA_NAME_DEF_STMT (op);
+	  gassign *def = dyn_cast<gassign *> (SSA_NAME_DEF_STMT (op));
 	  tree tem;
 	  /* Look through a conversion.  */
-	  if (is_gimple_assign (def)
+	  if (def
 	      && CONVERT_EXPR_CODE_P (gimple_assign_rhs_code (def))
 	      && ((tem = gimple_assign_rhs1 (def)), true)
 	      && TREE_CODE (tem) == SSA_NAME)
-	    def = SSA_NAME_DEF_STMT (tem);
+	    def = dyn_cast<gassign *> (SSA_NAME_DEF_STMT (tem));
 	  /* When the component is loaded from memory without sign-
 	     or zero-extension we can move it to a vector register and/or
 	     insert it via vpinsr with a memory operand.  */
-	  if (gimple_assign_load_p (def)
+	  if (def
+	      && gimple_assign_load_p (def)
 	      && tree_nop_conversion_p (TREE_TYPE (op),
 					TREE_TYPE (gimple_assign_lhs (def)))
 	      && (GET_MODE_SIZE (TYPE_MODE (TREE_TYPE (op))) > 1
@@ -27268,7 +28001,7 @@ ix86_vector_costs::add_slp_cost (slp_tree node,
 	    ;
 	  /* When the component is extracted from a vector it is already
 	     in a vector register.  */
-	  else if (is_gimple_assign (def)
+	  else if (def
 		   && gimple_assign_rhs_code (def) == BIT_FIELD_REF
 		   && VECTOR_TYPE_P (TREE_TYPE
 				(TREE_OPERAND (gimple_assign_rhs1 (def), 0))))
@@ -28965,6 +29698,10 @@ static const scoped_attribute_specs *const ix86_attribute_table[] =
 #define TARGET_USE_BY_PIECES_INFRASTRUCTURE_P \
   ix86_use_by_pieces_infrastructure_p
 
+#undef TARGET_COMPARE_BY_PIECES_BRANCH_RATIO
+#define TARGET_COMPARE_BY_PIECES_BRANCH_RATIO \
+  ix86_compare_by_pieces_branch_ratio
+
 #undef TARGET_OVERLAP_OP_BY_PIECES_P
 #define TARGET_OVERLAP_OP_BY_PIECES_P hook_bool_void_true
 
@@ -29163,6 +29900,9 @@ ix86_libgcc_floating_mode_supported_p
 #define TARGET_CLASS_LIKELY_SPILLED_P ix86_class_likely_spilled_p
 #undef TARGET_CALLEE_SAVE_COST
 #define TARGET_CALLEE_SAVE_COST ix86_callee_save_cost
+
+#undef TARGET_IRA_LOOP_REGION_FLATTEN_COST
+#define TARGET_IRA_LOOP_REGION_FLATTEN_COST ix86_ira_loop_region_flatten_cost
 
 #undef TARGET_VECTORIZE_BUILTIN_VECTORIZATION_COST
 #define TARGET_VECTORIZE_BUILTIN_VECTORIZATION_COST \
@@ -29458,6 +30198,88 @@ ix86_libm_function_max_error (unsigned cfn, machine_mode mode,
 #undef TARGET_LIBM_FUNCTION_MAX_ERROR
 #define TARGET_LIBM_FUNCTION_MAX_ERROR ix86_libm_function_max_error
 
+/* Implement TARGET_UNSPEC_MAY_TRAP_P.  */
+
+static int
+ix86_unspec_may_trap_p (const_rtx x, unsigned flags)
+{
+  bool may_trap_mode_p = false;
+
+  if (flag_trapping_math)
+    {
+      subrtx_iterator::array_type array;
+      FOR_EACH_SUBRTX (iter, array, x, NONCONST)
+	{
+	  machine_mode mode = GET_MODE (*iter);
+	  if ((GET_MODE_CLASS (mode) == MODE_FLOAT
+	       || GET_MODE_CLASS (mode) == MODE_VECTOR_FLOAT)
+	      && GET_MODE_INNER (mode) != BFmode)
+	    {
+	      may_trap_mode_p = true;
+	      break;
+	    }
+	}
+    }
+
+  if (may_trap_mode_p)
+    switch (XINT (x, 1))
+      {
+      /* Data movement and shuffles: SDM "SIMD Floating-Point Exceptions:
+	 None".  */
+      case UNSPEC_BLENDV:
+      case UNSPEC_SSE_MOVCC:
+      case UNSPEC_INSERTPS:
+      case UNSPEC_VPERMIL:
+      case UNSPEC_VPERMIL2:
+      case UNSPEC_VPERMIL2F128:
+      case UNSPEC_VPERMT2:
+      case UNSPEC_VPERMVAR:
+      case UNSPEC_VTERNLOG:
+      case UNSPEC_CAST:
+      /* Masked, non-temporal, compress/expand and gather/scatter moves.  */
+      case UNSPEC_MASKLOAD:
+      case UNSPEC_MASKMOV:
+      case UNSPEC_MOVNT:
+      case UNSPEC_MOVCC_MASK:
+      case UNSPEC_COMPRESS:
+      case UNSPEC_COMPRESS_STORE:
+      case UNSPEC_EXPAND:
+      case UNSPEC_GATHER:
+      case UNSPEC_SCATTER:
+      /* Tests and classification.  */
+      case UNSPEC_MOVMSK:
+      case UNSPEC_PTEST:
+      case UNSPEC_VTESTP:
+      case UNSPEC_FPCLASS:
+      case UNSPEC_FXAM:
+      /* Approximations.  */
+      case UNSPEC_RCP:
+      case UNSPEC_RSQRT:
+      case UNSPEC_RCP14:
+      case UNSPEC_RSQRT14:
+      /* Dot products and tile converts that do not consult or update
+	 MXCSR.  */
+      case UNSPEC_VDPBF16PS:
+      case UNSPEC_VDPPHPS:
+      case UNSPEC_TCVTROWD2PS:
+      case UNSPEC_TCVTROWPS2FP16H:
+      case UNSPEC_TCVTROWPS2FP16L:
+	/* These never raise floating-point exceptions themselves.  Leave
+	   the switch so that default_unspec_may_trap_p still analyzes
+	   their operands.  */
+	break;
+      default:
+	/* Any other UNSPEC operating on non-BF16 floating-point data is
+	   assumed to update MXCSR.  */
+	return 1;
+      }
+
+  return default_unspec_may_trap_p (x, flags);
+}
+
+#undef TARGET_UNSPEC_MAY_TRAP_P
+#define TARGET_UNSPEC_MAY_TRAP_P ix86_unspec_may_trap_p
+
 #if TARGET_MACHO
 static bool
 ix86_cannot_copy_insn_p (rtx_insn *insn)
@@ -29580,8 +30402,8 @@ ix86_components_for_bb (basic_block bb)
   function_abi_aggregator callee_abis;
   rtx_insn *insn;
   FOR_BB_INSNS (bb, insn)
-    if (CALL_P (insn))
-      callee_abis.note_callee_abi (insn_callee_abi (insn));
+    if (auto call = dyn_cast<rtx_call_insn *> (insn))
+      callee_abis.note_callee_abi (insn_callee_abi (call));
   HARD_REG_SET extra_caller_saves = callee_abis.caller_save_regs (*crtl->abi);
 
   /* GPRs are used in a bb if they are in the IN, GEN, or KILL sets.  */

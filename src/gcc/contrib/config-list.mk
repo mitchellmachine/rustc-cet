@@ -48,7 +48,8 @@ LIST = \
   bpf-unknown-none \
   c6x-elf c6x-uclinux cris-elf \
   csky-elf csky-linux-gnu \
-  epiphany-elf epiphany-elfOPT-with-stack-offset=16 fido-elf \
+  epiphany-elfOPT-enable-obsolete \
+  epiphany-elfOPT-enable-obsoleteOPT-with-stack-offset=16 fido-elf \
   fr30-elf frv-elf frv-linux ft32-elf h8300-elf hppa-linux-gnu \
   hppa-linux-gnuOPT-enable-sjlj-exceptions=yes hppa64-linux-gnu \
   hppa64-hpux11.3 \
@@ -60,7 +61,7 @@ LIST = \
   i686-pc-linux-gnu i686-pc-msdosdjgpp i686-lynxos i686-nto-qnx \
   i686-rtems i686-solaris2.11 i686-wrs-vxworks \
   i686-wrs-vxworksae \
-  i686-cygwinOPT-enable-threads=yes i686-mingw32crt ia64-elfOPT-enable-obsolete \
+  i686-cygwinOPT-enable-threads=yes ia64-elfOPT-enable-obsolete \
   ia64-linux ia64-hpuxOPT-enable-obsolete \
   ia64-hp-vmsOPT-enable-obsolete iq2000-elf lm32-elf \
   lm32-rtems lm32-uclinux \
@@ -94,7 +95,7 @@ LIST = \
   pru-elf \
   riscv32-unknown-linux-gnu riscv64-unknown-linux-gnu \
   powerpc-ibm-aix7.1 powerpc-ibm-aix7.2 \
-  rl78-elf rx-elf s390x-linux-gnu s390x-ibm-tpf sh-elf \
+  rl78-elfOPT-enable-obsolete rx-elf s390x-linux-gnu s390x-ibm-tpf sh-elf \
   shle-linux sh-netbsdelf sh-superh-elf \
   sh-rtems sh-wrs-vxworks sparc-elf \
   sparc-leon-elf sparc-rtems sparc-linux-gnu \

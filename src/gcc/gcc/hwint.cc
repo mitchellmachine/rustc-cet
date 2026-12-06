@@ -17,7 +17,14 @@ You should have received a copy of the GNU General Public License
 along with GCC; see the file COPYING3.  If not see
 <http://www.gnu.org/licenses/>.  */
 
+/* This file is compiled twice: once for the generator programs
+   once for the compiler.  */
+#ifdef GENERATOR_FILE
+#include "bconfig.h"
+#else
 #include "config.h"
+#endif
+
 #include "system.h"
 #include "coretypes.h"
 
@@ -265,7 +272,7 @@ calculate_reversed_crc (unsigned HOST_WIDE_INT crc,
 
   gcc_checking_assert (crc_bits <= 64);
   gcc_checking_assert (data_bits <= 64);
-  gcc_checking_assert (crc_bits >= data_bits);
+  /* allow data_bits > crc_bits for folding _mm_crc32_u64.  */
 
   unsigned HOST_WIDE_INT rev_polynom = reflect_hwi (polynomial, crc_bits);
   crc ^= data;

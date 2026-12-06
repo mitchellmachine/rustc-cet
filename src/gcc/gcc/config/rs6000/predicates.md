@@ -119,6 +119,18 @@
   return VSX_REGNO_P (REGNO (op));
 })
 
+;; Return 1 if op is a register that can be used for vector fusion.  If XXEVAL
+;; is supported, return true for all VSX registers, otherwise the fusion is
+;; limited to Altivec registers since the machine only fuses Altivec
+;; operations.
+(define_predicate "vector_fusion_operand"
+  (match_operand 0 "register_operand")
+{
+  return (TARGET_XXEVAL
+	  ? vsx_register_operand (op, mode)
+	  : altivec_register_operand (op, mode));
+})
+
 ;; Return 1 if op is a vector register that operates on floating point vectors
 ;; (either altivec or VSX).
 (define_predicate "vfloat_operand"
@@ -376,6 +388,68 @@
   return SIGNED_INTEGER_34BIT_P (INTVAL (op));
 })
 
+;; Return 1 if op is a 64-bit constant that uses the paddis instruction
+(define_predicate "paddis_operand"
+  (match_code "const_int")
+{
+  if (!TARGET_PADDIS)
+    return false;
+
+  if (mode != VOIDmode && mode != DImode)
+    return false;
+
+  HOST_WIDE_INT value = INTVAL (op);
+
+  if (!SIGNED_INTEGER_64BIT_P (value))
+    return false;
+
+  /* If paddi alone can handle the number, don't return true.  */
+  if (SIGNED_INTEGER_34BIT_P (value))
+    return false;
+
+  /* If the bottom 32-bits are non-zero, paddis alone can't handle it.  */
+  if ((value & HOST_WIDE_INT_C(0xffffffff)) != 0)
+    return false;
+
+  return true;
+})
+
+;; Return 1 if op is a 64-bit constant that can be created with a
+;; combination of paddi and paddis.  Don't generate paddi and paddis if
+;; we can do it via addis and rldicl.
+(define_predicate "paddis_paddi_operand"
+  (match_code "const_int")
+{
+  if (!TARGET_PADDIS)
+    return false;
+
+  if (mode != VOIDmode && mode != DImode)
+    return false;
+
+  HOST_WIDE_INT value = INTVAL (op);
+
+  if (!SIGNED_INTEGER_64BIT_P (value))
+    return false;
+
+  /* Don't worry about negative values at the moment.  */
+  if (value < 0)
+    return false;
+
+  /* If paddi alone can handle the number, don't return true.  */
+  if (SIGNED_INTEGER_34BIT_P (value))
+    return false;
+
+  /* If we can do the add or generate the constant via addis/rldicl, fail.  */
+  if (rs6000_is_valid_and_mask (op, mode))
+    return false;
+
+  /* Only return true if we need both paddi and paddis.  */
+  if ((value & HOST_WIDE_INT_C(0xffffffff)) == 0)
+    return false;
+
+  return true;
+})
+
 ;; Return 1 if op is a register that is not special.
 ;; Disallow (SUBREG:SF (REG:SI)) and (SUBREG:SI (REG:SF)) on VSX systems where
 ;; you need to be careful in moving a SFmode to SImode and vice versa due to
@@ -569,18 +643,22 @@
   (ior (match_operand 0 "zero_constant")
        (match_operand 0 "gpc_reg_operand")))
 
-;; Return 1 if op is a constant integer valid for addition with addis, addi.
+;; Return 1 if op is a constant integer valid for addition with addis,
+;; addi, paddi, or paddis.
 (define_predicate "add_cint_operand"
   (and (match_code "const_int")
-       (match_test "((unsigned HOST_WIDE_INT) INTVAL (op)
-		       + (mode == SImode ? 0x80000000 : 0x80008000))
-		    < (unsigned HOST_WIDE_INT) 0x100000000ll")))
+       (ior (match_test "((unsigned HOST_WIDE_INT) INTVAL (op)
+			   + (mode == SImode ? 0x80000000 : 0x80008000))
+		    	< (unsigned HOST_WIDE_INT) 0x100000000ll")
+	    (match_operand 0 "cint34_operand")
+	    (match_operand 0 "paddis_operand"))))
 
 ;; Return 1 if op is a constant integer valid for addition
 ;; or non-special register.
 (define_predicate "reg_or_add_cint_operand"
   (if_then_else (match_code "const_int")
-    (match_operand 0 "add_cint_operand")
+    (ior (match_operand 0 "add_cint_operand")
+	 (match_operand 0 "paddis_paddi_operand"))
     (match_operand 0 "gpc_reg_operand")))
 
 ;; Return 1 if op is a constant integer valid for subtraction
@@ -642,6 +720,11 @@
   /* The constant 0.0 is easy under VSX.  */
   if (TARGET_VSX && op == CONST0_RTX (mode))
     return 1;
+
+  /* If we are on power10, we can use XXSPLTIW to load constants.  On power8
+     and power9, we can use direct move.  */
+  if (FP16_SCALAR_MODE_P (mode))
+    return true;
 
   /* Constants that can be generated with ISA 3.1 instructions are easy.  */
   vec_const_128bit_type vsx_const;
@@ -785,6 +868,10 @@
 	  if (constant_generates_xxspltidp (&vsx_const))
 	    return true;
 	}
+
+      /* -0,0 can be done as VSPLTIH x,-1 and VSLH x,x,x.  */
+      if (FP16_VECTOR_MODE_P (mode) && minus_zero_constant (op, mode))
+	return true;
 
       if (TARGET_P9_VECTOR
           && xxspltib_constant_p (op, mode, &num_insns, &value))
@@ -1123,7 +1210,8 @@
   (if_then_else (match_code "const_int")
     (match_test "satisfies_constraint_I (op)
 		 || satisfies_constraint_L (op)
-		 || satisfies_constraint_eI (op)")
+		 || satisfies_constraint_eI (op)
+		 || satisfies_constraint_eU (op)")
     (match_operand 0 "gpc_reg_operand")))
 
 ;; Return 1 if the operand is either a non-special register, or 0, or -1.
@@ -1384,7 +1472,7 @@
     vmode = V2DImode;
   else if (mode == SImode && TARGET_P9_VECTOR)
     vmode = V4SImode;
-  else if (mode == SFmode && TARGET_P9_VECTOR)
+  else if (mode == SFmode && TARGET_VSX)
     vmode = V4SFmode;
   else
     return false;
@@ -2213,3 +2301,87 @@
 (define_predicate "lxvl_else_operand"
   (and (match_code "const_vector")
        (match_test "op == CONST0_RTX (GET_MODE (op))")))
+
+;; Return 1 if this is a floating point scalar constant that is -0.0 or
+;; a vector floating point constant where each element is -0.0.
+(define_predicate "minus_zero_constant"
+  (match_code "const_double,vec_duplicate,const_vector")
+{
+  if (GET_CODE (op) == VEC_DUPLICATE)
+    {
+      op = XEXP (op, 0);
+      if (!CONST_DOUBLE_P (op))
+	return false;
+
+      mode = GET_MODE (op);
+    }
+
+  /* Scalar or vector filled with duplicates.  */
+  if (CONST_DOUBLE_P (op))
+    {
+      if (!SCALAR_FLOAT_MODE_P (mode))
+	return false;
+
+      const REAL_VALUE_TYPE *rtype = CONST_DOUBLE_REAL_VALUE (op);
+      return real_isnegzero (rtype);
+    }
+
+  /* Vector constant, check all elements.  */
+  else if (CONST_VECTOR_P (op))
+    {
+      if (GET_MODE_CLASS (mode) != MODE_VECTOR_FLOAT)
+	return false;
+
+      size_t nunits = GET_MODE_NUNITS (mode);
+      for (size_t i = 0; i < nunits; i++)
+	{
+	  rtx ele = CONST_VECTOR_ELT (op, i);
+	  if (!CONST_DOUBLE_P (ele))
+	    return false;
+
+	  const REAL_VALUE_TYPE *rtype = CONST_DOUBLE_REAL_VALUE (ele);
+	  if (!real_isnegzero (rtype))
+	    return false;
+	}
+
+      return true;
+    }
+
+  return false;
+})
+    
+;; Return 1 if this is a 16-bit floating point constant that can be
+;; loaded with XXSPLTIW or is 0.0 that can be loaded with XXSPLTIB.
+(define_predicate "fp16_xxspltiw_constant"
+  (match_code "const_double")
+{
+  if (!FP16_SCALAR_MODE_P (mode))
+    return false;
+
+  if (op == CONST0_RTX (mode))
+    return true;
+
+  if (!TARGET_PREFIXED)
+    return false;
+
+  vec_const_128bit_type vsx_const;
+  if (!vec_const_128bit_to_bytes (op, mode, &vsx_const))
+    return false;
+
+  return constant_generates_xxspltiw (&vsx_const);
+})
+
+;; Match bfloat16/float operands that can be optimized to do the
+;; operation in V4SFmode.
+(define_predicate "bfloat16_to_v4sf_operand"
+  (match_code "reg,subreg,const_double,float_extend,plus,minus,mult,fma,neg,abs")
+{
+  if (mode != BFmode && mode != SFmode)
+    return false;
+
+  if (mode != GET_MODE (op))
+    return false;
+
+  return bfloat16_to_v4sf_p (op, mode);
+})
+

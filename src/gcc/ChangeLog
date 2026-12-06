@@ -1,3 +1,124 @@
+2026-11-25  Zhiheng Xie  <xiezhiheng@huawei.com>
+
+	* MAINTAINERS: Regenerate.
+	* MAINTAINERS.yml: Add myself.
+
+2026-11-20  Sun, Qin  <qin.sun@intel.com>
+
+	* MAINTAINERS: Regenerate.
+	* MAINTAINERS.yml: Add myself.
+
+2026-11-17  Zhongteng Gui  <dragon-archer@outlook.com>
+
+	* Makefile.in: Regenerate.
+	* Makefile.tpl (POSTSTAGE1_CXX_EXPORT): Add
+	SYSROOT_CFLAGS_FOR_TARGET.
+	(GCC_FOR_TARGET): Likewise.
+
+2026-11-16  Jiahao Xu  <xujiahao@loongson.cn>
+
+	* MAINTAINERS: Regenerate.
+	* MAINTAINERS.yml: Add myself.
+
+2026-11-14  Guo Jie  <guojie@loongson.cn>
+
+	* MAINTAINERS: Regenerate.
+	* MAINTAINERS.yml: Add myself.
+
+2026-11-12  Jiawei  <jiawei@iscas.ac.cn>
+
+	* MAINTAINERS: Regenerate.
+	* MAINTAINERS.yml: Add myself.
+
+2026-11-12  Alexandre Oliva  <oliva@adacore.com>
+
+	* Makefile.tpl (HOST_EXPORTS, POSTSTAGE1_HOST_EXPORTS): Pass
+	ADAC to sub configures.
+	* Makefile.in: Rebuild.
+	* configure: Rebuild.
+
+2026-11-11  Matt Turner  <mattst88@gmail.com>
+
+	* MAINTAINERS: Regenerate.
+	* MAINTAINERS.yml: Add myself.
+
+2026-11-09  Alexandre Oliva  <oliva@adacore.com>
+
+	* configure: Rebuild.
+	* Makefile.tpl (ADAC): New.
+	(STAGE1_FLAGS_TO_PASS): Pass it down.
+	(POSTSTAGE1_FLAGS_TO_PASS): Pass CC.
+	* Makefile.in: Rebuild.
+
+2026-11-09  Ezra Sitorus  <ezra.sitorus@arm.com>
+
+	* MAINTAINERS: Regenerate.
+	* MAINTAINERS.yml: Add myself.
+
+2026-10-22  LIU Hao  <lh_mouse@126.com>
+	    Zhongteng Gui  <dragon-archer@outlook.com>
+
+	PR middle-end/108300
+	* libgo/misc/cgo/test/callback_c.c: Define `WIN32_LEAN_AND_MEAN`
+	before <windows.h>.
+
+2026-10-21  Kyrylo Tkachov  <ktkachov@nvidia.com>
+
+	PR bootstrap/112422
+	* Makefile.def (configure-gcc): Depend on configure-gmp rather
+	than all-gmp, all-mpfr, all-mpc and all-isl.  Add a comment.
+	(all-gcc): Depend on all-gmp.
+	* Makefile.in: Regenerate.
+
+2026-10-20  Achim Gratz  <Achim.Gratz@Stromeko.DE>
+	    Zhongteng Gui  <dragon-archer@outlook.com>
+
+	* configure.ac (jit): Don't disable jit for Cygwin without
+	-enable-host-shared, like MinGW.
+	* configure: Regenerate.
+
+2026-10-19  Tamar Christina  <tamar.christina@arm.com>
+
+	PR bootstrap/127376
+	* Makefile.in: Renegerate.
+	* Makefile.tpl: Strip checking flags for mpfr and gmp.
+
+2026-10-19  David Faust  <david.faust@oss.qualcomm.com>
+
+	* MAINTAINERS: Regenerate.
+	* MAINTAINERS.yml: Add myself as a bpf port maintainer.
+
+2026-10-18  Igor Shevlyakov  <igor.shevlyakov@gmail.com>
+
+	* MAINTAINERS: Regenerate.
+	* MAINTAINERS.yml: Add record for myself.
+
+2026-10-16  Pietro Monteiro  <pietro@sociotechnical.xyz>
+
+	PR bootstrap/103459
+	* libgo/configure: Regenerate.
+
+2026-10-13  Simon Marchi  <simon.marchi@efficios.com>
+
+	* MAINTAINERS: Regenerate.
+	* MAINTAINERS.yml: Add record for myself.
+
+2026-10-12  Zhongteng Gui  <dragon-archer@outlook.com>
+
+	PR target/126608
+	* configure.ac (x86_64-*mingw* | *-w64-mingw*): Do not use
+	/mingw symlink.
+	* configure: Regenerate.
+
+2026-10-09  Gabriel Dos Reis  <gdr@integrable-solutions.net>
+
+	* MAINTAINERS: Regenerate.
+	* MAINTAINERS.yml: Add record for myself.
+
+2026-10-07  Uros Bizjak  <ubizjak@gmail.com>
+
+	* config.rpath: Update from gnulib.
+
 2026-09-30  Eric Botcazou  <ebotcazou@adacore.com>
 
 	PR ada/120106

@@ -2439,6 +2439,9 @@ struct GTY(()) language_function {
 
 /* In parser.cc.  */
 extern tree cp_literal_operator_id (const char *);
+extern void missing_template_diag (location_t,
+				   diagnostics::kind
+				   = diagnostics::kind::warning);
 
 #define NON_ERROR(NODE) ((NODE) == error_mark_node ? NULL_TREE : (NODE))
 
@@ -6068,6 +6071,21 @@ target_expr_needs_replace (tree t)
 #define OMP_DEPOBJ_DEPOBJ(NODE)	 TREE_OPERAND (OMP_DEPOBJ_CHECK (NODE), 0)
 #define OMP_DEPOBJ_CLAUSES(NODE) TREE_OPERAND (OMP_DEPOBJ_CHECK (NODE), 1)
 
+/* OMP_ALLOCATE accessors.
+   #pragma omp allocate(var1, var2) allocator(Expr) align(Expr) */
+/* Contains a tree_list containing each variable passed as an argument to the
+   allocate directive.  The purpose holds the var_decl, the value holds an expr
+   containing the location the var was passed as an argument.  */
+#define OMP_ALLOCATE_VARS(NODE) (TREE_OPERAND (OMP_ALLOCATE_CHECK (NODE), 0))
+/* Contains the expression passed in the allocator clause, may be NULL_TREE if
+   no clause was provided, or error_mark_node if errors occurred.  */
+#define OMP_ALLOCATE_ALLOCATOR(NODE) \
+  (TREE_OPERAND (OMP_ALLOCATE_CHECK (NODE), 1))
+/* Contains the expression passed in the align clause, may be NULL_TREE if no
+   clause was provided, or error_mark_node if errors occurred.  */
+#define OMP_ALLOCATE_ALIGN(NODE) \
+  (TREE_OPERAND (OMP_ALLOCATE_CHECK (NODE), 2))
+
 /* An enumeration of the kind of tags that C++ accepts.  */
 enum tag_types {
   none_type = 0, /* Not a tag type.  */
@@ -6888,7 +6906,7 @@ inline tree ovl_op_identifier (tree_code code) { return ovl_op_identifier (false
 /* A type-qualifier, or bitmask therefore, using the TYPE_QUAL
    constants.  */
 
-typedef int cp_cv_quals;
+typedef cv_qualifier cp_cv_quals;
 
 /* Non-static member functions have an optional virt-specifier-seq.
    There is a VIRT_SPEC value for each virt-specifier.
@@ -7543,7 +7561,7 @@ extern void defaulted_late_check		(tree, tristate = tristate::unknown ());
 extern bool defaultable_fn_check		(tree);
 extern void check_abi_tags			(tree);
 extern tree missing_abi_tags			(tree);
-extern void fixup_type_variants			(tree);
+extern void fixup_type_variants			(tree, bool = false);
 extern void fixup_attribute_variants		(tree);
 extern void build_cdtor_clones 			(tree, bool, bool, bool);
 extern void clone_cdtor				(tree, bool);
@@ -7605,7 +7623,7 @@ extern bool fns_correspond			(tree, tree);
 extern int decls_match				(tree, tree, bool = true);
 extern bool maybe_version_functions		(tree, tree);
 extern bool validate_constexpr_redeclaration	(tree, tree);
-extern bool merge_default_template_args		(tree, tree, bool);
+extern bool merge_default_template_args		(tree, tree, tree);
 extern void merge_decl_arguments		(tree, tree, bool, bool, bool);
 extern tree duplicate_decls			(tree, tree,
 						 bool hiding = false,
@@ -8007,7 +8025,7 @@ extern tree get_copy_ctor			(tree, tsubst_flags_t);
 extern tree get_copy_assign			(tree);
 extern tree get_default_ctor			(tree);
 extern tree get_dtor				(tree, tsubst_flags_t);
-extern tree build_stub_type			(tree, int, bool);
+extern tree build_stub_type			(tree, cv_qualifier, bool);
 extern tree build_stub_object			(tree);
 extern bool is_stub_object			(tree);
 extern tree build_invoke			(tree, const_tree,
@@ -8648,6 +8666,8 @@ extern tree finish_omp_for			(location_t, enum tree_code,
 						 tree, tree, tree, tree, tree,
 						 tree, tree, vec<tree> *, tree);
 extern tree finish_omp_for_block		(tree, tree);
+extern void finish_omp_allocate			(location_t, tree, tree, tree,
+						 tree);
 extern void finish_omp_atomic			(location_t, enum tree_code,
 						 enum tree_code, tree, tree,
 						 tree, tree, tree, tree, tree,
@@ -8869,7 +8889,7 @@ extern tree make_ptrmem_cst			(tree, tree);
 extern tree cp_build_type_attribute_variant     (tree, tree);
 extern tree cp_build_reference_type		(tree, bool);
 extern tree move				(tree);
-extern tree cp_build_qualified_type		(tree, int,
+extern tree cp_build_qualified_type		(tree, cv_qualifier,
 						 tsubst_flags_t = tf_warning_or_error);
 extern tree cp_build_function_type		(tree, tree);
 extern bool cv_qualified_p			(const_tree);
@@ -9032,14 +9052,14 @@ extern bool error_type_p			(const_tree);
 extern bool ptr_reasonably_similar		(const_tree, const_tree);
 extern tree build_ptrmemfunc			(tree, tree, int, bool,
 						 tsubst_flags_t);
-extern int cp_type_quals			(const_tree);
-extern int type_memfn_quals			(const_tree);
+extern cv_qualifier cp_type_quals		(const_tree);
+extern cv_qualifier type_memfn_quals		(const_tree);
 extern cp_ref_qualifier type_memfn_rqual	(const_tree);
 extern tree apply_memfn_quals			(tree, cp_cv_quals,
 						 cp_ref_qualifier = REF_QUAL_NONE);
 extern bool cp_has_mutable_p			(const_tree);
 extern bool at_least_as_qualified_p		(const_tree, const_tree);
-extern void cp_apply_type_quals_to_decl		(int, tree);
+extern void cp_apply_type_quals_to_decl		(cv_qualifier, tree);
 extern tree build_ptrmemfunc1			(tree, tree, tree);
 extern void expand_ptrmemfunc_cst		(tree, tree *, tree *);
 extern tree type_after_usual_arithmetic_conversions (tree, tree);
@@ -9063,6 +9083,12 @@ extern tree build_x_shufflevector               (location_t,
 						 vec<tree, va_gc> *,
 						 tsubst_flags_t);
 extern tree build_x_bswapg_bitreverseg		(location_t, internal_fn,
+						 vec<tree, va_gc> *,
+						 tsubst_flags_t);
+extern tree build_x_clmulg			(location_t,
+						 vec<tree, va_gc> *,
+						 tsubst_flags_t);
+extern tree build_x_bitcompressg_bitexpandg	(location_t, internal_fn,
 						 vec<tree, va_gc> *,
 						 tsubst_flags_t);
 #define cxx_sizeof(T)  cxx_sizeof_or_alignof_type (input_location, T, SIZEOF_EXPR, false, true)
@@ -9470,6 +9496,7 @@ extern void diagnose_failing_condition		(tree, location_t, bool,
 extern bool replace_decl			(tree *, tree, tree);
 extern tree cxa_allocate_and_throw_exception	(location_t, const constexpr_ctx *,
 						 tree);
+extern bool heap_var_p				(tree, bool = false);
 
 /* Whether our evaluation wants a prvalue (e.g. CONSTRUCTOR or _CST),
    a glvalue (e.g. VAR_DECL or _REF), or nothing.  */
@@ -9486,6 +9513,7 @@ extern bool cxx_constexpr_quiet_p		(const constexpr_ctx *);
 extern mce_value cxx_constexpr_manifestly_const_eval (const constexpr_ctx *);
 extern tree cxx_constexpr_caller		(const constexpr_ctx *);
 extern tree cxx_constexpr_consteval_block	(const constexpr_ctx *);
+extern bool cxx_constexpr_in_eval_lifetime_p	(const constexpr_ctx *, tree);
 
 /* An RAII sentinel used to restrict constexpr evaluation so that it
    doesn't do anything that causes extra DECL_UID generation.  */
@@ -9560,6 +9588,7 @@ extern bool dependent_splice_p (const_tree) ATTRIBUTE_PURE;
 extern tree reflection_mangle_prefix (tree, char [3]);
 extern bool reflection_function_template_p (const_tree) ATTRIBUTE_PURE;
 extern void dump_data_member_spec (pretty_printer *, tree);
+extern bool check_namespace_splice (cp_expr);
 
 /* Inline bodies.  */
 

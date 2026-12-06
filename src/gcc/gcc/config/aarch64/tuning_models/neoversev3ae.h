@@ -47,6 +47,7 @@ static const advsimd_vec_cost neoversev3ae_advsimd_vector_cost =
   6, /* reduc_f16_cost  */
   4, /* reduc_f32_cost  */
   2, /* reduc_f64_cost  */
+  0, /* reduc_dotprod_cost  */
   2, /* store_elt_extra_cost  */
   /* This value is just inherited from the Cortex-A57 table.  */
   8, /* vec_to_scalar_cost  */
@@ -90,6 +91,7 @@ static const sve_vec_cost neoversev3ae_sve_vector_cost =
     8, /* reduc_f32_cost  */
     /* Likewise for 1 scalar FADD (~2 cycles) vs. 4: 2 + 2.  */
     4, /* reduc_f64_cost  */
+    0, /* reduc_dotprod_cost  */
     2, /* store_elt_extra_cost  */
     /* This value is just inherited from the Cortex-A57 table.  */
     8, /* vec_to_scalar_cost  */
@@ -161,7 +163,9 @@ static const aarch64_sve_vec_issue_info neoversev3ae_sve_issue_info =
   },
   2, /* pred_ops_per_cycle  */
   1, /* while_pred_ops  */
+  1, /* int_cmp_ops  */
   0, /* int_cmp_pred_ops  */
+  1, /* fp_cmp_ops  */
   0, /* fp_cmp_pred_ops  */
   1, /* gather_scatter_pair_general_ops  */
   1 /* gather_scatter_pair_pred_ops  */

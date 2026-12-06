@@ -58,6 +58,7 @@ along with GCC; see the file COPYING3.  If not see
 #include "attribs.h"
 #include "optabs-libfuncs.h"
 #include "tree-dfa.h"
+#include "hierarchical_discriminator.h"
 
 /* For lang_hooks.types.type_for_mode.  */
 #include "langhooks.h"
@@ -164,7 +165,7 @@ read_vector_array (vec_info *vinfo,
 		   bool need_zeroing, tree mask)
 {
   tree vect_type, vect, vect_name, tmp, tmp_name, array_ref;
-  gimple *new_stmt;
+  gassign *new_stmt;
 
   gcc_assert (TREE_CODE (TREE_TYPE (array)) == ARRAY_TYPE);
   vect_type = TREE_TYPE (TREE_TYPE (array));
@@ -226,7 +227,7 @@ create_array_ref (tree type, tree ptr, tree alias_ptr_type)
 
   mem_ref = build2 (MEM_REF, type, ptr, build_int_cst (alias_ptr_type, 0));
   /* Arrays have the same alignment as their type.  */
-  set_ptr_info_alignment (get_ptr_info (ptr), TYPE_ALIGN_UNIT (type), 0);
+  set_ssa_name_alignment (ptr, TYPE_ALIGN_UNIT (type), 0);
   return mem_ref;
 }
 
@@ -1539,26 +1540,31 @@ check_load_store_for_partial_vectors (loop_vec_info loop_vinfo, tree vectype,
       return;
     }
 
-  /* We might load more scalars than we need for permuting SLP loads.
-     We checked in get_load_store_type that the extra elements
-     don't leak into a new vector.  */
-  auto group_memory_nvectors = [](poly_uint64 size, poly_uint64 nunits)
-  {
-    unsigned int nvectors;
-    if (can_div_away_from_zero_p (size, nunits, &nvectors))
-      return nvectors;
-    gcc_unreachable ();
-  };
-
   poly_uint64 nunits = TYPE_VECTOR_SUBPARTS (vectype);
   poly_uint64 vf = LOOP_VINFO_VECT_FACTOR (loop_vinfo);
+
+  /* For permuted SLP loads the group accessed in one vector iteration
+     might not fill a whole number of vectors, for example when the
+     load permutation duplicates elements.  The loop masks and lengths
+     are computed based on NVECTORS * NUNITS / VF scalars per iteration
+     which would then enable more elements than the scalar loop accesses.  */
+  if (!constant_multiple_p (group_size * vf, nunits, &nvectors))
+    {
+      if (dump_enabled_p ())
+	dump_printf_loc (MSG_MISSED_OPTIMIZATION, vect_location,
+			 "can't operate on partial vectors because the"
+			 " access does not cover a whole number of"
+			 " vectors.\n");
+      LOOP_VINFO_CAN_USE_PARTIAL_VECTORS_P (loop_vinfo) = false;
+      return;
+    }
+
   machine_mode mask_mode;
   machine_mode vmode;
   bool using_partial_vectors_p = false;
   if (get_len_load_store_mode
       (vecmode, is_load, nullptr, elsvals).exists (&vmode))
     {
-      nvectors = group_memory_nvectors (group_size * vf, nunits);
       unsigned factor = (vecmode == vmode) ? 1 : GET_MODE_UNIT_SIZE (vecmode);
       vect_record_loop_len (loop_vinfo, lens, nvectors, vectype, factor);
       using_partial_vectors_p = true;
@@ -1567,7 +1573,6 @@ check_load_store_for_partial_vectors (loop_vec_info loop_vinfo, tree vectype,
 	   && can_vec_mask_load_store_p (vecmode, mask_mode, is_load, NULL,
 					 elsvals))
     {
-      nvectors = group_memory_nvectors (group_size * vf, nunits);
       vect_record_loop_mask (loop_vinfo, masks, nvectors, vectype, scalar_mask);
       using_partial_vectors_p = true;
     }
@@ -1653,10 +1658,15 @@ vect_truncate_gather_scatter_offset (stmt_vec_info stmt_info, tree vectype,
      Start with the maximum vectorization factor.  */
   unsigned HOST_WIDE_INT count = vect_max_vf (loop_vinfo) - 1;
 
-  /* Try lowering COUNT to the number of scalar latch iterations.  */
+  /* Try lowering COUNT to the number of scalar latch iterations.  Peeling
+     for alignment by masking shifts the active lanes up, and we cannot tell
+     yet whether peeling will be done by masking, or whether masks will be
+     needed at all, so be conservative and do not lower COUNT when peeling
+     for alignment.  */
   class loop *loop = LOOP_VINFO_LOOP (loop_vinfo);
   widest_int max_iters;
-  if (max_loop_iterations (loop, &max_iters)
+  if (!LOOP_VINFO_PEELING_FOR_ALIGNMENT (loop_vinfo)
+      && max_loop_iterations (loop, &max_iters)
       && max_iters < count)
     count = max_iters.to_shwi ();
 
@@ -1907,7 +1917,12 @@ get_negative_load_store_type (vec_info *vinfo,
   *poffset = ((-TYPE_VECTOR_SUBPARTS (vectype) + 1)
 	      * TREE_INT_CST_LOW (TYPE_SIZE_UNIT (TREE_TYPE (vectype))));
 
-  int misalignment = dr_misalignment (dr_info, vectype, *poffset);
+  /* Check the whole speculative read window, rather than just the first
+     vector load.  POFFSET still describes that individual load.  */
+  poly_int64 align_offset
+    = vect_get_misalign_offset (true, vectype, stmt_info,
+			       dyn_cast <loop_vec_info> (vinfo));
+  int misalignment = dr_misalignment (dr_info, vectype, align_offset);
   alignment_support_scheme
     = vect_supportable_dr_alignment (vinfo, dr_info, vectype, misalignment);
   if (alignment_support_scheme != dr_aligned
@@ -2102,13 +2117,14 @@ get_load_store_type (vec_info  *vinfo, stmt_vec_info stmt_info,
   *n_perms = -1U;
   *n_loads = -1U;
   ls->subchain_p = false;
+  ls->gs_offset_uniform_p = false;
 
   bool perm_ok = true;
   poly_int64 vf = loop_vinfo ? LOOP_VINFO_VECT_FACTOR (loop_vinfo) : 1;
 
   if (SLP_TREE_LOAD_PERMUTATION (slp_node).exists ())
     perm_ok = vect_transform_slp_perm_load (vinfo, slp_node, vNULL, NULL,
-					    vf, true, n_perms, n_loads);
+					    vf, true, ls, n_perms, n_loads);
 
   if (STMT_VINFO_GROUPED_ACCESS (stmt_info))
     {
@@ -2214,6 +2230,30 @@ get_load_store_type (vec_info  *vinfo, stmt_vec_info stmt_info,
 	      return false;
 	    }
 	  *memory_access_type = VMAT_GATHER_SCATTER_EMULATED;
+
+	  /* A single-lane gather load whose offset is the same for all lanes
+	     of each vector can use a scalar load plus broadcast.  The
+	     uniformity check assumes each vector starts at a scalar iteration
+	     that is a multiple of the number of lanes.  Peeling for alignment
+	     (with or without masks) and epilogue loops shift the start, so
+	     reject those.  */
+	  if (vls_type == VLS_LOAD
+	      && SLP_TREE_LANES (slp_node) == 1
+	      && vect_check_gather_load_offset_uniform
+		   (loop, nunits.to_constant (),
+		    vect_get_slp_scalar_def (offset_node, 0)))
+	    {
+	      if (LOOP_VINFO_PEELING_FOR_ALIGNMENT (loop_vinfo) != 0
+		  || LOOP_VINFO_EPILOGUE_P (loop_vinfo))
+		{
+		  if (dump_enabled_p ())
+		    dump_printf_loc (MSG_MISSED_OPTIMIZATION, vect_location,
+				     "not using broadcast for uniform gather "
+				     "offset because of peeling or epilogue\n");
+		}
+	      else
+		ls->gs_offset_uniform_p = true;
+	    }
 	}
     }
   else
@@ -2308,9 +2348,10 @@ get_load_store_type (vec_info  *vinfo, stmt_vec_info stmt_info,
 		   && *memory_access_type != VMAT_ELEMENTWISE);
       if (overrun_p && vls_type != VLS_LOAD)
 	{
-	  dump_printf_loc (MSG_MISSED_OPTIMIZATION, vect_location,
-			   "Grouped store with gaps requires"
-			   " non-consecutive accesses\n");
+	  if (dump_enabled_p ())
+	    dump_printf_loc (MSG_MISSED_OPTIMIZATION, vect_location,
+			     "Grouped store with gaps requires"
+			     " non-consecutive accesses\n");
 	  return false;
 	}
 
@@ -2350,7 +2391,10 @@ get_load_store_type (vec_info  *vinfo, stmt_vec_info stmt_info,
 	 by simply loading half of the vector only.  Usually
 	 the construction with an upper zero half will be elided.  */
       dr_alignment_support alss;
-      int misalign = dr_misalignment (first_dr_info, vectype, off);
+      poly_int64 align_offset
+	= vect_get_misalign_offset (cmp < 0, vectype, first_stmt_info,
+				    loop_vinfo);
+      int misalign = dr_misalignment (first_dr_info, vectype, align_offset);
       tree half_vtype;
       poly_uint64 remain;
       unsigned HOST_WIDE_INT tem, num;
@@ -2527,9 +2571,20 @@ get_load_store_type (vec_info  *vinfo, stmt_vec_info stmt_info,
 	*misalignment = DR_MISALIGNMENT_UNKNOWN;
       else
 	*misalignment = dr_misalignment (first_dr_info, vectype, *poffset);
+
+      int align_misalignment = *misalignment;
+      if (*memory_access_type == VMAT_CONTIGUOUS_REVERSE)
+	{
+	  poly_int64 align_offset
+	    = vect_get_misalign_offset (true, vectype, first_stmt_info,
+				       loop_vinfo);
+	  align_misalignment
+	    = dr_misalignment (first_dr_info, vectype, align_offset);
+	}
+
       *alignment_support_scheme
 	= vect_supportable_dr_alignment
-	   (vinfo, first_dr_info, vectype, *misalignment,
+	   (vinfo, first_dr_info, vectype, align_misalignment,
 	    mat_gather_scatter_p (*memory_access_type));
       if (grouped_gather_fallback != VMAT_UNINITIALIZED
 	  && *alignment_support_scheme != dr_aligned
@@ -2751,6 +2806,11 @@ get_load_store_type (vec_info  *vinfo, stmt_vec_info stmt_info,
 
       *slp_perm = true;
     }
+
+  /* If we didn't end up using the permute, clear them in the costing structure
+     as well.  */
+  if (!*slp_perm)
+    ls->perms.truncate (0);
 
   return true;
 }
@@ -3289,6 +3349,8 @@ vectorizable_bswap (vec_info *vinfo,
 {
   tree vectype = SLP_TREE_VECTYPE (slp_node);
   poly_uint64 nunits = TYPE_VECTOR_SUBPARTS (vectype);
+  vect_call_data _data{};
+  vect_call_data &data = slp_node->get_data (_data);
 
   if (TYPE_SIZE (vectype_in) != TYPE_SIZE (vectype))
     {
@@ -3329,17 +3391,24 @@ vectorizable_bswap (vec_info *vinfo,
 	  return false;
 	}
 
+      unsigned int vec_num = vect_get_num_copies (vinfo, slp_node);
+      /* Store the permute in the node data.  */
+      data.perms.safe_push ({vec_perm_indices_to_tree (char_vectype, indices),
+			     vec_num, indices.ninputs ()});
+
       SLP_TREE_TYPE (slp_node) = call_vec_info_type;
       DUMP_VECT_SCOPE ("vectorizable_bswap");
       record_stmt_cost (cost_vec,
 			1, vector_stmt, slp_node, 0, vect_prologue);
-      record_stmt_cost (cost_vec,
-			vect_get_num_copies (vinfo, slp_node),
-			vec_perm, slp_node, 0, vect_body);
+      record_stmt_cost (cost_vec, vec_num,
+			vec_perm, slp_node, char_vectype, 0, vect_body);
+      slp_node->data = new vect_call_data (std::move (data));
       return true;
     }
 
-  tree bswap_vconst = vec_perm_indices_to_tree (char_vectype, indices);
+  /* Get the permute that we created during costing.  */
+  gcc_assert (data.perms.length () == 1);
+  tree bswap_vconst = data.perms[0].mask;
 
   /* Transform.  */
   vec<tree> vec_oprnds = vNULL;
@@ -3547,6 +3616,19 @@ vectorizable_call (vec_info *vinfo,
 			 "no vectype for scalar type %T\n", rhs_type);
 
       return false;
+    }
+
+  /* During vect-patterns we remembered the defined-at-zero value in the
+     optional second argument for the natural vector mode.  Now, once we have
+     the final vector mode, verify that they coincide. If not, bail out.  */
+  if (clz_ctz_arg1)
+    {
+      int val;
+      int d = (cfn == CFN_CLZ
+	       ? CLZ_DEFINED_VALUE_AT_ZERO (TYPE_MODE (vectype_in), val)
+	       : CTZ_DEFINED_VALUE_AT_ZERO (TYPE_MODE (vectype_in), val));
+      if (d != 2 || val != tree_to_shwi (clz_ctz_arg1))
+	return false;
     }
 
   if (VECTOR_BOOLEAN_TYPE_P (vectype_out)
@@ -3977,20 +4059,20 @@ static void
 vect_simd_lane_linear (tree op, class loop *loop,
 		       struct simd_call_arg_info *arginfo)
 {
-  gimple *def_stmt = SSA_NAME_DEF_STMT (op);
+  gassign *assign = dyn_cast<gassign *> (SSA_NAME_DEF_STMT (op));
 
-  if (!is_gimple_assign (def_stmt)
-      || gimple_assign_rhs_code (def_stmt) != POINTER_PLUS_EXPR
-      || !is_gimple_min_invariant (gimple_assign_rhs1 (def_stmt)))
+  if (!assign
+      || gimple_assign_rhs_code (assign) != POINTER_PLUS_EXPR
+      || !is_gimple_min_invariant (gimple_assign_rhs1 (assign)))
     return;
 
-  tree base = gimple_assign_rhs1 (def_stmt);
+  tree base = gimple_assign_rhs1 (assign);
   HOST_WIDE_INT linear_step = 0;
-  tree v = gimple_assign_rhs2 (def_stmt);
+  tree v = gimple_assign_rhs2 (assign);
   while (TREE_CODE (v) == SSA_NAME)
     {
       tree t;
-      def_stmt = SSA_NAME_DEF_STMT (v);
+      gimple *def_stmt = SSA_NAME_DEF_STMT (v);
       if (is_gimple_assign (def_stmt))
 	switch (gimple_assign_rhs_code (def_stmt))
 	  {
@@ -4032,8 +4114,8 @@ vect_simd_lane_linear (tree op, class loop *loop,
 	  arginfo->linear_step = linear_step;
 	  arginfo->op = base;
 	  arginfo->simd_lane_linear = true;
-	  return;
 	}
+      return;
     }
 }
 
@@ -4157,9 +4239,21 @@ vectorizable_simd_clone_call (vec_info *vinfo, stmt_vec_info stmt_info,
 	  gcc_assert (cost_vec
 		      || thisarginfo.vectype != NULL_TREE);
 	  if (cost_vec)
-	    thisarginfo.vectype = get_vectype_for_scalar_type (vinfo,
-							       TREE_TYPE (op),
-							       slp_node);
+	    {
+	      thisarginfo.vectype = get_vectype_for_scalar_type (vinfo,
+								 TREE_TYPE (op),
+								 slp_node);
+	      /* ???  While for example uniform arguments might not need
+		 a vector type we are not set up to handle this case
+		 right now.  */
+	      if (!thisarginfo.vectype)
+		{
+		  if (dump_enabled_p ())
+		    dump_printf_loc (MSG_MISSED_OPTIMIZATION, vect_location,
+				     "no vector type for argument.\n");
+		  return false;
+		}
+	    }
 	}
       else
 	gcc_assert (thisarginfo.vectype != NULL_TREE);
@@ -4362,6 +4456,9 @@ vectorizable_simd_clone_call (vec_info *vinfo, stmt_vec_info stmt_info,
 	  {
 	    gcc_assert (n->simdclone->args[n->simdclone->nargs - 1].arg_type ==
 			SIMD_CLONE_ARG_TYPE_MASK);
+	    if (!SCALAR_INT_MODE_P (n->simdclone->mask_mode)
+		&& n->simdclone->mask_mode != VOIDmode)
+	      continue;
 	    /* Penalize using a masked SIMD clone in a non-masked loop, that is
 	       not in a branch, as we'd have to construct an all-true mask.  */
 	    this_badness += 64;
@@ -4464,8 +4561,8 @@ vectorizable_simd_clone_call (vec_info *vinfo, stmt_vec_info stmt_info,
 		  if (SCALAR_INT_MODE_P (bestn_inbranch->simdclone->mask_mode))
 		    {
 		      callee_nelements
-			  = exact_div (bestn_inbranch->simdclone->simdlen,
-				       bestn_inbranch->simdclone->args[i].linear_step);
+			= exact_div (bestn_inbranch->simdclone->simdlen,
+				     bestn_inbranch->simdclone->args[i].linear_step);
 		      masktype = get_related_vectype_for_scalar_type
 			  (vinfo->vector_mode, TREE_TYPE (vectype),
 			   callee_nelements);
@@ -4473,21 +4570,38 @@ vectorizable_simd_clone_call (vec_info *vinfo, stmt_vec_info stmt_info,
 		  else
 		    {
 		      masktype = bestn_inbranch->simdclone->args[i].vector_type;
-		      /* The aarch64 port will add custom attributes to types
-			 for SVE simdclones which make the types different.  We
-			 should use canonincal types for masks within the
-			 vectorizer, hence we construct the related vectype
-			 here.  */
-		      masktype
-			= build_truth_vector_type_for_mode
-			  (TYPE_VECTOR_SUBPARTS (masktype),
-			   TYPE_MODE (masktype));
+		      if (VECTOR_BOOLEAN_TYPE_P (masktype))
+			{
+			  if (VECTOR_MODE_P (TYPE_MODE (masktype)))
+			    /* The aarch64 port will add custom attributes to
+			       types for SVE simdclones which make the types
+			       different.  We should use canonincal types for
+			       masks within the vectorizer, hence we
+			       re-construct the vectype from its mode.  */
+			    masktype = build_truth_vector_type_for_mode
+					 (TYPE_VECTOR_SUBPARTS (masktype),
+					  TYPE_MODE (masktype));
+			}
+		      else
+			masktype = truth_type_for (masktype);
 		      callee_nelements = TYPE_VECTOR_SUBPARTS (masktype);
 		    }
-		  auto o = vector_unroll_factor (nunits, callee_nelements);
-		  vect_record_loop_mask (loop_vinfo,
-					 &LOOP_VINFO_MASKS (loop_vinfo),
-					 ncopies  * o, masktype, NULL_TREE);
+		  if (!masktype)
+		    {
+		      if (dump_enabled_p ())
+			dump_printf_loc (MSG_MISSED_OPTIMIZATION, vect_location,
+					 "can't use a fully-masked loop because"
+					 " no suitable vector type was found for"
+					 " the mask.\n");
+		      LOOP_VINFO_CAN_USE_PARTIAL_VECTORS_P (loop_vinfo) = false;
+		    }
+		  else
+		    {
+		      auto o = vector_unroll_factor (nunits, callee_nelements);
+		      vect_record_loop_mask (loop_vinfo,
+					     &LOOP_VINFO_MASKS (loop_vinfo),
+					     ncopies * o, masktype, NULL_TREE);
+		    }
 		}
 	    }
 	  else if ((bestn->simdclone->args[i].arg_type
@@ -4690,7 +4804,7 @@ vectorizable_simd_clone_call (vec_info *vinfo, stmt_vec_info stmt_info,
 			      tree loop_mask
 				= vect_get_loop_mask (loop_vinfo, gsi,
 						      loop_masks, ncopies_in,
-						      vectype, j);
+						      vectype, m);
 			      vec_oprnd0
 				= prepare_vec_mask (loop_vinfo,
 						    TREE_TYPE (loop_mask),
@@ -4751,7 +4865,7 @@ vectorizable_simd_clone_call (vec_info *vinfo, stmt_vec_info stmt_info,
 			      tree loop_mask
 				= vect_get_loop_mask (loop_vinfo, gsi,
 						      loop_masks, ncopies_in,
-						      vectype, j);
+						      vectype, m);
 			      vec_oprnd0
 				= prepare_vec_mask (loop_vinfo,
 						    TREE_TYPE (loop_mask),
@@ -4903,6 +5017,14 @@ vectorizable_simd_clone_call (vec_info *vinfo, stmt_vec_info stmt_info,
 		  mask = vect_get_loop_mask (loop_vinfo, gsi, loop_masks,
 					     ncopies * o, mask_vectype, m);
 		}
+	      else if (bestn->simdclone->mask_mode == VOIDmode)
+		{
+		  /* All lanes are active: pass what the VEC_COND_EXPR below
+		     would select.  An all-ones floating-point MASK_ARGTYPE
+		     is not a valid condition.  */
+		  vargs.safe_push (build_one_cst (mask_argtype));
+		  continue;
+		}
 	      else
 		mask = vect_build_all_ones_mask (vinfo, stmt_info,
 						 mask_argtype);
@@ -4998,7 +5120,7 @@ vectorizable_simd_clone_call (vec_info *vinfo, stmt_vec_info stmt_info,
 					TYPE_VECTOR_SUBPARTS (rtype), &k))
 		gcc_unreachable ();
 	      gcc_assert ((k & (k - 1)) == 0);
-	      if ((j & (k - 1)) == 0)
+	      if (!ret_ctor_elts)
 		vec_alloc (ret_ctor_elts, k);
 	      if (ratype)
 		{
@@ -5020,12 +5142,13 @@ vectorizable_simd_clone_call (vec_info *vinfo, stmt_vec_info stmt_info,
 		}
 	      else
 		CONSTRUCTOR_APPEND_ELT (ret_ctor_elts, NULL_TREE, new_temp);
-	      if ((j & (k - 1)) != k - 1)
+	      if (ret_ctor_elts->length () != k)
 		continue;
 	      vec_oprnd0 = build_constructor (vectype, ret_ctor_elts);
 	      new_stmt
 		= gimple_build_assign (make_ssa_name (vec_dest), vec_oprnd0);
 	      vect_finish_stmt_generation (vinfo, stmt_info, new_stmt, gsi);
+	      ret_ctor_elts = NULL;
 
 	      SLP_TREE_VEC_DEFS (slp_node)
 		.quick_push (gimple_assign_lhs (new_stmt));
@@ -5394,7 +5517,7 @@ vectorizable_conversion (vec_info *vinfo,
 
   /* _BitInt values are not sign-/zero-extended to mode precision.  */
   if (!VECTOR_BOOLEAN_TYPE_P (vectype_out)
-      && TREE_CODE (rhs_type) == BITINT_TYPE
+      && BITINT_TYPE_P (rhs_type)
       && !type_has_mode_precision_p (rhs_type))
     {
       if (dump_enabled_p ())
@@ -5539,8 +5662,14 @@ vectorizable_conversion (vec_info *vinfo,
 	  tree lhs = gimple_get_lhs (vect_orig_stmt (stmt_info)->stmt);
 	  stmt_vec_info use_stmt_info
 	    = lhs ? loop_vinfo->lookup_single_use (lhs) : NULL;
+	  stmt_vec_info reduc_def;
 	  if (use_stmt_info
-	      && STMT_VINFO_REDUC_DEF (use_stmt_info))
+	      && (reduc_def = STMT_VINFO_REDUC_DEF (use_stmt_info))
+	      /* Avoid any kind of conditional or masked reduction.  */
+	      && STMT_VINFO_REDUC_TYPE (reduc_def) == TREE_CODE_REDUCTION
+	      && STMT_VINFO_REDUC_CODE (reduc_def).is_tree_code ()
+	      && !needs_fold_left_reduction_p
+		    (TREE_TYPE (lhs), STMT_VINFO_REDUC_CODE (reduc_def)))
 	    evenodd_ok = true;
 	}
       if (supportable_widening_operation (code, vectype_out, vectype_in,
@@ -5950,7 +6079,7 @@ vect_nop_conversion_p (stmt_vec_info stmt_info)
   tree_code code = gimple_assign_rhs_code (stmt);
   tree rhs = gimple_assign_rhs1 (stmt);
 
-  if (code == SSA_NAME || code == VIEW_CONVERT_EXPR)
+  if (code == SSA_NAME || code == VIEW_CONVERT_EXPR || code == PAREN_EXPR)
     return true;
 
   if (CONVERT_EXPR_CODE_P (code))
@@ -7285,8 +7414,10 @@ scan_operand_equal_p (tree ref1, tree ref2)
 	  && offset[i] == NULL_TREE
 	  && TREE_CODE (TREE_OPERAND (base[i], 0)) == SSA_NAME)
 	{
-	  gimple *def_stmt = SSA_NAME_DEF_STMT (TREE_OPERAND (base[i], 0));
-	  if (is_gimple_assign (def_stmt)
+	  auto *def_stmt
+	    = dyn_cast<gassign *> (SSA_NAME_DEF_STMT
+				   (TREE_OPERAND (base[i], 0)));
+	  if (def_stmt
 	      && gimple_assign_rhs_code (def_stmt) == POINTER_PLUS_EXPR
 	      && TREE_CODE (gimple_assign_rhs1 (def_stmt)) == ADDR_EXPR
 	      && TREE_CODE (gimple_assign_rhs2 (def_stmt)) == SSA_NAME)
@@ -7315,8 +7446,9 @@ scan_operand_equal_p (tree ref1, tree ref2)
 	      step[i] = integer_one_node;
 	      if (TREE_CODE (offset[i]) == SSA_NAME)
 		{
-		  gimple *def_stmt = SSA_NAME_DEF_STMT (offset[i]);
-		  if (is_gimple_assign (def_stmt)
+		  auto *def_stmt
+		    = dyn_cast<gassign *> (SSA_NAME_DEF_STMT (offset[i]));
+		  if (def_stmt
 		      && gimple_assign_rhs_code (def_stmt) == MULT_EXPR
 		      && (TREE_CODE (gimple_assign_rhs2 (def_stmt))
 			  == INTEGER_CST))
@@ -7333,8 +7465,9 @@ scan_operand_equal_p (tree ref1, tree ref2)
 	      tree rhs1 = NULL_TREE;
 	      if (TREE_CODE (offset[i]) == SSA_NAME)
 		{
-		  gimple *def_stmt = SSA_NAME_DEF_STMT (offset[i]);
-		  if (gimple_assign_cast_p (def_stmt))
+		  auto *def_stmt
+		    = dyn_cast<gassign *> (SSA_NAME_DEF_STMT (offset[i]));
+		  if (def_stmt && gimple_assign_cast_p (def_stmt))
 		    rhs1 = gimple_assign_rhs1 (def_stmt);
 		}
 	      else if (CONVERT_EXPR_P (offset[i]))
@@ -7634,9 +7767,9 @@ check_scan_store (vec_info *vinfo, stmt_vec_info stmt_info, tree vectype,
   else
     goto fail;
 
-  gimple *def_stmt = SSA_NAME_DEF_STMT (rhs);
-  if (gimple_bb (def_stmt) != gimple_bb (stmt)
-      || !is_gimple_assign (def_stmt)
+  auto *def_stmt = dyn_cast<gassign *> (SSA_NAME_DEF_STMT (rhs));
+  if (!def_stmt
+		  || gimple_bb (def_stmt) != gimple_bb (stmt)
       || gimple_assign_rhs_class (def_stmt) != GIMPLE_BINARY_RHS)
     goto fail;
 
@@ -7911,6 +8044,7 @@ vectorizable_scan_store (vec_info *vinfo, stmt_vec_info stmt_info,
       std::swap (rhs1, rhs2);
       std::swap (var1, var2);
       std::swap (load1_dr_info, load2_dr_info);
+      std::swap (load1_stmt_info, load2_stmt_info);
     }
 
   tree *init = loop_vinfo->scan_map->get (var1);
@@ -8007,7 +8141,7 @@ vectorizable_scan_store (vec_info *vinfo, stmt_vec_info stmt_info,
 	  tree data_ref = fold_build2 (MEM_REF, vectype,
 				       unshare_expr (ldataref_ptr),
 				       dataref_offset);
-	  vect_copy_ref_info (data_ref, DR_REF (load1_dr_info->dr));
+	  vect_copy_ref_info (data_ref, load1_stmt_info);
 	  gimple *g = gimple_build_assign (vec_oprnd2, data_ref);
 	  vect_finish_stmt_generation (vinfo, stmt_info, g, gsi);
 	}
@@ -8085,7 +8219,7 @@ vectorizable_scan_store (vec_info *vinfo, stmt_vec_info stmt_info,
 	  tree data_ref = fold_build2 (MEM_REF, vectype,
 				       unshare_expr (dataref_ptr),
 				       dataref_offset);
-	  vect_copy_ref_info (data_ref, DR_REF (dr_info->dr));
+	  vect_copy_ref_info (data_ref, stmt_info);
 	  g = gimple_build_assign (data_ref, new_temp);
 	  vect_finish_stmt_generation (vinfo, stmt_info, g, gsi);
 	}
@@ -8100,7 +8234,7 @@ vectorizable_scan_store (vec_info *vinfo, stmt_vec_info stmt_info,
 	tree data_ref = fold_build2 (MEM_REF, vectype,
 				     unshare_expr (dataref_ptr),
 				     dataref_offset);
-	vect_copy_ref_info (data_ref, DR_REF (dr_info->dr));
+	vect_copy_ref_info (data_ref, stmt_info);
 	gimple *g = gimple_build_assign (data_ref, orig);
 	vect_finish_stmt_generation (vinfo, stmt_info, g, gsi);
       }
@@ -8492,9 +8626,7 @@ vectorizable_store (vec_info *vinfo,
 	  if (!VECTOR_MODE_P (TYPE_MODE (vectype))
 	      || !related_vector_mode (TYPE_MODE (vectype), elmode,
 				       n).exists (&vmode)
-	      || (convert_optab_handler (vec_extract_optab,
-					 TYPE_MODE (vectype), vmode)
-		  == CODE_FOR_nothing)
+	      || can_vec_extract (TYPE_MODE (vectype), vmode) != vmode
 	      || !(dr_align == dr_aligned
 		   || dr_align == dr_unaligned_supported))
 	    {
@@ -8512,9 +8644,7 @@ vectorizable_store (vec_info *vinfo,
 		  && VECTOR_MODE_P (TYPE_MODE (vectype))
 		  && related_vector_mode (TYPE_MODE (vectype), elmode,
 					  lnunits).exists (&vmode)
-		  && (convert_optab_handler (vec_extract_optab,
-					     vmode, elmode)
-		      != CODE_FOR_nothing))
+		  && can_vec_extract (vmode, elmode).exists ())
 		{
 		  nstores = lnunits;
 		  lnel = n;
@@ -8633,7 +8763,7 @@ vectorizable_store (vec_info *vinfo,
 	      tree this_off = build_int_cst (TREE_TYPE (alias_off),
 					     group_el * elsz);
 	      newref = build2 (MEM_REF, ltype, running_off, this_off);
-	      vect_copy_ref_info (newref, DR_REF (first_dr_info->dr));
+	      vect_copy_ref_info (newref, first_stmt_info);
 
 	      /* And store it to *running_off.  */
 	      assign = gimple_build_assign (newref, elem);
@@ -9382,17 +9512,20 @@ vectorizable_store (vec_info *vinfo,
       if (memory_access_type == VMAT_CONTIGUOUS_REVERSE)
 	{
 	  if (costing_p)
-	    inside_cost += record_stmt_cost (cost_vec, 1, vec_perm,
-					     slp_node, 0, vect_body);
-	  else
 	    {
 	      tree perm_mask = perm_mask_for_reverse (vectype);
+	      ls.perms.safe_push ({perm_mask, 1, 1});
+	      inside_cost += record_stmt_cost (cost_vec, 1, vec_perm,
+					       slp_node, 0, vect_body);
+	    }
+	  else
+	    {
 	      tree new_temp = make_ssa_name (vectype);
 
 	      /* Generate the permute statement.  */
 	      gimple *perm_stmt
 		= gimple_build_assign (new_temp, VEC_PERM_EXPR, vec_oprnd,
-				       vec_oprnd, perm_mask);
+				       vec_oprnd, ls.perms.last ().mask);
 	      vect_finish_stmt_generation (vinfo, stmt_info, perm_stmt, gsi);
 
 	      perm_stmt = SSA_NAME_DEF_STMT (new_temp);
@@ -9437,7 +9570,7 @@ vectorizable_store (vec_info *vinfo,
 	misalign = misalignment;
       if (dataref_offset == NULL_TREE
 	  && TREE_CODE (dataref_ptr) == SSA_NAME)
-	set_ptr_info_alignment (get_ptr_info (dataref_ptr), align, misalign);
+	set_ssa_name_alignment (dataref_ptr, align, misalign);
       align = least_bit_hwi (misalign | align);
 
       /* Compute IFN when LOOP_LENS or final_mask valid.  */
@@ -9537,7 +9670,7 @@ vectorizable_store (vec_info *vinfo,
 	    TREE_TYPE (data_ref)
 	      = build_aligned_type (TREE_TYPE (data_ref),
 				    align * BITS_PER_UNIT);
-	  vect_copy_ref_info (data_ref, DR_REF (first_dr_info->dr));
+	  vect_copy_ref_info (data_ref, first_stmt_info);
 	  new_stmt = gimple_build_assign (data_ref, vec_oprnd);
 	  vect_finish_stmt_generation (vinfo, stmt_info, new_stmt, gsi);
 	}
@@ -9702,6 +9835,8 @@ hoist_defs_of_uses (gimple *stmt, class loop *loop, bool hoist_p)
     {
       gimple *def_stmt = SSA_NAME_DEF_STMT (USE_FROM_PTR (use_p));
       gimple *copy = gimple_copy (def_stmt);
+      assign_discriminators_to_stmt
+	(copy, 0, allocate_copyid_base (gimple_location (copy), 1));
       gimple_set_uid (copy, 0);
       def_operand_p def_p = single_ssa_def_operand (def_stmt, SSA_OP_DEF);
       tree new_def = duplicate_ssa_name (DEF_FROM_PTR (def_p), copy);
@@ -9915,6 +10050,15 @@ vectorizable_load (vec_info *vinfo,
   tree scalar_type = TREE_TYPE (scalar_dest);
   bool type_mode_padding_p
     = TYPE_PRECISION (scalar_type) < GET_MODE_PRECISION (GET_MODE_INNER (mode));
+
+  if (BITINT_TYPE_P (scalar_type)
+      && !type_has_mode_precision_p (scalar_type))
+    {
+      if (dump_enabled_p ())
+	dump_printf_loc (MSG_MISSED_OPTIMIZATION, vect_location,
+			 "_BitInt loads are not fully supported.\n");
+      return false;
+    }
 
   if (slp_node->ldst_lanes
       && memory_access_type != VMAT_LOAD_STORE_LANES)
@@ -10428,7 +10572,7 @@ vectorizable_load (vec_info *vinfo,
 	      tree this_off = build_int_cst (TREE_TYPE (alias_off),
 					     load_el * elsz + cst_offset);
 	      tree data_ref = build2 (MEM_REF, ltype, running_off, this_off);
-	      vect_copy_ref_info (data_ref, DR_REF (first_dr_info->dr));
+	      vect_copy_ref_info (data_ref, first_stmt_info);
 	      new_temp = make_ssa_name (ltype);
 	      new_stmt = gimple_build_assign (new_temp, data_ref);
 	      vect_finish_stmt_generation (vinfo, stmt_info, new_stmt, gsi);
@@ -10508,7 +10652,7 @@ vectorizable_load (vec_info *vinfo,
 	    {
 	      unsigned n_perms2;
 	      vect_transform_slp_perm_load (vinfo, slp_node, dr_chain, gsi, vf,
-					    false, &n_perms2);
+					    false, &ls, &n_perms2);
 	      gcc_assert (ls.n_perms == n_perms2);
 	    }
 	}
@@ -11237,18 +11381,38 @@ vectorizable_load (vec_info *vinfo,
 	      unsigned HOST_WIDE_INT const_nunits = nunits.to_constant ();
 	      if (costing_p)
 		{
-		  /* For emulated gathers N offset vector element
-		     offset add is consumed by the load).  */
-		  inside_cost = record_stmt_cost (cost_vec, 1, vec_deconstruct,
-						  slp_node, 0, vect_body);
-		  /* N scalar loads plus gathering them into a
-		     vector.  */
-		  inside_cost
-		    = record_stmt_cost (cost_vec, const_nunits, scalar_load,
-					slp_node, 0, vect_body);
-		  inside_cost
-		    = record_stmt_cost (cost_vec, 1, vec_construct,
-					slp_node, 0, vect_body);
+		  if (ls.gs_offset_uniform_p)
+		    {
+		      if (dump_enabled_p ())
+			dump_printf_loc (MSG_NOTE, vect_location,
+					 "computing cost for broadcast\n");
+		      /* Broadcast optimization: 1 extract + 1 load
+			 + 1 broadcast.  */
+		      inside_cost = record_stmt_cost (cost_vec, 1,
+						      vec_to_scalar, slp_node,
+						      0, vect_body);
+		      inside_cost += record_stmt_cost (cost_vec, 1, scalar_load,
+						       slp_node, 0, vect_body);
+		      inside_cost += record_stmt_cost (cost_vec, 1,
+						       scalar_to_vec, slp_node,
+						       0, vect_body);
+		    }
+		  else
+		    {
+		      /* For emulated gathers N offset vector element
+			 offset add is consumed by the load).  */
+		      inside_cost = record_stmt_cost (cost_vec, 1,
+						      vec_deconstruct, slp_node,
+						      0, vect_body);
+		      /* N scalar loads plus gathering them into a
+			 vector.  */
+		      inside_cost
+			= record_stmt_cost (cost_vec, const_nunits, scalar_load,
+					    slp_node, 0, vect_body);
+		      inside_cost
+			= record_stmt_cost (cost_vec, 1, vec_construct,
+					    slp_node, 0, vect_body);
+		    }
 		  continue;
 		}
 	      tree offset_vectype = TREE_TYPE (vec_offsets[0]);
@@ -11268,23 +11432,32 @@ vectorizable_load (vec_info *vinfo,
 	      tree ltype = build_aligned_type (TREE_TYPE (vectype), align);
 	      for (unsigned k = 0; k < const_nunits; ++k)
 		{
-		  tree boff = size_binop (MULT_EXPR, TYPE_SIZE (idx_type),
-					  bitsize_int (k + elt_offset));
-		  tree idx = gimple_build (&stmts, BIT_FIELD_REF, idx_type,
-					   vec_offset, TYPE_SIZE (idx_type),
-					   boff);
-		  idx = gimple_convert (&stmts, sizetype, idx);
-		  idx = gimple_build (&stmts, MULT_EXPR, sizetype, idx, scale);
-		  tree ptr = gimple_build (&stmts, PLUS_EXPR,
-					   TREE_TYPE (dataref_ptr),
-					   dataref_ptr, idx);
-		  ptr = gimple_convert (&stmts, ptr_type_node, ptr);
-		  tree elt = make_ssa_name (TREE_TYPE (vectype));
-		  tree ref = build2 (MEM_REF, ltype, ptr,
-				     build_int_cst (ref_type, 0));
-		  new_stmt = gimple_build_assign (elt, ref);
-		  gimple_set_vuse (new_stmt, gimple_vuse (gsi_stmt (*gsi)));
-		  gimple_seq_add_stmt (&stmts, new_stmt);
+		  tree elt;
+		  /* If all lanes are uniform then generate broadcast otherwise
+		     emulated gathers.  */
+		  if (ls.gs_offset_uniform_p && k > 0)
+		    elt = (*ctor_elts)[0].value;
+		  else
+		    {
+		      tree boff = size_binop (MULT_EXPR, TYPE_SIZE (idx_type),
+					      bitsize_int (k + elt_offset));
+		      tree idx = gimple_build (&stmts, BIT_FIELD_REF, idx_type,
+					       vec_offset, TYPE_SIZE (idx_type),
+					       boff);
+		      idx = gimple_convert (&stmts, sizetype, idx);
+		      idx = gimple_build (&stmts, MULT_EXPR, sizetype, idx,
+					  scale);
+		      tree ptr = gimple_build (&stmts, PLUS_EXPR,
+					       TREE_TYPE (dataref_ptr),
+					       dataref_ptr, idx);
+		      ptr = gimple_convert (&stmts, ptr_type_node, ptr);
+		      elt = make_ssa_name (TREE_TYPE (vectype));
+		      tree ref = build2 (MEM_REF, ltype, ptr,
+					 build_int_cst (ref_type, 0));
+		      new_stmt = gimple_build_assign (elt, ref);
+		      gimple_set_vuse (new_stmt, gimple_vuse (gsi_stmt (*gsi)));
+		      gimple_seq_add_stmt (&stmts, new_stmt);
+		    }
 		  CONSTRUCTOR_APPEND_ELT (ctor_elts, NULL_TREE, elt);
 		}
 	      gsi_insert_seq_before (gsi, stmts, GSI_SAME_STMT);
@@ -11298,7 +11471,7 @@ vectorizable_load (vec_info *vinfo,
 	  /* DATA_REF is null if we've already built the statement.  */
 	  if (data_ref)
 	    {
-	      vect_copy_ref_info (data_ref, DR_REF (first_dr_info->dr));
+	      vect_copy_ref_info (data_ref, first_stmt_info);
 	      new_stmt = gimple_build_assign (vec_dest, data_ref);
 	    }
 	  new_temp = (need_zeroing
@@ -11354,7 +11527,7 @@ vectorizable_load (vec_info *vinfo,
 	    {
 	      unsigned n_perms2;
 	      vect_transform_slp_perm_load (vinfo, slp_node, dr_chain, gsi, vf,
-					    false, &n_perms2);
+					    false, &ls, &n_perms2);
 	      gcc_assert (ls.n_perms == n_perms2);
 	    }
 	}
@@ -11482,7 +11655,14 @@ vectorizable_load (vec_info *vinfo,
 	    unsigned HOST_WIDE_INT align;
 	    align = known_alignment (DR_TARGET_ALIGNMENT (first_dr_info));
 	    if (alignment_support_scheme == dr_aligned)
-	      misalign = 0;
+	      {
+		/* Aligning a whole speculative read window does not give
+		   each vector load that window's alignment.  */
+		if (dr_safe_speculative_read_required (stmt_info))
+		  align = MIN (align, known_alignment (tree_to_poly_uint64
+					      (TYPE_SIZE_UNIT (vectype))));
+		misalign = 0;
+	      }
 	    else if (misalignment == DR_MISALIGNMENT_UNKNOWN)
 	      {
 		align = dr_alignment (vect_dr_behavior (vinfo, first_dr_info));
@@ -11492,8 +11672,7 @@ vectorizable_load (vec_info *vinfo,
 	      misalign = misalignment;
 	    if (dataref_offset == NULL_TREE
 		&& TREE_CODE (dataref_ptr) == SSA_NAME)
-	      set_ptr_info_alignment (get_ptr_info (dataref_ptr), align,
-				      misalign);
+	      set_ssa_name_alignment (dataref_ptr, align, misalign);
 	    align = least_bit_hwi (misalign | align);
 
 	    /* Compute IFN when LOOP_LENS or final_mask valid.  */
@@ -11718,8 +11897,7 @@ vectorizable_load (vec_info *vinfo,
 		  data_ref = build_constructor (vectype, NULL);
 		else if (ltype != vectype)
 		  {
-		    vect_copy_ref_info (data_ref,
-					DR_REF (first_dr_info->dr));
+		    vect_copy_ref_info (data_ref, first_stmt_info);
 		    tree tem = make_ssa_name (ltype);
 		    new_stmt = gimple_build_assign (tem, data_ref);
 		    vect_finish_stmt_generation (vinfo, stmt_info, new_stmt,
@@ -11801,7 +11979,7 @@ vectorizable_load (vec_info *vinfo,
 	    vect_finish_stmt_generation (vinfo, stmt_info, new_stmt, gsi);
 	    data_ref = build2 (MEM_REF, vectype,
 			       ptr, build_int_cst (ref_type, 0));
-	    vect_copy_ref_info (data_ref, DR_REF (first_dr_info->dr));
+	    vect_copy_ref_info (data_ref, first_stmt_info);
 	    vec_dest = vect_create_destination_var (scalar_dest, vectype);
 	    new_stmt = gimple_build_assign (vec_dest, data_ref);
 	    new_temp = make_ssa_name (vec_dest, new_stmt);
@@ -11879,7 +12057,7 @@ vectorizable_load (vec_info *vinfo,
 	  /* DATA_REF is null if we've already built the statement.  */
 	  if (data_ref)
 	    {
-	      vect_copy_ref_info (data_ref, DR_REF (first_dr_info->dr));
+	      vect_copy_ref_info (data_ref, first_stmt_info);
 	      new_stmt = gimple_build_assign (vec_dest, data_ref);
 	    }
 
@@ -11935,13 +12113,17 @@ vectorizable_load (vec_info *vinfo,
       if (memory_access_type == VMAT_CONTIGUOUS_REVERSE)
 	{
 	  if (costing_p)
-	    inside_cost = record_stmt_cost (cost_vec, 1, vec_perm,
-					    slp_node, 0, vect_body);
-	  else
 	    {
 	      tree perm_mask = perm_mask_for_reverse (vectype);
+	      ls.perms.safe_push ({perm_mask, 1, 1});
+	      inside_cost = record_stmt_cost (cost_vec, 1, vec_perm,
+					      slp_node, 0, vect_body);
+	    }
+	  else
+	    {
 	      new_temp = permute_vec_elements (vinfo, new_temp, new_temp,
-					       perm_mask, stmt_info, gsi);
+					       ls.perms.last ().mask,
+					       stmt_info, gsi);
 	      new_stmt = SSA_NAME_DEF_STMT (new_temp);
 	    }
 	}
@@ -12007,8 +12189,8 @@ vectorizable_load (vec_info *vinfo,
 	{
 	  unsigned n_perms2, n_loads2;
 	  bool ok = vect_transform_slp_perm_load (vinfo, slp_node, dr_chain,
-						  gsi, vf, false, &n_perms2,
-						  &n_loads2, true);
+						  gsi, vf, false, &ls,
+						  &n_perms2, &n_loads2, true);
 	  gcc_assert (ok && ls.n_perms == n_perms2 && ls.n_loads == n_loads2);
 	}
     }
@@ -12478,7 +12660,7 @@ vectorizable_comparison_1 (vec_info *vinfo, tree vectype,
   /* We cannot compare non-mode precision _BitInt types.  Unlike bool
      or bit-precision INTEGER_TYPE the padding bit values are target
      dependent and possibly undefined.  */
-  if (TREE_CODE (TREE_TYPE (rhs1)) == BITINT_TYPE
+  if (BITINT_TYPE_P (TREE_TYPE (rhs1))
       && !type_has_mode_precision_p (TREE_TYPE (rhs1)))
     return false;
 
@@ -13451,7 +13633,8 @@ get_related_vectype_for_scalar_type (machine_mode prevailing_mode,
      type.  */
   if (TYPE_ADDR_SPACE (orig_scalar_type) != TYPE_ADDR_SPACE (vectype))
     return build_qualified_type
-	     (vectype, KEEP_QUAL_ADDR_SPACE (TYPE_QUALS (orig_scalar_type)));
+      (vectype, qualifier_set {TYPE_UNQUALIFIED,
+			       TYPE_ADDR_SPACE (orig_scalar_type)});
 
   return vectype;
 }
