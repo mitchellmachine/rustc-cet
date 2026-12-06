@@ -46,7 +46,7 @@
       If no benchmarks are provided, all benchmarks will be executed.
     </li>
     <li><code>priority=&lt;INT&gt;</code> configures the priority of this benchmark run.
-      The default priority of benchmark runs is 0. Priority can be set to a positive (higher priority) or negative (lower priority) number.
+      The default priority of benchmark runs is 0. Priority can be set to a positive (higher priority, benchmarked sooner) or negative (lower priority, benchmarked later) number.
       Triage runs have a priority of -10. Master builds have a priority of 10.
     </li>
   </ul>
@@ -56,6 +56,8 @@
     <code>queue</code> command can be seen as a shortcut that automatically selects the
     "try" run's commit for the <code>build</code> command)
     This command also supports the same options as <code>@rust-timer queue</code>.
+  </p>
+  <p><code>@rust-timer cancel</code> will remove a queued perf run from the queue. It only works when the request has not yet started running.
   </p>
   <p><code>@rust-timer triage $commits</code> is meant to be executed on a rollup,
     to help identify the culprit of performance regressions/improvements of that rollup.

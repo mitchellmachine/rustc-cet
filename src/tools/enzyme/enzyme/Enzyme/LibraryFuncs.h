@@ -67,6 +67,13 @@ static inline bool isRustDeallocationFunction(llvm::StringRef Name) {
   return isRustRuntimeFunction(Name, "__rust_dealloc");
 }
 
+/// Return whether Name is the Rust heap reallocation shim, which is called as
+/// (ptr, old_size, align, new_size), where old_size is the size of the
+/// allocation ptr currently refers to.
+static inline bool isRustReallocationFunction(llvm::StringRef Name) {
+  return isRustRuntimeFunction(Name, "__rust_realloc");
+}
+
 /// Return whether Name is a Rust allocator linkage marker shim.
 static inline bool isRustNoAllocShimFunction(llvm::StringRef Name) {
   return isRustRuntimeFunction(Name, "__rust_no_alloc_shim_is_unstable") ||
@@ -108,6 +115,35 @@ getRustDeallocationFunctionName(llvm::StringRef AllocationName,
       return Candidate.getName().str();
   }
   return "__rust_dealloc";
+}
+
+/// Return the name in ModuleRef of the Rust allocator shim UnmangledName
+/// (__rust_alloc or __rust_dealloc) which belongs with the reallocation shim
+/// ReallocationName.
+static inline std::string
+getRustReallocationCounterpartName(llvm::StringRef ReallocationName,
+                                   llvm::StringRef UnmangledName,
+                                   llvm::Module &ModuleRef) {
+  if (ReallocationName == "__rust_realloc")
+    return UnmangledName.str();
+  if (startsWith(ReallocationName, "_R")) {
+    // Rust v0 mangling writes an identifier as its length, an underscore if it
+    // starts with one or with a digit, and the identifier itself.
+    std::string Mangled = ReallocationName.str();
+    llvm::StringRef ReallocToken = "14___rust_realloc";
+    size_t ReallocPos = Mangled.find(ReallocToken.data());
+    if (ReallocPos != std::string::npos) {
+      Mangled.replace(ReallocPos, ReallocToken.size(),
+                      std::to_string(UnmangledName.size()) + "_" +
+                          UnmangledName.str());
+      return Mangled;
+    }
+  }
+  for (llvm::Function &Candidate : ModuleRef) {
+    if (isRustRuntimeFunction(Candidate.getName(), UnmangledName))
+      return Candidate.getName().str();
+  }
+  return UnmangledName.str();
 }
 
 class GradientUtils;
@@ -300,6 +336,46 @@ static inline bool isDeallocationFunction(const llvm::StringRef name,
   }
 }
 
+/// Given a call `orig` to the known allocation function `funcName`, return the
+/// indices of the arguments of the call whose product is the number of bytes
+/// being allocated.
+static inline llvm::SmallVector<unsigned, 2>
+getAllocationSizeArgIndices(const llvm::StringRef funcName,
+                            const llvm::TargetLibraryInfo &TLI,
+                            const llvm::CallBase *orig) {
+  assert(isAllocationFunction(funcName, TLI) &&
+         "can only compute the size of a known allocation function");
+  if (funcName == "calloc")
+    return {0, 1};
+  if (funcName == "julia.gc_alloc_obj" || funcName == "jl_gc_alloc_typed" ||
+      funcName == "ijl_gc_alloc_typed" || funcName == "aligned_alloc")
+    return {1};
+  if (funcName == "enzyme_allocator") {
+    auto index = getAllocationIndexFromCall(orig);
+    return {(unsigned)*index};
+  }
+  return {0};
+}
+
+/// Given a call `orig` to the known allocation function `funcName`, whose
+/// arguments are `argValues`, return the number of bytes being allocated as an
+/// i64, creating any instructions required to compute it with `bb`.
+static inline llvm::Value *getKnownAllocationSize(
+    llvm::IRBuilder<> &bb, llvm::ArrayRef<llvm::Value *> argValues,
+    const llvm::StringRef funcName, const llvm::TargetLibraryInfo &TLI,
+    const llvm::CallBase *orig) {
+  using namespace llvm;
+  auto i64 = Type::getInt64Ty(bb.getContext());
+  Value *allocSize = nullptr;
+  for (auto idx : getAllocationSizeArgIndices(funcName, TLI, orig)) {
+    Value *arg = bb.CreateZExtOrTrunc(argValues[idx], i64);
+    allocSize = allocSize ? bb.CreateMul(allocSize, arg, "", /*NUW*/ true,
+                                         /*NSW*/ true)
+                          : arg;
+  }
+  return allocSize;
+}
+
 static inline void zeroKnownAllocation(llvm::IRBuilder<> &bb,
                                        llvm::Value *toZero,
                                        llvm::ArrayRef<llvm::Value *> argValues,
@@ -313,15 +389,7 @@ static inline void zeroKnownAllocation(llvm::IRBuilder<> &bb,
   if (funcName == "calloc" || isRustZeroedAllocationFunction(funcName))
     return;
 
-  Value *allocSize = argValues[0];
-  if (funcName == "julia.gc_alloc_obj" || funcName == "jl_gc_alloc_typed" ||
-      funcName == "ijl_gc_alloc_typed" || funcName == "aligned_alloc") {
-    allocSize = argValues[1];
-  }
-  if (funcName == "enzyme_allocator") {
-    auto index = getAllocationIndexFromCall(orig);
-    allocSize = argValues[*index];
-  }
+  Value *allocSize = getKnownAllocationSize(bb, argValues, funcName, TLI, orig);
   Value *dst_arg = toZero;
 
   if (funcName == "__size_returning_new_experiment")
@@ -335,10 +403,7 @@ static inline void zeroKnownAllocation(llvm::IRBuilder<> &bb,
                               toZero->getType()->getPointerAddressSpace()));
 
   auto val_arg = ConstantInt::get(Type::getInt8Ty(toZero->getContext()), 0);
-  auto len_arg =
-      bb.CreateZExtOrTrunc(allocSize, Type::getInt64Ty(toZero->getContext()));
-
-  auto memset = bb.CreateMemSet(dst_arg, val_arg, len_arg, MaybeAlign());
+  auto memset = bb.CreateMemSet(dst_arg, val_arg, allocSize, MaybeAlign());
   memset->addParamAttr(0, Attribute::NonNull);
   if (auto CI = dyn_cast<ConstantInt>(allocSize)) {
     auto derefBytes = CI->getLimitedValue();

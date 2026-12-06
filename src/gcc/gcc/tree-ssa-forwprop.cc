@@ -930,7 +930,8 @@ forward_propagate_addr_expr (tree name, tree rhs, bool parent_single_use_p)
 
       /* If the use is not in a simple assignment statement, then
 	 there is nothing we can do.  */
-      if (!is_gimple_assign (use_stmt))
+      auto assign = dyn_cast<gassign *> (use_stmt);
+      if (!assign)
 	{
 	  if (!is_gimple_debug (use_stmt))
 	    all = false;
@@ -944,18 +945,18 @@ forward_propagate_addr_expr (tree name, tree rhs, bool parent_single_use_p)
 	 the update machinery for the old statement too.  */
       if (use_stmt != gsi_stmt (gsi))
 	{
-	  update_stmt (use_stmt);
+	  update_stmt (assign);
 	  use_stmt = gsi_stmt (gsi);
 	}
       update_stmt (use_stmt);
       all &= result;
 
       /* Remove intermediate now unused copy and conversion chains.  */
-      use_rhs = gimple_assign_rhs1 (use_stmt);
+      use_rhs = gimple_assign_rhs1 (assign);
       if (result
-	  && TREE_CODE (gimple_assign_lhs (use_stmt)) == SSA_NAME
+	  && TREE_CODE (gimple_assign_lhs (assign)) == SSA_NAME
 	  && TREE_CODE (use_rhs) == SSA_NAME
-	  && has_zero_uses (gimple_assign_lhs (use_stmt)))
+	  && has_zero_uses (gimple_assign_lhs (assign)))
 	{
 	  gimple_stmt_iterator gsi = gsi_for_stmt (use_stmt);
 	  fwprop_invalidate_lattice (gimple_get_lhs (use_stmt));
@@ -1153,18 +1154,19 @@ constant_pointer_difference (tree p1, tree p2)
 	  if (j == CPD_ITERATIONS)
 	    break;
 	  stmt = SSA_NAME_DEF_STMT (p);
-	  if (!is_gimple_assign (stmt) || gimple_assign_lhs (stmt) != p)
+	  auto assign = dyn_cast<gassign *> (stmt);
+	  if (!assign || gimple_assign_lhs (assign) != p)
 	    break;
-	  code = gimple_assign_rhs_code (stmt);
+	  code = gimple_assign_rhs_code (assign);
 	  if (code == POINTER_PLUS_EXPR)
 	    {
-	      if (TREE_CODE (gimple_assign_rhs2 (stmt)) != INTEGER_CST)
+	      if (TREE_CODE (gimple_assign_rhs2 (assign)) != INTEGER_CST)
 		break;
-	      off = size_binop (PLUS_EXPR, off, gimple_assign_rhs2 (stmt));
-	      p = gimple_assign_rhs1 (stmt);
+	      off = size_binop (PLUS_EXPR, off, gimple_assign_rhs2 (assign));
+	      p = gimple_assign_rhs1 (assign);
 	    }
 	  else if (code == ADDR_EXPR || CONVERT_EXPR_CODE_P (code))
-	    p = gimple_assign_rhs1 (stmt);
+	    p = gimple_assign_rhs1 (assign);
 	  else
 	    break;
 	}
@@ -1246,9 +1248,9 @@ optimize_aggr_zeroprop_1 (gimple *defstmt, gimple *stmt,
      is addressable (maybe beneficial if val is not 0), or
      memcpy (&dest, &src, len) into dest = {} if len is the size
      of dest, dest isn't volatile.  */
-  if (is_gimple_assign (stmt))
+  if (auto assign = dyn_cast<gassign *> (stmt))
     {
-      tree ctor_type = TREE_TYPE (gimple_assign_lhs (stmt));
+      tree ctor_type = TREE_TYPE (gimple_assign_lhs (assign));
       tree ctor = build_constructor (ctor_type, NULL);
       gimple_stmt_iterator gsi = gsi_for_stmt (stmt);
       gimple_assign_set_rhs_from_tree (&gsi, ctor);
@@ -2601,24 +2603,24 @@ simplify_builtin_call (gimple_stmt_iterator *gsi_p, tree callee2, bool full_walk
 	  tree oarg = NULL_TREE;
 	  enum tree_code ccode = ERROR_MARK;
 	  tree crhs1 = NULL_TREE, crhs2 = NULL_TREE;
-	  if (is_gimple_assign (use_stmt)
-	      && gimple_assign_rhs_code (use_stmt) == atomic_op)
+	  auto assign = dyn_cast<gassign *> (use_stmt);
+	  if (assign && gimple_assign_rhs_code (assign) == atomic_op)
 	    {
-	      if (gimple_assign_rhs1 (use_stmt) == lhsc)
-		oarg = gimple_assign_rhs2 (use_stmt);
+	      if (gimple_assign_rhs1 (assign) == lhsc)
+		oarg = gimple_assign_rhs2 (assign);
 	      else if (atomic_op != MINUS_EXPR)
-		oarg = gimple_assign_rhs1 (use_stmt);
+		oarg = gimple_assign_rhs1 (assign);
 	    }
 	  else if (atomic_op == MINUS_EXPR
-		   && is_gimple_assign (use_stmt)
-		   && gimple_assign_rhs_code (use_stmt) == PLUS_EXPR
+		   && assign
+		   && gimple_assign_rhs_code (assign) == PLUS_EXPR
 		   && TREE_CODE (arg) == INTEGER_CST
-		   && (TREE_CODE (gimple_assign_rhs2 (use_stmt))
+		   && (TREE_CODE (gimple_assign_rhs2 (assign))
 		       == INTEGER_CST))
 	    {
 	      tree a = fold_convert (TREE_TYPE (lhs2), arg);
 	      tree o = fold_convert (TREE_TYPE (lhs2),
-				     gimple_assign_rhs2 (use_stmt));
+				     gimple_assign_rhs2 (assign));
 	      if (wi::to_wide (a) == wi::neg (wi::to_wide (o)))
 		ok = true;
 	    }
@@ -2630,13 +2632,13 @@ simplify_builtin_call (gimple_stmt_iterator *gsi_p, tree callee2, bool full_walk
 	      crhs1 = gimple_cond_lhs (use_stmt);
 	      crhs2 = gimple_cond_rhs (use_stmt);
 	    }
-	  else if (is_gimple_assign (use_stmt))
+	  else if (auto assign = dyn_cast<gassign *> (use_stmt))
 	    {
-	      if (gimple_assign_rhs_class (use_stmt) == GIMPLE_BINARY_RHS)
+	      if (gimple_assign_rhs_class (assign) == GIMPLE_BINARY_RHS)
 		{
-		  ccode = gimple_assign_rhs_code (use_stmt);
-		  crhs1 = gimple_assign_rhs1 (use_stmt);
-		  crhs2 = gimple_assign_rhs2 (use_stmt);
+		  ccode = gimple_assign_rhs_code (assign);
+		  crhs1 = gimple_assign_rhs1 (assign);
+		  crhs2 = gimple_assign_rhs2 (assign);
 		}
 	    }
 	  if (ccode == EQ_EXPR || ccode == NE_EXPR)
@@ -2832,7 +2834,6 @@ simplify_builtin_call (gimple_stmt_iterator *gsi_p, tree callee2, bool full_walk
 static inline void
 defcodefor_name (tree name, enum tree_code *code, tree *arg1, tree *arg2)
 {
-  gimple *def;
   enum tree_code code1;
   tree arg11;
   tree arg21;
@@ -2847,10 +2848,9 @@ defcodefor_name (tree name, enum tree_code *code, tree *arg1, tree *arg2)
 
   if (code1 == SSA_NAME)
     {
-      def = SSA_NAME_DEF_STMT (name);
+      auto def = safe_dyn_cast<gassign *> (SSA_NAME_DEF_STMT (name));
 
-      if (def && is_gimple_assign (def)
-	  && can_propagate_from (def))
+      if (def && can_propagate_from (def))
 	{
 	  code1 = gimple_assign_rhs_code (def);
 	  arg11 = gimple_assign_rhs1 (def);
@@ -3515,6 +3515,16 @@ simplify_count_zeroes (gimple_stmt_iterator *gsi)
       return false;
     }
 
+  /* The sequence below computes the result in int, for a CLZ as
+     INPUT_BITS - 1 minus the count.  If the table entry for zero does not
+     survive that, select it in TYPE after the conversion instead.  */
+  HOST_WIDE_INT table_zero = zero_val;
+  bool late_select
+    = (!wi::fits_to_tree_p (zero_val, integer_type_node)
+       || (fn == IFN_CLZ
+	   && !wi::fits_to_tree_p (input_bits - 1 - zero_val,
+				 integer_type_node)));
+
   HOST_WIDE_INT ctz_val = -1;
   bool zero_ok;
   if (fn == IFN_CTZ)
@@ -3528,9 +3538,12 @@ simplify_count_zeroes (gimple_stmt_iterator *gsi)
       ctz_val = 32;
       zero_ok = CLZ_DEFINED_VALUE_AT_ZERO (SCALAR_INT_TYPE_MODE (input_type),
 					   ctz_val) == 2;
-      zero_val = input_bits - 1 - zero_val;
+      if (!late_select)
+	zero_val = input_bits - 1 - zero_val;
     }
-  int nargs = 2;
+  /* Pass the value at zero only if the target defines it; otherwise the
+     COND_EXPR below supplies the result for zero.  */
+  int nargs = zero_ok ? 2 : 1;
 
   /* If the input value can't be zero, don't special case ctz (0).  */
   range_query *q = get_range_query (cfun);
@@ -3544,6 +3557,7 @@ simplify_count_zeroes (gimple_stmt_iterator *gsi)
       zero_val = 0;
       ctz_val = 0;
       nargs = 1;
+      late_select = false;
     }
 
   gimple_seq seq = NULL;
@@ -3558,7 +3572,7 @@ simplify_count_zeroes (gimple_stmt_iterator *gsi)
 
   tree prev_lhs = gimple_call_lhs (call);
 
-  if (zero_ok && zero_val == ctz_val)
+  if (late_select || (zero_ok && zero_val == ctz_val))
     ;
   /* Emit ctz (x) & 31 if ctz (0) is 32 but we need to return 0.  */
   else if (zero_ok && zero_val == 0 && ctz_val == input_bits)
@@ -3600,7 +3614,22 @@ simplify_count_zeroes (gimple_stmt_iterator *gsi)
       prev_lhs = gimple_assign_lhs (g);
     }
 
-  g = gimple_build_assign (gimple_assign_lhs (stmt), NOP_EXPR, prev_lhs);
+  if (late_select)
+    {
+      g = gimple_build_assign (make_ssa_name (type), NOP_EXPR, prev_lhs);
+      gimple_set_location (g, gimple_location (stmt));
+      gimple_seq_add_stmt (&seq, g);
+      prev_lhs = gimple_assign_lhs (g);
+      g = gimple_build_assign (make_ssa_name (boolean_type_node), EQ_EXPR,
+			       res_ops[0], build_zero_cst (input_type));
+      gimple_set_location (g, gimple_location (stmt));
+      gimple_seq_add_stmt (&seq, g);
+      g = gimple_build_assign (gimple_assign_lhs (stmt), COND_EXPR,
+			       gimple_assign_lhs (g),
+			       build_int_cst (type, table_zero), prev_lhs);
+    }
+  else
+    g = gimple_build_assign (gimple_assign_lhs (stmt), NOP_EXPR, prev_lhs);
   gimple_seq_add_stmt (&seq, g);
   gsi_replace_with_seq (gsi, seq, true);
   return true;
@@ -3796,7 +3825,7 @@ private:
    the caller surfaces this as a dump-file hint.  */
 
 static bool
-long_mul_linearize_chain (gimple *stmt, tree_code outer, vec<tree> &leaves,
+long_mul_linearize_chain (gassign *stmt, tree_code outer, vec<tree> &leaves,
 			  gimple **shared_def_out = NULL)
 {
   auto_vec<tree, 8> stack;
@@ -3808,10 +3837,8 @@ long_mul_linearize_chain (gimple *stmt, tree_code outer, vec<tree> &leaves,
       tree t = stack.pop ();
       if (TREE_CODE (t) == SSA_NAME)
 	{
-	  gimple *def = SSA_NAME_DEF_STMT (t);
-	  if (def
-	      && is_gimple_assign (def)
-	      && gimple_assign_rhs_code (def) == outer)
+	  auto *def = safe_dyn_cast<gassign *> (SSA_NAME_DEF_STMT (t));
+	  if (def && gimple_assign_rhs_code (def) == outer)
 	    {
 	      if (has_single_use (t))
 		{
@@ -3839,9 +3866,8 @@ long_mul_is_lshift_def (tree expr, tree *inner_out,
 {
   if (TREE_CODE (expr) != SSA_NAME)
     return false;
-  gimple *def = SSA_NAME_DEF_STMT (expr);
-  if (!def || !is_gimple_assign (def)
-      || gimple_assign_rhs_code (def) != LSHIFT_EXPR)
+  auto *def = safe_dyn_cast<gassign *> (SSA_NAME_DEF_STMT (expr));
+  if (!def || gimple_assign_rhs_code (def) != LSHIFT_EXPR)
     return false;
   tree amount = gimple_assign_rhs2 (def);
   if (!tree_fits_uhwi_p (amount))
@@ -3888,7 +3914,6 @@ long_mul_summand::set (long_mul_kind kind, const tree *res_ops)
       break;
     case LMK_CARRY_CROSS_SUM:
       n_hilos = 3;
-      shift_idx = 3;
       break;
     case LMK_CARRY_LOW_SUM:
       n_ops = 2;
@@ -4352,6 +4377,38 @@ long_mul_check_two_carries (const vec<long_mul_summand> &summands,
   return true;
 }
 
+/* Extra check for xh*yh + (hilo >> N) + (ladder_sum1 >> N).  hilo must be
+   the product that ladder_sum1 masks, since the high half of the unmasked
+   one is already in the sum.  */
+
+static bool
+long_mul_check_ladder_sum1 (const vec<long_mul_summand> &summands,
+			    gimple *)
+{
+  const long_mul_summand *hilo
+    = long_mul_find_summand (summands, LMK_MUL_HILO);
+  const long_mul_summand *sum
+    = long_mul_find_summand (summands, LMK_LADDER_SUM1);
+  return long_mul_hilo_orientation (sum->hilo[0], hilo->op0, hilo->op1) == 0;
+}
+
+/* Likewise for xh*yh + (ladder_sum2 >> N) + (ladder_part_sum >> N):
+   ladder_part_sum must hold the product that ladder_sum2 masks.  */
+
+static bool
+long_mul_check_ladder_sum2 (const vec<long_mul_summand> &summands,
+			    gimple *)
+{
+  const long_mul_summand *part
+    = long_mul_find_summand (summands, LMK_LADDER_PART_SUM);
+  const long_mul_summand *sum
+    = long_mul_find_summand (summands, LMK_LADDER_SUM2);
+  tree masked[LONG_MUL_MAX_CAPTURES];
+  return (gimple_mul_hilo (sum->hilo[0], masked, NULL)
+	  && (long_mul_hilo_orientation (part->hilo[0], masked[0], masked[1])
+	      == 0));
+}
+
 /* The lolo + cross_shifted shape is also the low half of a two-carry
    long-multiply, where an unsigned overflow compare against one of
    the PLUS operands is the low-carry term consumed by the matching
@@ -4368,12 +4425,13 @@ long_mul_check_low_plus_defer (const vec<long_mul_summand> &, gimple *stmt)
      HIGH_PART rows, so a LOW_PART row never folds from there.  Guard the
      gimple_assign accessors regardless, so this stays correct if a future
      PLUS-shaped row reachable from the PHI path uses it.  */
-  if (!is_gimple_assign (stmt))
+  gassign *assign = dyn_cast<gassign *> (stmt);
+  if (!assign)
     return false;
 
-  tree lhs = gimple_assign_lhs (stmt);
-  tree rhs1 = gimple_assign_rhs1 (stmt);
-  tree rhs2 = gimple_assign_rhs2 (stmt);
+  tree lhs = gimple_assign_lhs (assign);
+  tree rhs1 = gimple_assign_rhs1 (assign);
+  tree rhs2 = gimple_assign_rhs2 (assign);
 
   imm_use_iterator iter;
   gimple *use_stmt;
@@ -4381,11 +4439,11 @@ long_mul_check_low_plus_defer (const vec<long_mul_summand> &, gimple *stmt)
     {
       tree cmp_op1 = NULL_TREE, cmp_op2 = NULL_TREE;
       enum tree_code use_code = ERROR_MARK;
-      if (is_gimple_assign (use_stmt))
+      if (auto assign = dyn_cast<gassign *> (use_stmt))
 	{
-	  use_code = gimple_assign_rhs_code (use_stmt);
-	  cmp_op1 = gimple_assign_rhs1 (use_stmt);
-	  cmp_op2 = gimple_assign_rhs2 (use_stmt);
+	  use_code = gimple_assign_rhs_code (assign);
+	  cmp_op1 = gimple_assign_rhs1 (assign);
+	  cmp_op2 = gimple_assign_rhs2 (assign);
 	}
       else if (gcond *cond = dyn_cast<gcond *> (use_stmt))
 	{
@@ -4449,7 +4507,7 @@ static const long_mul_row long_mul_table[] = {
     { { LMK_MUL_HIHI, LMX_NONE },
       { LMK_MUL_HILO, LMX_HI },
       { LMK_LADDER_SUM1, LMX_HI } },
-    NULL },
+    long_mul_check_ladder_sum1 },
   /* xh*yh + (ladder_sum2 >> N) + (ladder_part_sum >> N),
      ladder_part_sum = (xl*yl >> N) + hilo,
      ladder_sum2 = (ladder_part_sum & mask) + hilo'.  */
@@ -4457,7 +4515,7 @@ static const long_mul_row long_mul_table[] = {
     { { LMK_MUL_HIHI, LMX_NONE },
       { LMK_LADDER_SUM2, LMX_HI },
       { LMK_LADDER_PART_SUM, LMX_HI } },
-    NULL },
+    long_mul_check_ladder_sum2 },
   /* xh*yh + (hilo >> N) + (hilo' >> N) + (ladder_sum3 >> N),
      ladder_sum3 = (hilo & mask) + (hilo' & mask) + (xl*yl >> N).  */
   { long_mul_row::HIGH_PART, PLUS_EXPR, 4,
@@ -4593,7 +4651,7 @@ long_mul_classify_match (const vec<long_mul_summand> &summands,
    OUT_OP0/OUT_OP1, or NULL on a miss.  No IR mutation.  */
 
 static const long_mul_row *
-long_mul_classify_chain (gimple *stmt, tree_code outer, tree lhs_type,
+long_mul_classify_chain (gassign *stmt, tree_code outer, tree lhs_type,
 			 gimple *candidate, const long_mul_summand *extra,
 			 vec<tree> *extras_out,
 			 tree *out_op0, tree *out_op1)
@@ -4753,9 +4811,8 @@ match_long_mul_phi (gphi *phi)
     }
   else if (shift_amt == 0 && TREE_CODE (sum) == SSA_NAME)
     {
-      gimple *def = SSA_NAME_DEF_STMT (sum);
-      if (!is_gimple_assign (def)
-	  || gimple_assign_rhs_code (def) != PLUS_EXPR)
+      auto *def = dyn_cast<gassign *> (SSA_NAME_DEF_STMT (sum));
+      if (!def || gimple_assign_rhs_code (def) != PLUS_EXPR)
 	return false;
       tree p1 = gimple_assign_rhs1 (def);
       tree p2 = gimple_assign_rhs2 (def);
@@ -4771,9 +4828,8 @@ match_long_mul_phi (gphi *phi)
   /* Linearize base, the rest of the high-part chain.  */
   if (TREE_CODE (base) != SSA_NAME)
     return false;
-  gimple *base_def = SSA_NAME_DEF_STMT (base);
-  if (!is_gimple_assign (base_def)
-      || gimple_assign_rhs_code (base_def) != PLUS_EXPR)
+  auto *base_def = dyn_cast<gassign *> (SSA_NAME_DEF_STMT (base));
+  if (!base_def || gimple_assign_rhs_code (base_def) != PLUS_EXPR)
     return false;
 
   tree op0, op1;
@@ -5006,8 +5062,8 @@ simplify_permutation (gimple_stmt_iterator *gsi)
 	  /* Here we update the def_stmt through this VIEW_CONVERT_EXPR,
 	     but still keep the code to indicate it comes from
 	     VIEW_CONVERT_EXPR.  */
-	  def_stmt = SSA_NAME_DEF_STMT (name);
-	  if (!def_stmt || !is_gimple_assign (def_stmt))
+	  def_stmt = safe_dyn_cast<gassign *> (SSA_NAME_DEF_STMT (name));
+	  if (!def_stmt)
 	    return false;
 	  if (gimple_assign_rhs_code (def_stmt) != CONSTRUCTOR)
 	    return false;
@@ -5029,6 +5085,15 @@ simplify_permutation (gimple_stmt_iterator *gsi)
 	return false;
       op3 = gimple_assign_rhs3 (def_stmt);
       if (TREE_CODE (op3) != VECTOR_CST)
+	return false;
+      /* is_combined_permutation_identity assumes that both permutes and
+	 their inputs have the same number of elements.  Mixed widths are
+	 left to the match.pd VEC_PERM merge patterns.  */
+      if (maybe_ne (TYPE_VECTOR_SUBPARTS (TREE_TYPE (op2)),
+		    TYPE_VECTOR_SUBPARTS (TREE_TYPE (op3)))
+	  || maybe_ne (TYPE_VECTOR_SUBPARTS (TREE_TYPE (op0)),
+		       TYPE_VECTOR_SUBPARTS
+			 (TREE_TYPE (gimple_assign_rhs1 (def_stmt)))))
 	return false;
       ident = is_combined_permutation_identity (op3, op2);
       if (!ident)
@@ -5067,8 +5132,9 @@ simplify_permutation (gimple_stmt_iterator *gsi)
 		    return false;
 		  if (!has_single_use (name))
 		    return false;
-		  def_stmt2 = SSA_NAME_DEF_STMT (name);
-		  if (!def_stmt2 || !is_gimple_assign (def_stmt2))
+		  def_stmt2
+		    = safe_dyn_cast<gassign *> (SSA_NAME_DEF_STMT (name));
+		  if (!def_stmt2)
 		    return false;
 		  if (gimple_assign_rhs_code (def_stmt2) != CONSTRUCTOR)
 		    return false;
@@ -5210,14 +5276,183 @@ get_bit_field_ref_def (tree val, enum tree_code &conv_code)
 	return NULL_TREE;
       if (TREE_CODE (op1) != SSA_NAME)
 	return NULL_TREE;
-      def_stmt = SSA_NAME_DEF_STMT (op1);
-      if (! is_gimple_assign (def_stmt))
+      def_stmt = dyn_cast<gassign *> (SSA_NAME_DEF_STMT (op1));
+      if (!def_stmt)
 	return NULL_TREE;
       code = gimple_assign_rhs_code (def_stmt);
     }
   if (code != BIT_FIELD_REF)
     return NULL_TREE;
   return gimple_assign_rhs1 (def_stmt);
+}
+
+/* Rewrite a chain of BIT_INSERT_EXPRs that each insert one element into
+   a vector, like
+     v_1 = BIT_INSERT_EXPR <v_0, a_2, 0>;
+     v_3 = BIT_INSERT_EXPR <v_1, b_4, 32>;
+     ...
+   into a single CONSTRUCTOR {a_2, b_4, ...} (or a VECTOR_CST) when the
+   inserts overwrite every element of the vector, or when the vector at
+   the start of the chain is a VECTOR_CST or a CONSTRUCTOR that provides
+   the remaining elements.  A CONSTRUCTOR is expanded with vec_init, which
+   for instance turns a broadcast written element by element into a single
+   splat instruction.  The statements of the chain that become dead are
+   queued in SIMPLE_DCE_WORKLIST.  Returns true if there were any
+   changes.  */
+
+static bool
+simplify_bit_insert_chain (gimple_stmt_iterator *gsi,
+			   bitmap simple_dce_worklist)
+{
+  gassign *stmt = as_a <gassign *> (gsi_stmt (*gsi));
+  tree lhs = gimple_assign_lhs (stmt);
+  tree type = TREE_TYPE (lhs);
+  unsigned HOST_WIDE_INT nelts;
+
+  if (TREE_CODE (type) != VECTOR_TYPE
+      || VECTOR_BOOLEAN_TYPE_P (type)
+      || !TYPE_VECTOR_SUBPARTS (type).is_constant (&nelts))
+    return false;
+
+  /* Handle the chain once, from its last statement.  */
+  use_operand_p use_p;
+  gimple *use_stmt;
+  if (single_imm_use (lhs, &use_p, &use_stmt)
+      && is_gimple_assign (use_stmt)
+      && gimple_assign_rhs_code (use_stmt) == BIT_INSERT_EXPR
+      && gimple_assign_rhs1 (use_stmt) == lhs)
+    return false;
+
+  tree elt_type = TREE_TYPE (type);
+  unsigned HOST_WIDE_INT elt_bits = vector_element_bits (type);
+  auto_vec<tree, 16> elts;
+  elts.safe_grow_cleared (nelts, true);
+  unsigned HOST_WIDE_INT filled = 0;
+  unsigned HOST_WIDE_INT ninserts = 0;
+  gassign *def = stmt;
+  tree base = NULL_TREE;
+  do
+    {
+      tree val = gimple_assign_rhs2 (def);
+      tree pos = gimple_assign_rhs3 (def);
+      if (!types_compatible_p (TREE_TYPE (val), elt_type)
+	  || !tree_fits_uhwi_p (pos)
+	  || tree_to_uhwi (pos) % elt_bits != 0)
+	break;
+      unsigned HOST_WIDE_INT lane = tree_to_uhwi (pos) / elt_bits;
+      if (lane >= nelts)
+	break;
+      /* A later insert into the same lane wins.  */
+      if (!elts[lane])
+	{
+	  elts[lane] = val;
+	  filled++;
+	}
+      ninserts++;
+      base = gimple_assign_rhs1 (def);
+      /* Continue with the previous insert of the chain while some lanes
+	 are still unknown.  Only look through inserts used by the chain
+	 alone, the others have to stay anyway.  */
+      def = NULL;
+      if (filled < nelts && TREE_CODE (base) == SSA_NAME)
+	{
+	  /* Bound the walk if the same lanes are written many times.  */
+	  if (ninserts >= 2 * nelts)
+	    return false;
+	  gassign *prev = dyn_cast <gassign *> (SSA_NAME_DEF_STMT (base));
+	  if (prev
+	      && gimple_assign_rhs_code (prev) == BIT_INSERT_EXPR
+	      && has_single_use (base))
+	    def = prev;
+	}
+    }
+  while (def);
+  /* A single insert is already a single operation, and other
+     simplifications (like extracting part of the inserted value with a
+     BIT_FIELD_REF) only handle BIT_INSERT_EXPR.  Requiring two inserts
+     also means that the first operand of STMT is defined by an insert of
+     the chain, which is what is queued for DCE below.  */
+  if (ninserts < 2)
+    return false;
+
+  /* Take the elements that are not overwritten from the start of the
+     chain.  */
+  if (filled < nelts)
+    {
+      if (TREE_CODE (base) == VECTOR_CST)
+	{
+	  for (unsigned HOST_WIDE_INT i = 0; i < nelts; i++)
+	    if (!elts[i])
+	      elts[i] = VECTOR_CST_ELT (base, i);
+	}
+      else if (TREE_CODE (base) == SSA_NAME)
+	{
+	  gassign *bdef = dyn_cast <gassign *> (SSA_NAME_DEF_STMT (base));
+	  if (!bdef || gimple_assign_rhs_code (bdef) != CONSTRUCTOR)
+	    return false;
+	  tree ctor = gimple_assign_rhs1 (bdef);
+	  if (!types_compatible_p (TREE_TYPE (ctor), type))
+	    return false;
+	  /* Elements that are vectors themselves are not handled.  */
+	  if (CONSTRUCTOR_NELTS (ctor) != 0
+	      && TREE_CODE (TREE_TYPE (CONSTRUCTOR_ELT (ctor, 0)->value))
+		 == VECTOR_TYPE)
+	    return false;
+	  for (unsigned HOST_WIDE_INT i = 0; i < nelts; i++)
+	    if (!elts[i])
+	      {
+		if (i < CONSTRUCTOR_NELTS (ctor))
+		  {
+		    constructor_elt *ce = CONSTRUCTOR_ELT (ctor, i);
+		    if (ce->index
+			&& (!tree_fits_uhwi_p (ce->index)
+			    || tree_to_uhwi (ce->index) != i))
+		      return false;
+		    elts[i] = ce->value;
+		  }
+		else
+		  /* Trailing elements of a CONSTRUCTOR are zero.  */
+		  elts[i] = build_zero_cst (elt_type);
+	      }
+	}
+      else
+	return false;
+    }
+
+  /* The CONSTRUCTOR uses the elements at the place of the last insert,
+     which can extend their live range.  Do not do that for SSA names
+     that occur in abnormal PHIs.  */
+  bool all_constant = true;
+  for (tree elt : elts)
+    if (TREE_CODE (elt) == SSA_NAME
+	&& SSA_NAME_OCCURS_IN_ABNORMAL_PHI (elt))
+      return false;
+    else if (!CONSTANT_CLASS_P (elt))
+      all_constant = false;
+
+  tree new_rhs;
+  if (all_constant)
+    {
+      tree_vector_builder builder (type, nelts, 1);
+      for (tree elt : elts)
+	builder.quick_push (elt);
+      new_rhs = builder.build ();
+    }
+  else
+    {
+      vec<constructor_elt, va_gc> *ce;
+      vec_alloc (ce, nelts);
+      for (tree elt : elts)
+	CONSTRUCTOR_APPEND_ELT (ce, NULL_TREE, elt);
+      new_rhs = build_constructor (type, ce);
+    }
+
+  tree old_vec = gimple_assign_rhs1 (stmt);
+  if (TREE_CODE (old_vec) == SSA_NAME)
+    bitmap_set_bit (simple_dce_worklist, SSA_NAME_VERSION (old_vec));
+  gimple_assign_set_rhs_from_tree (gsi, new_rhs);
+  update_stmt (gsi_stmt (*gsi));
+  return true;
 }
 
 /* Recognize a VEC_PERM_EXPR.  Returns true if there were any changes.  */
@@ -5268,6 +5503,9 @@ simplify_vector_constructor (gimple_stmt_iterator *gsi)
       op1 = get_bit_field_ref_def (elt->value, conv_code);
       if (op1
 	  && TREE_CODE ((ref = TREE_OPERAND (op1, 0))) == SSA_NAME
+	  /* Do not extend the live range of an SSA name that occurs in an
+	     abnormal PHI.  */
+	  && !SSA_NAME_OCCURS_IN_ABNORMAL_PHI (ref)
 	  && VECTOR_TYPE_P (TREE_TYPE (ref))
 	  && (tree_nop_conversion_p (TREE_TYPE (op1),
 				     TREE_TYPE (TREE_TYPE (ref)))
@@ -5348,7 +5586,13 @@ simplify_vector_constructor (gimple_stmt_iterator *gsi)
 	  subelt = VECTOR_TYPE_P (TREE_TYPE (elt->value))
 		   ? ssa_uniform_vector_p (elt->value)
 		   : elt->value;
-	  if (!subelt)
+	  if (!subelt
+	      /* The splat of the element of a uniform vector is a new use
+		 of that element.  Do not extend the live range of an SSA
+		 name that occurs in an abnormal PHI.  */
+	      || (VECTOR_TYPE_P (TREE_TYPE (elt->value))
+		  && TREE_CODE (subelt) == SSA_NAME
+		  && SSA_NAME_OCCURS_IN_ABNORMAL_PHI (subelt)))
 	    return false;
 	  if (!one_nonconstant)
 	    one_nonconstant = subelt;
@@ -5752,7 +5996,7 @@ optimize_vector_load (gimple_stmt_iterator *gsi)
   bool rewrite = true;
   bool scalar_use = false;
   bool unpack_use = false;
-  auto_vec<gimple *, 8> bf_stmts;
+  auto_vec<gassign *, 8> bf_stmts;
   auto_vec<tree, 8> worklist;
   worklist.quick_push (lhs);
   do
@@ -5766,18 +6010,19 @@ optimize_vector_load (gimple_stmt_iterator *gsi)
 	  if (is_gimple_debug (use_stmt))
 	    continue;
 	  tree use_lhs;
-	  if (!is_gimple_assign (use_stmt)
+	  gassign *use_a = dyn_cast<gassign *> (use_stmt);
+	  if (!use_a
 	      /* For alias reasons we move the use to the place of the
 		 load.  Avoid this when abnormals are involved.  */
-	      || ((TREE_CODE ((use_lhs = gimple_assign_lhs (use_stmt)))
+	      || ((TREE_CODE ((use_lhs = gimple_assign_lhs (use_a)))
 		   == SSA_NAME)
 		  && SSA_NAME_OCCURS_IN_ABNORMAL_PHI (use_lhs)))
 	    {
 	      rewrite = false;
 	      break;
 	    }
-	  enum tree_code use_code = gimple_assign_rhs_code (use_stmt);
-	  tree use_rhs = gimple_assign_rhs1 (use_stmt);
+	  enum tree_code use_code = gimple_assign_rhs_code (use_a);
+	  tree use_rhs = gimple_assign_rhs1 (use_a);
 	  if (use_code == BIT_FIELD_REF
 	      && TREE_OPERAND (use_rhs, 0) == def
 	      /* If its on the VEC_UNPACK_{HI,LO}_EXPR
@@ -5791,9 +6036,9 @@ optimize_vector_load (gimple_stmt_iterator *gsi)
 			 ???  Support VEC_UNPACK_FLOAT_{HI,LO}_EXPR.  */
 		      && INTEGRAL_TYPE_P (TREE_TYPE (use_rhs)))))
 	    {
-	      if (!VECTOR_TYPE_P (TREE_TYPE (gimple_assign_lhs (use_stmt))))
+	      if (!VECTOR_TYPE_P (TREE_TYPE (gimple_assign_lhs (use_a))))
 		scalar_use = true;
-	      bf_stmts.safe_push (use_stmt);
+	      bf_stmts.safe_push (use_a);
 	      continue;
 	    }
 	  /* Walk through one level of VEC_UNPACK_{LO,HI}_EXPR.  */
@@ -5803,7 +6048,7 @@ optimize_vector_load (gimple_stmt_iterator *gsi)
 	      && use_rhs == lhs)
 	    {
 	      unpack_use = true;
-	      worklist.safe_push (gimple_assign_lhs (use_stmt));
+	      worklist.safe_push (gimple_assign_lhs (use_a));
 	      continue;
 	    }
 	  rewrite = false;
@@ -5833,7 +6078,7 @@ optimize_vector_load (gimple_stmt_iterator *gsi)
 
   /* Rewrite the BIT_FIELD_REFs to be actual loads, re-emitting them at
      the place of the original load.  */
-  for (gimple *use_stmt : bf_stmts)
+  for (gassign *use_stmt : bf_stmts)
     {
       tree bfr = gimple_assign_rhs1 (use_stmt);
       tree new_rhs = unshare_expr (load_rhs);
@@ -6763,16 +7008,17 @@ pass_forwprop::execute (function *fun)
 
 	  gimple_set_uid (stmt, uid++);
 
-	  if (!is_gimple_assign (stmt))
+	  gassign *assign = dyn_cast<gassign *> (stmt);
+	  if (!assign)
 	    {
 	      process_vec_perm_simplify_seq_list (&vec_perm_simplify_seq_list);
 	      gsi_next (&gsi);
 	      continue;
 	    }
 
-	  lhs = gimple_assign_lhs (stmt);
-	  rhs = gimple_assign_rhs1 (stmt);
-	  code = gimple_assign_rhs_code (stmt);
+	  lhs = gimple_assign_lhs (assign);
+	  rhs = gimple_assign_rhs1 (assign);
+	  code = gimple_assign_rhs_code (assign);
 
 	  if (TREE_CODE (lhs) != SSA_NAME
 	      || has_zero_uses (lhs))
@@ -6860,7 +7106,10 @@ pass_forwprop::execute (function *fun)
 		  if (!is_gimple_assign (use_stmt)
 		      || (gimple_assign_rhs_code (use_stmt) != REALPART_EXPR
 			  && gimple_assign_rhs_code (use_stmt) != IMAGPART_EXPR)
-		      || TREE_OPERAND (gimple_assign_rhs1 (use_stmt), 0) != lhs)
+		      || TREE_OPERAND (gimple_assign_rhs1 (use_stmt), 0) != lhs
+		      /* We are moving the def, so avoid abnormals.  */
+		      || SSA_NAME_OCCURS_IN_ABNORMAL_PHI
+			   (gimple_assign_lhs (use_stmt)))
 		    {
 		      rewrite = false;
 		      break;
@@ -6923,16 +7172,17 @@ pass_forwprop::execute (function *fun)
 	      use_operand_p use_p;
 	      gimple *use_stmt, *def1, *def2;
 	      tree rhs2;
+	      gassign *assign;
 	      if (single_imm_use (lhs, &use_p, &use_stmt)
 		  && gimple_store_p (use_stmt)
 		  && !gimple_has_volatile_ops (use_stmt)
-		  && is_gimple_assign (use_stmt)
-		  && (TREE_CODE (TREE_TYPE (gimple_assign_lhs (use_stmt)))
+		  && (assign = dyn_cast<gassign *> (use_stmt))
+		  && (TREE_CODE (TREE_TYPE (gimple_assign_lhs (assign)))
 		      == COMPLEX_TYPE)
-		  && (TREE_CODE (gimple_assign_lhs (use_stmt))
+		  && (TREE_CODE (gimple_assign_lhs (assign))
 		      != TARGET_MEM_REF))
 		{
-		  tree use_lhs = gimple_assign_lhs (use_stmt);
+		  tree use_lhs = gimple_assign_lhs (assign);
 		  if (auto_var_p (use_lhs))
 		    DECL_NOT_GIMPLE_REG_P (use_lhs) = 1;
 		  tree new_lhs = build1 (REALPART_EXPR,
@@ -6951,8 +7201,8 @@ pass_forwprop::execute (function *fun)
 		  new_lhs = build1 (IMAGPART_EXPR,
 				    TREE_TYPE (TREE_TYPE (use_lhs)),
 				    unshare_expr (use_lhs));
-		  gimple_assign_set_lhs (use_stmt, new_lhs);
-		  gimple_assign_set_rhs1 (use_stmt, gimple_assign_rhs2 (stmt));
+		  gimple_assign_set_lhs (assign, new_lhs);
+		  gimple_assign_set_rhs1 (assign, gimple_assign_rhs2 (stmt));
 		  update_stmt (use_stmt);
 
 		  release_defs (stmt);
@@ -7110,10 +7360,12 @@ pass_forwprop::execute (function *fun)
 	    }
 	  if (substituted_p)
 	    update_stmt (stmt);
+	  auto assign = dyn_cast<gassign *> (stmt);
 	  if (substituted_p
-	      && is_gimple_assign (stmt)
-	      && gimple_assign_rhs_code (stmt) == ADDR_EXPR)
-	    recompute_tree_invariant_for_addr_expr (gimple_assign_rhs1 (stmt));
+	      && assign
+	      && gimple_assign_rhs_code (assign) == ADDR_EXPR)
+	    recompute_tree_invariant_for_addr_expr
+	      (gimple_assign_rhs1 (assign));
 	  if (substituted_p
 	      && can_make_abnormal_goto
 	      && !stmt_can_make_abnormal_goto (stmt))
@@ -7190,6 +7442,9 @@ pass_forwprop::execute (function *fun)
 		    else if (code == CONSTRUCTOR
 			     && TREE_CODE (TREE_TYPE (rhs1)) == VECTOR_TYPE)
 		      changed |= simplify_vector_constructor (&gsi);
+		    else if (code == BIT_INSERT_EXPR)
+		      changed |= simplify_bit_insert_chain (&gsi,
+							   simple_dce_worklist);
 		    else if (code == ARRAY_REF)
 		      changed |= simplify_count_zeroes (&gsi);
 		    else if (get_gimple_rhs_class (code) == GIMPLE_BINARY_RHS

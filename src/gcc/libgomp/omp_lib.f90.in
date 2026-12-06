@@ -34,6 +34,7 @@
         integer, parameter :: omp_sync_hint_kind = 4
         integer, parameter :: omp_lock_hint_kind = omp_sync_hint_kind
         integer, parameter :: omp_pause_resource_kind = 4
+        integer, parameter :: omp_access_kind = c_int
         integer, parameter :: omp_allocator_handle_kind = c_intptr_t
         integer, parameter :: omp_alloctrait_key_kind = c_int
         integer, parameter :: omp_alloctrait_val_kind = c_intptr_t
@@ -181,6 +182,8 @@
         integer (omp_memspace_handle_kind), &
                  parameter :: omp_low_lat_mem_space = 4
         integer (omp_memspace_handle_kind), &
+                 parameter :: omp_cgroup_mem_space = 5
+        integer (omp_memspace_handle_kind), &
                  parameter :: ompx_gnu_managed_mem_space = 200
         integer, parameter :: omp_initial_device = -1
         integer, parameter :: omp_invalid_device = -4
@@ -219,6 +222,8 @@
         integer (omp_interop_rc_kind), parameter :: omp_irc_type_ptr = -4
         integer (omp_interop_rc_kind), parameter :: omp_irc_type_str = -5
         integer (omp_interop_rc_kind), parameter :: omp_irc_other = -6
+        integer (omp_access_kind), parameter :: omp_access_cgroup = 0
+        integer (omp_access_kind), parameter :: omp_access_pteam = 1
         integer (omp_control_tool_kind), parameter :: omp_control_tool_start = 1
         integer (omp_control_tool_kind), parameter :: omp_control_tool_pause = 2
         integer (omp_control_tool_kind), parameter :: omp_control_tool_flush = 3
@@ -473,6 +478,15 @@
           end function omp_get_thread_limit_dim
         end interface
 
+        interface
+          ! Use bind(C) for simplicity; will fail with default-kind-8 integer
+          function omp_get_device_teams_thread_limit (device_num) bind(C)
+            use iso_c_binding, only: c_int
+            integer (c_int), value :: device_num
+            integer (c_int) :: omp_get_device_teams_thread_limit
+          end function omp_get_device_teams_thread_limit
+        end interface
+
         interface omp_set_max_active_levels
           subroutine omp_set_max_active_levels (max_levels)
             integer (4), intent (in) :: max_levels
@@ -642,6 +656,15 @@
         end interface
 
         interface
+          ! Use bind(C) for simplicity; will fail with default-kind-8 integer
+          function omp_get_device_num_teams (device_num) bind(C)
+            use iso_c_binding, only: c_int
+            integer (c_int), value :: device_num
+            integer (c_int) :: omp_get_device_num_teams
+          end function omp_get_device_num_teams
+        end interface
+
+        interface
           function omp_get_team_num ()
             integer (4) :: omp_get_team_num
           end function omp_get_team_num
@@ -690,6 +713,14 @@
         end interface
 
         interface
+          ! Use bind(C) for simplicity; will fail with default-kind-8 integer
+          subroutine omp_set_device_num_teams (num_teams, device_num) bind(C)
+            use iso_c_binding, only: c_int
+            integer (c_int), value, intent (in) :: num_teams, device_num
+          end subroutine omp_set_device_num_teams
+        end interface
+
+        interface
           function omp_get_max_teams ()
             integer (4) :: omp_get_max_teams
           end function omp_get_max_teams
@@ -705,9 +736,28 @@
         end interface
 
         interface
+          ! Use bind(C) for simplicity; will fail with default-kind-8 integer
+          subroutine omp_set_device_teams_thread_limit (thread_limit, device_num) &
+              bind(C)
+            use iso_c_binding, only: c_int
+            integer (c_int), value, intent (in) :: thread_limit, device_num
+          end subroutine omp_set_device_teams_thread_limit
+        end interface
+
+        interface
           function omp_get_teams_thread_limit ()
             integer (4) :: omp_get_teams_thread_limit
           end function omp_get_teams_thread_limit
+        end interface
+
+        interface
+          integer (kind=c_size_t) function omp_get_gprivate_limit (&
+              device_num, access_group)
+            use, intrinsic :: iso_c_binding, only : c_size_t, c_int
+            import :: omp_access_kind
+            integer (kind=c_int), value :: device_num
+            integer (kind=omp_access_kind), value, optional :: access_group
+          end function omp_get_gprivate_limit
         end interface
 
         interface

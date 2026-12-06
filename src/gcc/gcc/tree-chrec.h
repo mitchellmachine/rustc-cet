@@ -62,8 +62,9 @@ enum ev_direction scev_direction (const_tree);
 extern tree chrec_fold_plus (tree, tree, tree);
 extern tree chrec_fold_minus (tree, tree, tree);
 extern tree chrec_fold_multiply (tree, tree, tree);
-extern tree chrec_convert (tree, tree, gimple *, bool = true, tree = NULL);
-extern tree chrec_convert_rhs (tree, tree, gimple * = NULL);
+extern tree chrec_convert (tree, tree, gimple *, tree * = nullptr,
+			   bool = true, tree = NULL);
+extern tree chrec_convert_rhs (tree, tree, gimple * = NULL, tree * = nullptr);
 extern tree chrec_convert_aggressive (tree, tree, bool *);
 
 /* Operations.  */
@@ -78,7 +79,7 @@ extern tree reset_evolution_in_loop (unsigned, tree, tree);
 extern tree chrec_merge (tree, tree);
 extern void for_each_scev_op (tree *, bool (*) (tree *, void *), void *);
 extern bool convert_affine_scev (class loop *, tree, tree *, tree *, gimple *,
-				 bool, tree = NULL);
+				 bool, tree = NULL, tree * = nullptr);
 
 /* Observers.  */
 extern bool eq_evolutions_p (const_tree, const_tree);
@@ -159,6 +160,19 @@ build_polynomial_chrec (unsigned loop_num,
 
   if (chrec_zerop (right))
     return left;
+
+  /* When we have an evolution in a non-wrapping type and in the
+     process of accumulating CHREC_RIGHT there was an overflow this
+     indicates in the association that happened in accumulating the
+     CHRECs clearly involved UB.  Avoid this.  When accumulating two
+     CHRECs we basically turn (a + INCR1) + INCR2 into a + (INCR1 + INCR2)
+     which is not always valid.  Note this check only catches few
+     invalid cases.  */
+  if (INTEGRAL_TYPE_P (TREE_TYPE (right))
+      && ! TYPE_OVERFLOW_WRAPS (TREE_TYPE (right))
+      && TREE_CODE (right) == INTEGER_CST
+      && TREE_OVERFLOW (right))
+    return chrec_dont_know;
 
   tree chrec = build2 (POLYNOMIAL_CHREC, TREE_TYPE (left), left, right);
   CHREC_VARIABLE (chrec) = loop_num;

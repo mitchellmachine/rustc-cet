@@ -571,17 +571,21 @@ extern "C"
 void
 __gg__currency_sign_init() // This duplicates the constructor.
   {
-  for( auto str : __gg__currency_signs ) {
-    str.clear();
-  }
+  // A program's one-time currency setup starts a fresh immutable state.
+  __gg__new_currency_state();
   }
 
 extern "C"
 void
 __gg__currency_sign(int symbol, const char *sign)
   {
+  if( __gg__active_currency_state == nullptr )
+    {
+    __gg__new_currency_state();
+    }
   __gg__currency_signs[symbol] = sign;
   __gg__default_currency_sign = *sign;
+  __gg__update_debug_currency_sign(symbol);
   }
 
 extern "C"
@@ -844,7 +848,7 @@ ec_descr_t __gg__exception_table[] = {
   { ec_program_imp_e,            uc_category_implementor_e,
    "EC-PROGRAM-IMP",
     "Implementor-defined inter-program communication exception" },
-  { ec_program_not_found_e,      uc_category_fatal_e,
+  { ec_program_not_found_e,      ec_category_fatal_e,
    "EC-PROGRAM-NOT-FOUND", "Called program not found" },
   { ec_program_ptr_null_e,       uc_category_fatal_e,
    "EC-PROGRAM-PTR-NULL", "Program-pointer used in CALL is set to NULL" },
@@ -996,4 +1000,3 @@ ec_descr_t __gg__exception_table[] = {
 } ;
 
 ec_descr_t *__gg__exception_table_end = __gg__exception_table + COUNT_OF(__gg__exception_table);
-

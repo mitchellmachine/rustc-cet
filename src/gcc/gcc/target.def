@@ -233,6 +233,23 @@ DEFHOOK_UNDOC
  void, (char *buf, const char *prefix, unsigned long labelno),
  default_generate_internal_label)
 
+/* Emit whatever a shared jump table's entries are relative to, once per
+   table, in the function's own section.  */
+DEFHOOK
+(jump_table_base,
+ "Define this hook if the output of a dispatching jump defines the base that\n\
+the entries of its jump table are relative to.  Several jumps can share one\n\
+table, and the base then has to be defined once.  The hook is called once\n\
+for a shared table, with the function's own section still selected,\n\
+immediately before the label of the jump table @var{table}, whose label\n\
+number is @var{labelno}.  It should write that base to the stdio stream\n\
+@var{stream}, typically as a text label for a PC-relative table.\n\
+\n\
+A target whose table entries are absolute or relative to the label of the\n\
+table has nothing to emit and does not need this hook.",
+ void, (FILE *stream, rtx_jump_table_data *table, unsigned long labelno),
+ NULL)
+
 /* Output an internal label.  */
 DEFHOOK
 (internal_label,
@@ -894,6 +911,16 @@ DEFHOOK_UNDOC
  "",
  void, (FILE *file, rtx x, int code),
  default_print_operand)
+
+/* Validate a multi-character operand modifier and return its target code.  */
+DEFHOOK
+(print_operand_modifier,
+ "Return the code to pass to @code{TARGET_PRINT_OPERAND} for the named\n\
+modifier @var{name}.  @var{user_p} is true for a modifier in a user\n\
+@code{asm}.  Return zero if the modifier is unavailable in that context.\n\
+Valid codes must be at least @code{PRINT_OPERAND_MODIFIER_BASE}.",
+ int, (string_slice name, bool user_p),
+ default_print_operand_modifier)
 
 /* Emit a machine-specific memory address.  */
 /* ??? tm.texi only documents the old macro PRINT_OPERAND_ADDRESS,
@@ -2810,6 +2837,31 @@ follow through a hot/cold partitioning.",
  bool, (const rtx_insn *follower, const rtx_insn *followee),
  hook_bool_const_rtx_insn_const_rtx_insn_true)
 
+/* Return true if INSN can share its jump table with copies of itself.  */
+DEFHOOK
+(can_share_jump_table_p,
+ "Return true if the tablejump instruction @var{insn} can share its jump\n\
+table with copies of itself.  The hook is called before duplication, with\n\
+the current function's target options active.  It can inspect the instruction\n\
+form and these options, but must not modify RTL or emit assembly.\n\
+\n\
+A shared table follows only one of the jumps through it.  Return false if\n\
+@var{insn} finds its table, or the base of the table entries, from its own\n\
+address or from a label that its output defines, unless\n\
+@code{TARGET_ASM_JUMP_TABLE_BASE} emits that base once per table.  Also\n\
+return false if a copy elsewhere in the function might not reach the table\n\
+under the current target configuration, including the code model and\n\
+section layout, or if a target pass expects a table to follow every jump\n\
+through it.  This hook only permits creating shared tables.  It is not\n\
+called to control their later output or verification.\n\
+\n\
+The default implementation returns true.  Define the hook as\n\
+@code{hook_bool_rtx_insn_false} to disable shared jump tables.  Other\n\
+duplication restrictions, including @code{TARGET_CANNOT_COPY_INSN_P}, still\n\
+apply.",
+ bool, (rtx_insn *insn),
+ hook_bool_rtx_insn_true)
+
 /* Return true if the target supports conditional execution.  */
 DEFHOOK
 (have_conditional_execution,
@@ -2830,6 +2882,18 @@ DEFHOOK
  @var{code} is the @code{rtx_code} of the compare for @var{op0} and @var{op1}.",
  rtx, (rtx_insn **prep_seq, rtx_insn **gen_seq, rtx_code code, tree op0, tree op1),
  NULL)
+
+DEFHOOK
+(ccmp_first_preference,
+ "Return how strongly the comparison of @var{op0} and @var{op1} with tree\n\
+code @var{code} and mode @var{mode} should start a conditional-compare\n\
+sequence.  Return @code{CCMP_FIRST_REQUIRED} if the comparison cannot be\n\
+conditional, @code{CCMP_FIRST_PREFERRED} if starting with it is profitable,\n\
+@code{CCMP_FIRST_NONE} if its position does not matter, or\n\
+@code{CCMP_FIRST_UNSUPPORTED} if it cannot be part of the sequence.",
+ ccmp_first_kind,
+ (machine_mode mode, tree_code code, const_tree op0, const_tree op1),
+ default_ccmp_first_preference)
 
 DEFHOOK
 (gen_ccmp_next,
@@ -3451,7 +3515,10 @@ HOOK_VECTOR (TARGET_ADDR_SPACE_HOOKS, addr_space)
 DEFHOOK
 (pointer_mode,
  "Define this to return the machine mode to use for pointers to\n\
-@var{address_space} if the target supports named address spaces.\n\
+@var{address_space} if the target supports named address spaces.\n\n\
+Targets that support vectors of pointers should return only the scalar base\n\
+mode here, but permit the vector modes in\n\
+@code{TARGET_ADDR_SPACE_VALID_POINTER_MODE}.\n\n\
 The default version of this hook returns @code{ptr_mode}.",
  scalar_int_mode, (addr_space_t address_space),
  default_addr_space_pointer_mode)
@@ -3460,7 +3527,11 @@ The default version of this hook returns @code{ptr_mode}.",
 DEFHOOK
 (address_mode,
  "Define this to return the machine mode to use for addresses in\n\
-@var{address_space} if the target supports named address spaces.\n\
+@var{address_space} if the target supports named address spaces.\n\n\
+Targets that support vectors of addresses should return only the scalar base\n\
+mode here, but permit the vector modes in\n\
+@code{TARGET_ADDR_SPACE_LEGITIMATE_ADDRESS_P} and\n\
+@code{TARGET_ADDR_SPACE_LEGITIMIZE_ADDRESS}.\n\n\
 The default version of this hook returns @code{Pmode}.",
  scalar_int_mode, (addr_space_t address_space),
  default_addr_space_address_mode)
@@ -3470,13 +3541,16 @@ The default version of this hook returns @code{Pmode}.",
 DEFHOOK
 (valid_pointer_mode,
  "Define this to return nonzero if the port can handle pointers\n\
-with machine mode @var{mode} to address space @var{as}.  This target\n\
-hook is the same as the @code{TARGET_VALID_POINTER_MODE} target hook,\n\
-except that it includes explicit named address space support.  The default\n\
-version of this hook returns true for the modes returned by either the\n\
-@code{TARGET_ADDR_SPACE_POINTER_MODE} or @code{TARGET_ADDR_SPACE_ADDRESS_MODE}\n\
-target hooks for the given address space.",
- bool, (scalar_int_mode mode, addr_space_t as),
+with machine mode @var{mode} to address space @var{as}.  This hook can\n\
+also be used to allow pointers to use vector modes (e.g. to permit\n\
+@samp{(mem:V4SI (reg:V4DI))}).  This target hook is the same as the\n\
+@code{TARGET_VALID_POINTER_MODE} target hook, except that it includes\n\
+explicit named address space support, and does not mandate\n\
+@code{scalar_int_mode}.  The default version of this hook returns true for\n\
+the modes returned by either the @code{TARGET_ADDR_SPACE_POINTER_MODE}\n\
+or @code{TARGET_ADDR_SPACE_ADDRESS_MODE} target hooks for the given address\n\
+space.",
+ bool, (machine_mode mode, addr_space_t as),
  default_addr_space_valid_pointer_mode)
 
 /* True if an address is a valid memory address to a given named address
@@ -5874,6 +5948,39 @@ DEFHOOK
  reg_class_t, (int, reg_class_t, reg_class_t),
  default_ira_change_pseudo_allocno_class)
 
+/* Return the cost of removing a low-pressure loop from the IRA region
+   tree.  A positive value keeps the loop as a region.  */
+DEFHOOK
+(ira_loop_region_flatten_cost,
+ "IRA removes a loop from its region tree when the register pressure in\n\
+the loop and its parent is low.  If this hook is defined, IRA calls it\n\
+before removing such a loop when more pseudos of some register class\n\
+live through a call in the loop than the class has call-saved registers\n\
+and the excess is covered by pseudos that live through the loop without\n\
+being referenced in it.  Spilling those around the loop lets the others\n\
+have call-saved registers.\n\
+\n\
+The hook returns the cost of removing the loop, that is of allocating\n\
+it together with its parent.  A positive result means keeping the loop\n\
+as an IRA region; otherwise IRA removes it.  The loop can still be\n\
+removed for other reasons, for example when there are more than\n\
+@option{--param ira-max-loops-num} loops.\n\
+\n\
+@var{call_freq} is the frequency of the calls in the loop that the\n\
+pseudos of such a class live through, summed over the pseudos live on\n\
+the entry and exit edges of the loop.  @var{border_freq} is the\n\
+frequency of those edges, summed over the pseudos live on them, and\n\
+@var{border_edges} is their number.  The calls and references in a\n\
+subloop that stays a region are not counted.  A target with many more\n\
+call-clobbered than call-saved registers can use the hook to keep loops\n\
+whose pseudos would otherwise be saved and restored around calls.\n\
+\n\
+IRA first calls the hook with @var{call_freq} 1 and the other arguments\n\
+0 and does not examine the loops of a function if that result is not\n\
+positive.",
+ int, (int call_freq, int border_freq, int border_edges),
+ NULL)
+
 /* Return true if we use LRA instead of reload.  */
 DEFHOOK
 (lra_p,
@@ -7739,4 +7846,3 @@ The default value is NULL.",
 
 /* Close the 'struct gcc_target' definition.  */
 HOOK_VECTOR_END (C90_EMPTY_HACK)
-

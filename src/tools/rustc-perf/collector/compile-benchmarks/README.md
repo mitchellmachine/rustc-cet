@@ -20,6 +20,8 @@ They mostly consist of real-world crates.
   `N` value from 1 to 1024.
 - **cargo-0.87.1**: The Rust package manager. A large program, and an important
   part of the Rust ecosystem.
+- **cargo-0.101.0**: The Rust package manager. A large program, and an important
+  part of the Rust ecosystem.
 - **clap_derive-4.5.32**: The proc macro sub-crate of a command line argument parser library that is used by many Rust programs.
 - **cranelift-codegen-0.119.0**: The largest crate from a code generator. Used by wasmtime. Stresses obligation processing.
 - **diesel-2.2:10**: A type-safe SQL query builder. Utilizes the type system to ensure a lot of invariants. Stresses anything related to resolving trait bounds, by having a lot of trait impls for a large number of different types.
@@ -77,7 +79,7 @@ compiler in interesting ways.
 - **deep-vector**: A test containing a single large vector of zeroes, which
   caused [poor performance](https://github.com/rust-lang/rust/issues/20936) in
   the past. Stresses macro expansion and type inference.
-- **derive**: A large number of simple structs with a `#[derive]` attribute for common built-in traits such as Copy and Debug.
+- **derive-stress**: A large number of types with a `#[derive]` attribute for common built-in traits such as Copy and Debug.
 - **deref-sidebar-stress**: A deep `Deref` chain where every target defines a
   method with the same name, which caused [quadratic sidebar
   generation](https://github.com/rust-lang/rust/issues/158174) in rustdoc.
@@ -88,8 +90,6 @@ compiler in interesting ways.
   `include_bytes!`. Its build script generates 30 MiB blobs that are then included into the program.
 - **issue-46449**: A small program that caused [poor
   performance](https://github.com/rust-lang/rust/issues/46449) in the past.
-- **issue-58319**: A small program that caused [poor
-  performance](https://github.com/rust-lang/rust/issues/58319) in the past.
 - **issue-88862**: A MCVE of a program that had a
   [severe performance regression](https://github.com/rust-lang/rust/issues/88862)
   when trying to normalize large opaque types with late-bound regions.
@@ -104,6 +104,17 @@ compiler in interesting ways.
   one involving
   [`exhaustive_patterns`](https://github.com/rust-lang/rust/pull/79394)) of
   `match` code that caused bad performance in the past.
+- **next-solver-stress**: Contains reduced cases for several next-solver
+  performance regressions: redundant fulfillment scans
+  ([rust-lang/rust#159933](https://github.com/rust-lang/rust/issues/159933)),
+  nested RPIT parser combinators
+  ([trait-system-refactor-initiative#254](https://github.com/rust-lang/trait-system-refactor-initiative/issues/254)),
+  an opaque-type candidate blowup
+  ([trait-system-refactor-initiative#267](https://github.com/rust-lang/trait-system-refactor-initiative/issues/267)),
+  a nested param-env projection blowup addressed by
+  ([rust-lang/rust#158643](https://github.com/rust-lang/rust/pull/158643)),
+  and deeply nested associated-type alias cycles
+  ([rust-lang/rust#158176](https://github.com/rust-lang/rust/issues/158176)).
 - **projection-caching**: A small program that causes extremely, deeply nested
   types which stress the trait system's projection cache. Removing that cache
   resulted in hours long compilations for some programs using futures,

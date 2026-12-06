@@ -28,7 +28,7 @@ class blas_modes<list<string> _modes> : BLASType<1, 0> {
   list<string> modes = _modes;
 }
 
-// cblas_layout must(!) allways be called layout, or the world will burn
+// cblas_layout must(!) always be called layout, or the world will burn
 def cblas_layout  : blas_modes<["CblasRowMajor","CblasColMajor"]>;
 def uplo          : blas_modes<["U","L","G"]> ;
 def cblas_uplo    : blas_modes<["CblasUpper","CblasLower"]> ;
@@ -69,9 +69,9 @@ def Add : Binop<"Add", ["intType", "intType"]>;
 def Mul : Binop<"Mul", ["intType", "intType"]>;
 def BFMul : Binop<"FMul", ["fpType", "fpType"]>;
 def BFDiv : Binop<"FDiv", ["fpType", "fpType"]>;
-def BFCmpOEQ : Binop<"FCmpOEQ", ["fpType", "fpType"]>;
-// Forward-mode result that is zero where the divisor is zero.
-def FDivOrZero : MagicInst;
+// Quotient that is zero where the divisor is zero; the divisor is evaluated
+// once.
+def BFDivOrZero : Binop<"FDivOrZero", ["fpType", "fpType"]>;
 def FSelect : Binop<"Select", ["Builder2.getInt1Ty()", "fpType", "fpType"]>;
 def ISelect : Binop<"Select", ["Builder2.getInt1Ty()", "intType", "intType"]>;
 
@@ -132,7 +132,7 @@ class input<string _name> {
   string name = _name;
 }
 
-// only applicable to triangular matricies, like a regular use of $A
+// only applicable to triangular matrices, like a regular use of $A
 // except that the non-set terms are assured to be set to 0
 class zero_cached<string _name> {
   string name = _name;
@@ -195,7 +195,7 @@ class DiagUpdateSPMV<string _tmp> {
 def scal : CallBlasPattern<(Op $n, $alpha, $x, $incx),
                   ["x"],[len, fp, vinc<["n"]>],
                   [
-                  // dot must preceed scal, because scal modifies (Shadow $x)
+                  // dot must precede scal, because scal modifies (Shadow $x)
                   (BlasCall<"dot"> $n, $x, (Shadow $x)),
                   (BlasCall<"scal"> $n, $alpha, (Shadow $x))
                   ],
@@ -238,6 +238,20 @@ def axpy : CallBlasPattern<(Op $n, $alpha, $x, $incx, $y, $incy),
                   (Seq<[], [], 1> (BlasCall<"axpy"> $n, $alpha, (Shadow $x), (Shadow $y)), (BlasCall<"axpy"> $n, (Shadow $alpha), $x, (Shadow $y)))
                   >;
 
+// y = alpha * x + beta * y
+// FWD: dy = beta * dy + dbeta * y + alpha * dx + dalpha * x
+def axpby : CallBlasPattern<
+                (Op $n, $alpha, $x, $incx, $beta, $y, $incy), ["y"],
+                [len, fp, vinc<["n"]>, fp, vinc<["n"]>],
+                [(BlasCall<"dot"> $n, (Shadow $y), $x),
+                 (BlasCall<"axpy"> $n, $alpha, (Shadow $y), (Shadow $x)),
+                 (BlasCall<"dot"> $n, (Shadow $y), input<"y">),
+                 (BlasCall<"scal"> $n, $beta, (Shadow $y))],
+                (Seq<[], [], 1> (BlasCall<"scal"> $n, $beta, (Shadow $y)),
+                    (BlasCall<"axpy"> $n, (Shadow $beta), $y, (Shadow $y)),
+                    (BlasCall<"axpy"> $n, $alpha, (Shadow $x), (Shadow $y)),
+                    (BlasCall<"axpy"> $n, (Shadow $alpha), $x, (Shadow $y)))>;
+
 // x * y
 def dot : CallBlasPattern<(Op $n, $x, $incx, $y, $incy),
                   [],[len, vinc<["n"]>, vinc<["n"]>],
@@ -253,9 +267,9 @@ def dot : CallBlasPattern<(Op $n, $x, $incx, $y, $incy),
 def nrm2 : CallBlasPattern<(Op $n, $x, $incx),
                   [],[len, vinc<["n"]>],
                   [
-                  (BlasCall<"axpy"> $n, (FSelect (BFCmpOEQ (BlasCall<"nrm2"> $n, $x), Constant<"0.0">), Constant<"0.0">, (BFDiv DiffeRet, (BlasCall<"nrm2"> $n, $x))), $x, (Shadow $x))
+                  (BlasCall<"axpy"> $n, (BFDivOrZero DiffeRet, (BlasCall<"nrm2"> $n, $x)), $x, (Shadow $x))
                   ],
-                  (FDivOrZero (BlasCall<"dot"> $n, $x, (Shadow $x)), (BlasCall<"nrm2"> $n, $x))
+                  (BFDivOrZero (BlasCall<"dot"> $n, $x, (Shadow $x)), (BlasCall<"nrm2"> $n, $x))
                   >;
 
 

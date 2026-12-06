@@ -300,6 +300,7 @@ struct riscv_tune_param
   const char *jump_align;
   const char *loop_align;
   bool prefer_agnostic;
+  unsigned short case_values_threshold = 0;
   unsigned short int_reassoc_width = 1;
   unsigned short fp_reassoc_width = 1;
   unsigned short vec_reassoc_width = 1;
@@ -328,6 +329,9 @@ bool riscv_vector_unaligned_access_p;
 
 /* Whether user explicitly passed -mstrict-align.  */
 bool riscv_user_wants_strict_align;
+
+/* Mask of the errata to work around, see RISCV_ERRATUM_P.  */
+unsigned HOST_WIDE_INT riscv_errata;
 
 /* Stack alignment to assume/maintain.  */
 unsigned riscv_stack_boundary;
@@ -395,18 +399,18 @@ const enum reg_class riscv_regno_to_class[FIRST_PSEUDO_REGISTER] = {
 static const common_vector_cost rvv_vls_vector_cost = {
   1, /* int_stmt_cost  */
   1, /* fp_stmt_cost  */
-  1, /* gather_load_cost  */
-  1, /* scatter_store_cost  */
+  2, /* gather_load_cost (per element)  */
+  2, /* scatter_store_cost (per element)  */
   1, /* segment_permute (2) */
-  1, /* segment_permute (3) */
-  1, /* segment_permute (4) */
-  1, /* segment_permute (5) */
-  1, /* segment_permute (6) */
-  1, /* segment_permute (7) */
-  1, /* segment_permute (8) */
+  3, /* segment_permute (3) */
+  4, /* segment_permute (4) */
+  9, /* segment_permute (5) */
+  10, /* segment_permute (6) */
+  11, /* segment_permute (7) */
+  11, /* segment_permute (8) */
   1, /* vec_to_scalar_cost  */
   1, /* scalar_to_vec_cost  */
-  1, /* permute_cost  */
+  {1, 4, 16, 64}, /* permute_cost.  */
   1, /* align_load_cost  */
   1, /* align_store_cost  */
   2, /* unalign_load_cost  */
@@ -428,18 +432,18 @@ static const scalable_vector_cost rvv_vla_vector_cost = {
   {
     1, /* int_stmt_cost  */
     1, /* fp_stmt_cost  */
-    1, /* gather_load_cost  */
-    1, /* scatter_store_cost  */
+    2, /* gather_load_cost (per element)  */
+    2, /* scatter_store_cost (per element)  */
     1, /* segment_permute (2) */
-    1, /* segment_permute (3) */
-    1, /* segment_permute (4) */
-    1, /* segment_permute (5) */
-    1, /* segment_permute (6) */
-    1, /* segment_permute (7) */
-    1, /* segment_permute (8) */
+    3, /* segment_permute (3) */
+    4, /* segment_permute (4) */
+    9, /* segment_permute (5) */
+    10, /* segment_permute (6) */
+    11, /* segment_permute (7) */
+    11, /* segment_permute (8) */
     1, /* vec_to_scalar_cost  */
     1, /* scalar_to_vec_cost  */
-    1, /* permute_cost  */
+    {1, 4, 16, 64}, /* permute_cost.  */
     1, /* align_load_cost  */
     1, /* align_store_cost  */
     2, /* unalign_load_cost  */
@@ -727,6 +731,7 @@ static const struct riscv_tune_param generic_ooo_tune_info = {
   NULL,						/* jump_align */
   NULL,						/* loop_align */
   true,						/* prefer-agnostic.  */
+  0,						/* case_values_threshold.  */
   2,						/* int_reassoc_width.  */
   2,						/* fp_reassoc_width.  */
   1,						/* vec_reassoc_width.  */
@@ -740,8 +745,8 @@ static const struct riscv_tune_param generic_ooo_tune_info = {
 static const common_vector_cost xt_c9501_vls_vector_cost = {
   3, /* int_stmt_cost  */
   4, /* fp_stmt_cost  */
-  99, /* gather_load_cost  */
-  32, /* scatter_store_cost  */
+  4, /* gather_load_cost (per element)  */
+  1, /* scatter_store_cost (per element)  */
   8, /* segment_permute (2) */
   9, /* segment_permute (3) */
   9, /* segment_permute (4) */
@@ -751,7 +756,7 @@ static const common_vector_cost xt_c9501_vls_vector_cost = {
   12, /* segment_permute (8) */
   2, /* vec_to_scalar_cost  */
   2, /* scalar_to_vec_cost  */
-  4, /* permute_cost  */
+  {4, 16, 64, 256}, /* permute_cost.  */
   6, /* align_load_cost  */
   1, /* align_store_cost  */
   8, /* unalign_load_cost  */
@@ -800,12 +805,22 @@ static const struct riscv_tune_param xt_c9501_tune_info = {
   false,					/* overlap_op_by_pieces */
   true,						/* use_zero_stride_load */
   false,					/* speculative_sched_vsetvl */
-  RISCV_FUSE_NOTHING,				/* fusible_ops */
+  RISCV_FUSE_LUI_ADDI | RISCV_FUSE_AUIPC_ADDI
+  | RISCV_FUSE_SUB_SEQZ
+  | RISCV_FUSE_ADD_ANDI
+  | RISCV_FUSE_LDINDEXED | RISCV_FUSE_ADD_ST
+  | RISCV_FUSE_ANDI_ADD | RISCV_FUSE_LOGIC_LOGIC
+  | RISCV_FUSE_SLLI_SRLI | RISCV_FUSE_SRLI_ADD
+  | RISCV_FUSE_LDPREINCREMENT | RISCV_FUSE_PREINDEX_ST
+  | RISCV_FUSE_POSTINDEX_LD | RISCV_FUSE_POSTINDEX_ST
+  | RISCV_FUSE_LDST_PAIR_INC
+  | RISCV_FUSE_LDST_PAIR_DEC,			/* fusible_ops */
   &xt_c9501_vector_cost,			/* vector cost */
   "32",						/* function_align */
   "8",						/* jump_align */
   "16",						/* loop_align */
   true,						/* prefer-agnostic.  */
+  11,						/* case_values_threshold.  */
   3,						/* int_reassoc_width.  */
   2,						/* fp_reassoc_width.  */
   1,						/* vec_reassoc_width.  */
@@ -887,6 +902,31 @@ static const struct riscv_tune_param mips_p8700_tune_info = {
   NULL,         /* jump_align */
   NULL,		/* loop_align.  */
   true,		/* prefer-agnostic.  */
+};
+
+/* Costs to use when optimizing for MIPS i8500.  */
+static const struct riscv_tune_param mips_i8500_tune_info = {
+  {COSTS_N_INSNS (4), COSTS_N_INSNS (4)},     /* fp_add.  */
+  {COSTS_N_INSNS (5), COSTS_N_INSNS (5)},     /* fp_mul.  */
+  {COSTS_N_INSNS (32), COSTS_N_INSNS (32)},   /* fp_div.  */
+  {COSTS_N_INSNS (5), COSTS_N_INSNS (5)},     /* int_mul.  */
+  {COSTS_N_INSNS (22), COSTS_N_INSNS (22)},   /* int_div.  */
+  3,      /* issue_rate.  */
+  6,      /* branch_cost.  */
+  4,      /* memory_cost.  */
+  8,      /* fmv_cost.  */
+  true,     /* slow_unaligned_access.  */
+  false,    /* vector_unaligned_access.  */
+  false,    /* use_divmod_expansion.  */
+  false,    /* overlap_op_by_pieces.  */
+  true,     /* use_zero_stride_load.  */
+  false,    /* speculative_sched_vsetvl.  */
+  RISCV_FUSE_NOTHING,   /* fusible_ops.  */
+  NULL,     /* vector cost.  */
+  NULL,     /* function_align.  */
+  NULL,     /* jump_align.  */
+  NULL,     /* loop_align.  */
+  true,     /* prefer-agnostic.  */
 };
 
 /* Costs to use when optimizing for Andes 25 series.  */
@@ -985,6 +1025,7 @@ static const struct riscv_tune_param spacemit_x100_tune_info = {
   NULL,						/* jump_align */
   NULL,						/* loop_align */
   true,						/* prefer-agnostic.  */
+  11,						/* case_values_threshold.  */
 };
 
 /* Costs to use when optimizing for Andes 23 series.  */
@@ -1343,6 +1384,72 @@ riscv_parse_tune (const char *tune_string, bool null_p)
 
   error ("unknown cpu %qs for %<-mtune%>", tune_string);
   return riscv_tune_info_table;
+}
+
+/* Return the mask of errata of the processor named by -mcpu=CPU_STRING.
+   CPU_STRING may be NULL.  */
+
+static unsigned HOST_WIDE_INT
+riscv_cpu_errata (const char *cpu_string)
+{
+  const riscv_cpu_info *cpu = cpu_string ? riscv_find_cpu (cpu_string) : NULL;
+  if (!cpu)
+    return 0;
+
+  unsigned HOST_WIDE_INT errata = 0;
+#define RISCV_CORE_ERRATUM(CORE_NAME, ERRATUM)		\
+  if (strcmp (cpu->name, CORE_NAME) == 0)		\
+    errata |= RISCV_ERRATUM_MASK (ERRATUM);
+#include "riscv-cores.def"
+  return errata;
+}
+
+/* Return the mask of errata given by --with-errata.  */
+
+static unsigned HOST_WIDE_INT
+riscv_default_errata (void)
+{
+  unsigned HOST_WIDE_INT errata = 0;
+#ifdef TARGET_DEFAULT_ERRATA
+  /* config.gcc has checked the names.  */
+  const char *p = TARGET_DEFAULT_ERRATA;
+  while (*p)
+    {
+      const char *end = strchr (p, ',');
+      size_t len = end ? (size_t) (end - p) : strlen (p);
+#define RISCV_ERRATUM(ID, NAME, VAR)				\
+      if ((len == 3 && strncmp (p, "all", 3) == 0)		\
+	  || (len == strlen (NAME) && strncmp (p, NAME, len) == 0))	\
+	errata |= RISCV_ERRATUM_MASK (ID);
+#define RISCV_ERRATUM_ALIAS(ALIAS, ID)				\
+      if (len == strlen (ALIAS) && strncmp (p, ALIAS, len) == 0)	\
+	errata |= RISCV_ERRATUM_MASK (ID);
+#include "riscv-errata.def"
+      p += len;
+      if (*p == ',')
+	p++;
+    }
+#endif
+  return errata;
+}
+
+/* Return the mask of errata to work around for OPTS, which is a
+   gcc_options or a cl_target_option.  An explicit -m[no-]fix-NAME wins,
+   otherwise use the errata of -mcpu and of --with-errata.  */
+
+template <typename T>
+static unsigned HOST_WIDE_INT
+riscv_resolve_errata (const T *opts)
+{
+  unsigned HOST_WIDE_INT errata
+    = riscv_cpu_errata (opts->x_riscv_cpu_string) | riscv_default_errata ();
+#define RISCV_ERRATUM(ID, NAME, VAR)		\
+  if (opts->x_##VAR == 0)			\
+    errata &= ~RISCV_ERRATUM_MASK (ID);		\
+  else if (opts->x_##VAR == 1)			\
+    errata |= RISCV_ERRATUM_MASK (ID);
+#include "riscv-errata.def"
+  return errata;
 }
 
 /* Helper function for riscv_build_integer; arguments are as for
@@ -2430,6 +2537,16 @@ riscv_cannot_force_const_mem (machine_mode mode ATTRIBUTE_UNUSED, rtx x)
   return false;
 }
 
+/* Implement TARGET_CASE_VALUES_THRESHOLD.  */
+
+static unsigned int
+riscv_case_values_threshold (void)
+{
+  if (!optimize_size && tune_param->case_values_threshold)
+    return tune_param->case_values_threshold;
+  return default_case_values_threshold ();
+}
+
 /* Return true if register REGNO is a valid base register for mode MODE.
    STRICT_P is true if REG_OK_STRICT is in effect.  */
 
@@ -3149,7 +3266,7 @@ riscv_load_store_insns (rtx mem, rtx_insn *insn)
    how to force Pmode objects into the constant pool even when the
    constant pool address is not itself legitimate.  */
 
-rtx
+rtx_insn *
 riscv_emit_move (rtx dest, rtx src)
 {
   return (can_create_pseudo_p ()
@@ -3384,6 +3501,20 @@ riscv_add_offset (rtx temp, rtx reg, HOST_WIDE_INT offset)
 {
   if (!SMALL_OPERAND (offset))
     {
+      /* Re-use synthesize_add to try and emit efficient code here.  */
+      if ((temp || can_create_pseudo_p ())
+	  && reg != frame_pointer_rtx
+	  && reg != hard_frame_pointer_rtx
+	  && reg != virtual_stack_vars_rtx)
+	{
+	  rtx operands[3];
+	  operands[0] = temp ? temp : gen_reg_rtx (word_mode);
+	  operands[1] = reg;
+	  operands[2] = GEN_INT (offset);
+	  if (synthesize_add (operands))
+	    return operands[0];
+	}
+
       rtx high;
 
       /* Leave OFFSET as a 16-bit offset and put the excess in HIGH.
@@ -3705,7 +3836,7 @@ riscv_move_integer (rtx temp, rtx dest, HOST_WIDE_INT value)
 		  rtx t2 = codes[i].code == VEC_MERGE ? old_value : x;
 		  gcc_assert (t2);
 		  t2 = gen_lowpart (SImode, t2);
-		  emit_insn (gen_riscv_xpack_di_si_2 (t, x, GEN_INT (32), t2));
+		  emit_insn (gen_riscv_xpack_plus_di_si_2 (t, x, GEN_INT (32), t2));
 		  x = t;
 		}
 	    }
@@ -3981,7 +4112,6 @@ riscv_legitimize_poly_move (machine_mode mode, rtx dest, rtx tmp, rtx src)
   HOST_WIDE_INT offset = value.coeffs[0];
   HOST_WIDE_INT factor = value.coeffs[1];
   int vlenb = BYTES_PER_RISCV_VECTOR.coeffs[1];
-  int div_factor = 0;
   /* Calculate (const_poly_int:MODE [m, n]) using scalar instructions.
      For any (const_poly_int:MODE [m, n]), the calculation formula is as
      follows.
@@ -4009,28 +4139,19 @@ riscv_legitimize_poly_move (machine_mode mode, rtx dest, rtx tmp, rtx src)
       riscv_emit_move (dest, GEN_INT (value.to_constant ()));
       return;
     }
-  else
-    {
-      int max_power = exact_log2 (MAX_POLY_VARIANT);
-      for (int i = 0; i <= max_power; i++)
-	{
-	  int possible_div_factor = 1 << i;
-	  if (factor % (vlenb / possible_div_factor) == 0)
-	    {
-	      div_factor = possible_div_factor;
-	      break;
-	    }
-	}
-      gcc_assert (div_factor != 0);
-    }
 
-  if (div_factor != 1)
-    riscv_expand_op (LSHIFTRT, mode, tmp, tmp,
-		     gen_int_mode (exact_log2 (div_factor), QImode));
+  /* Determine how far we need to shift VLENB until FACTOR is an
+     integer multiple of it.  As VLENB is a power of two, this works.  */
+  int shift = ctz_hwi (vlenb) - ctz_hwi (factor);
+  if (shift <= 0)
+    shift = 0;
+
+  if (shift)
+    riscv_expand_op (LSHIFTRT, mode, tmp, tmp, gen_int_mode (shift, QImode));
 
   bool opt_seq
     = riscv_expand_mult_with_const_int (mode, dest, tmp,
-					factor / (vlenb / div_factor));
+					factor / (vlenb >> shift));
 
   /* Potentially try to optimize the sequence we've generated so far.
      Essentially when OPT_SEQ is true, we should have a simple reg->reg
@@ -4495,7 +4616,12 @@ riscv_extend_cost (rtx op, bool unsigned_p)
   if (TARGET_ZBA && TARGET_64BIT && unsigned_p && GET_MODE (op) == SImode)
     return COSTS_N_INSNS (1);
 
-  /* ZBB provide zext.h, sext.b and sext.h.  */
+  /* Zbkb provides zext.h through pack or packw with rs2 = x0.  */
+  if (TARGET_ZBKB && !TARGET_XTHEADMEMIDX && unsigned_p
+      && GET_MODE (op) == HImode)
+    return COSTS_N_INSNS (1);
+
+  /* Zbb provides zext.h, sext.b and sext.h.  */
   if (TARGET_ZBB)
     {
       if (!unsigned_p && GET_MODE (op) == QImode)
@@ -4511,6 +4637,46 @@ riscv_extend_cost (rtx op, bool unsigned_p)
 
   /* We need to use a shift left and a shift right.  */
   return COSTS_N_INSNS (2);
+}
+
+/* Return true if X can be implemented with a single pack or packh.
+   Both combine disjoint fields, so IOR, XOR and PLUS are equivalent.  */
+
+static bool
+riscv_pack_expr_p (rtx x, machine_mode mode)
+{
+  if (!TARGET_ZBKB || mode != word_mode || GET_MODE (x) != mode
+      || (GET_CODE (x) != IOR && GET_CODE (x) != XOR
+	  && GET_CODE (x) != PLUS))
+    return false;
+
+  rtx high = XEXP (x, 0);
+  rtx low = XEXP (x, 1);
+  if (GET_MODE (high) != mode || GET_CODE (low) != ZERO_EXTEND
+      || GET_MODE (low) != mode)
+    return false;
+
+  low = XEXP (low, 0);
+  machine_mode low_mode = GET_MODE (low);
+  if (!register_operand (low, low_mode))
+    return false;
+
+  int shift = BITS_PER_WORD / 2;
+  if (low_mode == QImode)
+    {
+      if (GET_CODE (high) != AND || !CONST_INT_P (XEXP (high, 1))
+	  || INTVAL (XEXP (high, 1)) != 0xff00)
+	return false;
+      high = XEXP (high, 0);
+      shift = 8;
+    }
+  else if (low_mode != (TARGET_64BIT ? SImode : HImode))
+    return false;
+
+  return GET_CODE (high) == ASHIFT && GET_MODE (high) == mode
+	 && register_operand (XEXP (high, 0), mode)
+	 && CONST_INT_P (XEXP (high, 1))
+	 && INTVAL (XEXP (high, 1)) == shift;
 }
 
 /* Implement TARGET_RTX_COSTS.  */
@@ -4679,7 +4845,7 @@ riscv_rtx_costs (rtx x, machine_mode mode, int outer_code, int opno ATTRIBUTE_UN
 	  *total = COSTS_N_INSNS (1);
 	  return true;
 	}
-      else if (TARGET_ZICOND_LIKE
+      else if (TARGET_ZICOND
 	       && outer_code == SET
 	       && ((GET_CODE (XEXP (x, 1)) == REG
 		    && XEXP (x, 2) == CONST0_RTX (GET_MODE (XEXP (x, 1))))
@@ -4716,6 +4882,23 @@ riscv_rtx_costs (rtx x, machine_mode mode, int outer_code, int opno ATTRIBUTE_UN
       return false;
 
     case AND:
+      /* The masked byte shift can be implemented with packh and a zero
+	 first operand.  Cost it as one instruction so that combine can
+	 use it as a bridge to the two-register packh pattern, even when
+	 Zbb makes the separate zero extension inexpensive.  */
+      if (TARGET_ZBKB
+	  && mode == word_mode
+	  && GET_CODE (XEXP (x, 0)) == ASHIFT
+	  && register_operand (XEXP (XEXP (x, 0), 0), mode)
+	  && CONST_INT_P (XEXP (XEXP (x, 0), 1))
+	  && INTVAL (XEXP (XEXP (x, 0), 1)) == 8
+	  && CONST_INT_P (XEXP (x, 1))
+	  && INTVAL (XEXP (x, 1)) == 0xff00)
+	{
+	  *total = COSTS_N_INSNS (1);
+	  return true;
+	}
+
       /* Andes bfo patterns.  */
       if (TARGET_XANDESPERF && GET_CODE (XEXP (x, 0)) == ASHIFT)
 	{
@@ -4759,28 +4942,14 @@ riscv_rtx_costs (rtx x, machine_mode mode, int outer_code, int opno ATTRIBUTE_UN
       gcc_fallthrough ();
     case IOR:
     case XOR:
-      /* packh for zbkb.  Alternate forms haven't shown up as a
-	 costing problem.  Obviously we can add the additional
-	 variants if needed.  */
-      if (TARGET_ZBKB
-	  && GET_CODE (x) == IOR
-	  && GET_CODE (XEXP (x, 0)) == AND
-	  && GET_CODE (XEXP (XEXP (x, 0), 0)) == ASHIFT
-	  && register_operand (XEXP (XEXP (XEXP (x, 0), 0), 0), word_mode)
-	  && CONST_INT_P (XEXP (XEXP (XEXP (x, 0), 0), 1))
-	  && INTVAL (XEXP (XEXP (XEXP (x, 0), 0), 1)) == 8
-	  && CONST_INT_P (XEXP (XEXP (x, 0), 1))
-	  && INTVAL (XEXP (XEXP (x, 0), 1)) == 0xff00
-	  && GET_CODE (XEXP (x, 1)) == ZERO_EXTEND
-	  && GET_MODE (XEXP (x, 1)) == word_mode
-	  && GET_MODE (XEXP (XEXP (x, 1), 0)) == QImode)
+      if (riscv_pack_expr_p (x, mode))
 	{
 	  *total = COSTS_N_INSNS (1);
 	  return true;
 	}
 
-      /* orn, andn and xorn pattern for zbb.  */
-      if (TARGET_ZBB
+      /* orn, andn and xnor patterns for Zbb or Zbkb.  */
+      if ((TARGET_ZBB || TARGET_ZBKB)
 	  && GET_CODE (XEXP (x, 0)) == NOT)
 	{
 	  *total = riscv_binary_cost (x, 1, 2);
@@ -5056,6 +5225,13 @@ riscv_rtx_costs (rtx x, machine_mode mode, int outer_code, int opno ATTRIBUTE_UN
 	  *total = COSTS_N_INSNS (3);
 	  return true;
 	}
+
+      if (riscv_pack_expr_p (x, mode))
+	{
+	  *total = COSTS_N_INSNS (1);
+	  return true;
+	}
+
 
       if (float_mode_p)
 	*total = tune_param->fp_add[mode == DFmode];
@@ -5953,6 +6129,57 @@ riscv_canonicalize_int_order_test (enum rtx_code *code, rtx *cmp1,
   return false;
 }
 
+/* Return true if the integer comparison (CODE X CMP1) can be computed into
+   a register by a single scc instruction.  Otherwise return false.  */
+
+static bool
+riscv_single_scc_p (enum rtx_code code, rtx cmp1)
+{
+  switch (code)
+    {
+    case EQ:
+    case NE:
+      return cmp1 == const0_rtx;
+
+    case GT:
+    case GTU:
+    case GE:
+    case GEU:
+    case LT:
+    case LTU:
+    case LE:
+    case LEU:
+      return riscv_int_order_operand_ok_p (code, cmp1);
+
+    default:
+      return false;
+    }
+}
+
+/* CMP is an integer comparison selecting between THEN_RTX and ELSE_RTX,
+   both of which are CONST_INT nodes.  Require one arm to be 0, the other
+   to be 3, 5 or 9.  Return the code to implement the comparion or
+   UNKNOWN if it can't be implemented as a single comparison.  */
+
+enum rtx_code
+riscv_flag_select_code (rtx cmp, rtx then_rtx, rtx else_rtx)
+{
+  /* Make the 0 arm the false one, reversing the comparison to match.  */
+  enum rtx_code code = GET_CODE (cmp);
+  if (then_rtx == const0_rtx)
+    {
+      code = reverse_condition (code);
+      std::swap (then_rtx, else_rtx);
+    }
+
+  if (else_rtx != const0_rtx
+      || (INTVAL (then_rtx) != 3 && INTVAL (then_rtx) != 5
+	  && INTVAL (then_rtx) != 9))
+    return UNKNOWN;
+
+  return riscv_single_scc_p (code, XEXP (cmp, 1)) ? code : UNKNOWN;
+}
+
 /* Compare CMP0 and CMP1 using ordering test CODE and store the result
    in TARGET.  CMP0 and TARGET are register_operands.  If INVERT_PTR
    is nonnull, it's OK to set TARGET to the inverse of the result and
@@ -6425,7 +6652,7 @@ riscv_expand_conditional_move (rtx dest, rtx op, rtx cons, rtx alt)
     }
 
 
-  if (((TARGET_ZICOND_LIKE
+  if (((TARGET_ZICOND
 	|| (arith_operand (cons, dst_mode) && arith_operand (alt, dst_mode)))
        && GET_MODE_CLASS (dst_mode) == MODE_INT
        && GET_MODE_CLASS (cond_mode) == MODE_INT)
@@ -6438,7 +6665,7 @@ riscv_expand_conditional_move (rtx dest, rtx op, rtx cons, rtx alt)
 	 for the output of the SCC instruction, to match the mode of the NEG
 	 operation below.  The output of SCC is 0 or 1 boolean, so it is
 	 valid for input in any scalar integer mode.  */
-      rtx tmp = gen_reg_rtx ((TARGET_ZICOND_LIKE || TARGET_COND_MOV)
+      rtx tmp = gen_reg_rtx ((TARGET_ZICOND || TARGET_COND_MOV)
 			     ? word_mode : dst_mode);
       bool invert = false;
 
@@ -6511,13 +6738,13 @@ riscv_expand_conditional_move (rtx dest, rtx op, rtx cons, rtx alt)
 	  op0 = XEXP (op, 0);
 	  op1 = XEXP (op, 1);
 	}
-      else if (!TARGET_ZICOND_LIKE && !TARGET_COND_MOV)
+      else if (!TARGET_ZICOND && !TARGET_COND_MOV)
 	riscv_expand_int_scc (tmp, code, op0, op1, &invert);
 
       if (TARGET_COND_MOV)
 	return riscv_target_conditional_move (dest, op0, op1, code, cons, alt);
 
-      else if (!TARGET_ZICOND_LIKE)
+      else if (!TARGET_ZICOND)
 	{
 	  if (invert)
 	    std::swap (cons, alt);
@@ -7142,6 +7369,54 @@ riscv_pass_fpr_pair (machine_mode mode, unsigned regno1,
 				   GEN_INT (offset2))));
 }
 
+/* Return true if MODE and TYPE describe a value that is exactly 2 * XLEN
+   bits wide and uses significance-based scalar ordering.  Floating-point
+   reals, aggregates and complex values follow memory-layout ordering.  */
+
+static bool
+riscv_2xlen_significance_scalar_p (machine_mode mode, const_tree type)
+{
+  if (!known_eq (GET_MODE_SIZE (mode), 2 * UNITS_PER_WORD)
+      || COMPLEX_MODE_P (mode)
+      || VECTOR_MODE_P (mode)
+      || mode == BLKmode)
+    return false;
+
+  if (!type)
+    return SCALAR_INT_MODE_P (mode);
+
+  if (AGGREGATE_TYPE_P (type)
+      || TREE_CODE (type) == COMPLEX_TYPE
+      || VECTOR_TYPE_P (type))
+    return false;
+
+  return (INTEGRAL_TYPE_P (type)
+	  || FIXED_POINT_TYPE_P (type)
+	  || POINTER_TYPE_P (type));
+}
+
+/* Pass or return a 2 * XLEN scalar in REGNO and REGNO + 1 using
+   significance-based ordering.  On big-endian targets this differs from
+   memory-layout ordering: the lower-numbered register holds the low-order
+   XLEN bits.  */
+
+static rtx
+riscv_pass_2xlen_scalar_gpr_pair (machine_mode mode, unsigned regno)
+{
+  HOST_WIDE_INT low_offset = BYTES_BIG_ENDIAN ? UNITS_PER_WORD : 0;
+  HOST_WIDE_INT high_offset = BYTES_BIG_ENDIAN ? 0 : UNITS_PER_WORD;
+
+  return gen_rtx_PARALLEL
+    (mode,
+     gen_rtvec (2,
+		gen_rtx_EXPR_LIST (VOIDmode,
+				   gen_rtx_REG (word_mode, regno),
+				   GEN_INT (low_offset)),
+		gen_rtx_EXPR_LIST (VOIDmode,
+				   gen_rtx_REG (word_mode, regno + 1),
+				   GEN_INT (high_offset))));
+}
+
 /* Return true if VLS mode MODE fits in general purpose registers per the
    psABI.  The psABI allows aggregates up to 2 * XLEN bits to be passed in
    GPRs.  */
@@ -7657,6 +7932,13 @@ riscv_get_arg_info (struct riscv_arg_info *info, const CUMULATIVE_ARGS *cum,
 	= MIN (num_words, MAX_ARGS_IN_REGISTERS - info->gpr_offset);
       info->stack_p = (num_words - info->num_gprs) != 0;
 
+      if (BYTES_BIG_ENDIAN
+	  && named
+	  && info->num_gprs == 2
+	  && riscv_2xlen_significance_scalar_p (mode, type))
+	return riscv_pass_2xlen_scalar_gpr_pair (mode,
+						 gpr_base + info->gpr_offset);
+
       if (info->num_gprs || return_p)
 	return gen_rtx_REG (mode, gpr_base + info->gpr_offset);
     }
@@ -7921,7 +8203,7 @@ riscv_vector_element_bitsize (const_tree type)
 
   if (strstr (name, "bool") != NULL)
     return 1;
-  else if (strstr (name, "int8") != NULL)
+  else if (strstr (name, "int8") != NULL || strstr (name, "float8") != NULL)
     return 8;
   else if (strstr (name, "int16") != NULL || strstr (name, "float16") != NULL)
     return 16;
@@ -8131,17 +8413,29 @@ riscv_get_vls_cc_attr (const_tree args, bool check_only = false)
 	abi_vlen = TREE_INT_CST_LOW (vlen_arg);
     }
 
-  if (!riscv_valid_abi_vlen_vls_cc_p (abi_vlen) && !check_only)
+  if (!riscv_valid_abi_vlen_vls_cc_p (abi_vlen))
     {
-      error_at (input_location,
-		"unsupported %<ABI_VLEN%> value %d for %qs attribute; "
-		"%<ABI_VLEN%> must be in the range [32, 16384] and must be "
-		"a power of 2",
-		abi_vlen, "riscv_vls_cc");
+      if (!check_only)
+	error_at (input_location,
+		  "unsupported %<ABI_VLEN%> value %d for %qs attribute; "
+		  "%<ABI_VLEN%> must be in the range [32, 16384] and must be "
+		  "a power of 2",
+		  abi_vlen, "riscv_vls_cc");
       return RISCV_CC_UNKNOWN;
     }
 
   return riscv_get_riscv_cc_by_abi_vlen (abi_vlen);
+}
+
+/* Return the vls_cc attribute in ATTRS, either spelling, or NULL_TREE.  */
+
+static tree
+riscv_lookup_vls_cc_attribute (tree attrs)
+{
+  tree attr = lookup_attribute ("vls_cc", attrs);
+  if (!attr)
+    attr = lookup_attribute ("riscv_vls_cc", attrs);
+  return attr;
 }
 
 /* Return true if FUNC is a riscv_vector_cc function.
@@ -8150,11 +8444,9 @@ riscv_get_vls_cc_attr (const_tree args, bool check_only = false)
 static riscv_cc
 riscv_vls_cc_function_abi (const_tree fntype, bool check_only)
 {
-  tree attr = TYPE_ATTRIBUTES (fntype);
-  bool vls_cc_p = lookup_attribute ("vls_cc", attr) != NULL_TREE
-		  || lookup_attribute ("riscv_vls_cc", attr) != NULL_TREE;
+  tree attr = riscv_lookup_vls_cc_attribute (TYPE_ATTRIBUTES (fntype));
 
-  if (!vls_cc_p)
+  if (!attr)
     return RISCV_CC_UNKNOWN;
 
   if (!TARGET_VECTOR && !check_only)
@@ -8163,7 +8455,80 @@ riscv_vls_cc_function_abi (const_tree fntype, bool check_only)
 	      "riscv_vls_cc");
 
   tree args = TREE_VALUE (attr);
-  return riscv_get_vls_cc_attr (args);
+  return riscv_get_vls_cc_attr (args, check_only);
+}
+
+/* Return true if ATTRS already carries the ABI tag TAG.  */
+
+static bool
+riscv_abi_tag_present_p (tree attrs, const char *tag)
+{
+  for (tree a = lookup_attribute ("abi_tag", attrs); a;
+       a = lookup_attribute ("abi_tag", TREE_CHAIN (a)))
+    for (tree v = TREE_VALUE (a); v; v = TREE_CHAIN (v))
+      {
+	tree s = TREE_VALUE (v);
+	if (s && TREE_CODE (s) == STRING_CST
+	    && strcmp (TREE_STRING_POINTER (s), tag) == 0)
+	  return true;
+      }
+  return false;
+}
+
+/* Implement TARGET_INSERT_ATTRIBUTES.  The psABI tags a function using the
+   fixed-length vector calling convention with riscv_vls_cc_<ABI_VLEN>.  The
+   hook runs from decl_attributes before ATTRIBUTES is applied, so the
+   convention is looked for there as well as on the type and on the decl.  */
+
+static void
+riscv_insert_attributes (tree node, tree *attributes)
+{
+  if (!lang_GNU_CXX () || TREE_CODE (node) != FUNCTION_DECL)
+    return;
+
+  tree attr = riscv_lookup_vls_cc_attribute (*attributes);
+  if (!attr && TREE_TYPE (node))
+    attr = riscv_lookup_vls_cc_attribute (TYPE_ATTRIBUTES (TREE_TYPE (node)));
+  if (!attr)
+    attr = riscv_lookup_vls_cc_attribute (DECL_ATTRIBUTES (node));
+  if (!attr)
+    return;
+
+  riscv_cc cc = riscv_get_vls_cc_attr (TREE_VALUE (attr),
+				       /* check_only */ true);
+  if (!riscv_vls_cc_p (cc))
+    return;
+
+  char tag[sizeof ("riscv_vls_cc_") + 3 * sizeof (unsigned int)];
+  int len = snprintf (tag, sizeof (tag), "riscv_vls_cc_%u",
+		      riscv_get_cc_abi_vlen (cc));
+
+  if (riscv_abi_tag_present_p (*attributes, tag)
+      || riscv_abi_tag_present_p (DECL_ATTRIBUTES (node), tag))
+    return;
+
+  tree str = build_string (len + 1, tag);
+  /* check_abi_tag_args insists on a real narrow string literal type.  */
+  TREE_TYPE (str) = build_array_type (char_type_node,
+				      build_index_type (size_int (len)));
+
+  tree existing = lookup_attribute ("abi_tag", *attributes);
+  if (existing)
+    {
+      /* The list may be shared with other decls, so copy before touching it.  */
+      tree copy = copy_list (*attributes);
+      tree slot = lookup_attribute ("abi_tag", copy);
+      TREE_VALUE (slot) = chainon (copy_list (TREE_VALUE (slot)),
+				   build_tree_list (NULL_TREE, str));
+      *attributes = copy;
+    }
+  else
+    /* Attach it directly instead of through ATTRIBUTES: decl_attributes would
+       run handle_abi_tag_attribute, which rejects an extern "C" declaration,
+       and riscv_vls_cc on one is valid today.  */
+    DECL_ATTRIBUTES (node) = tree_cons (get_identifier ("abi_tag"),
+					build_tree_list (NULL_TREE, str),
+					DECL_ATTRIBUTES (node));
 }
 
 /* Implementation of TARGET_FNTYPE_ABI, but one extra parameter `check_only`
@@ -9160,13 +9525,9 @@ riscv_elf_select_rtx_section (machine_mode mode, rtx x,
 static void
 riscv_set_frame_expr (rtx frame_pattern)
 {
-  rtx insn;
-
-  insn = get_last_insn ();
+  rtx_insn *insn = get_last_insn ();
   RTX_FRAME_RELATED_P (insn) = 1;
-  REG_NOTES (insn) = alloc_EXPR_LIST (REG_FRAME_RELATED_EXPR,
-				      frame_pattern,
-				      REG_NOTES (insn));
+  add_reg_note (insn, REG_FRAME_RELATED_EXPR, frame_pattern);
 }
 
 /* Return a frame-related rtx that stores REG at MEM.
@@ -9650,6 +10011,9 @@ riscv_can_inline_p (tree caller, tree callee)
       != callee_opts->x_rvv_vector_strict_align)
     return false;
 
+  if (riscv_resolve_errata (caller_opts) != riscv_resolve_errata (callee_opts))
+    return false;
+
   if (riscv_zilsd_required_align (caller_opts)
       != riscv_zilsd_required_align (callee_opts))
     return false;
@@ -9747,7 +10111,7 @@ riscv_save_reg (rtx reg, rtx mem)
 static void
 riscv_restore_reg (rtx reg, rtx mem)
 {
-  rtx insn = riscv_emit_move (reg, mem);
+  rtx_insn *insn = riscv_emit_move (reg, mem);
   rtx dwarf = NULL_RTX;
   dwarf = alloc_reg_note (REG_CFA_RESTORE, reg, dwarf);
 
@@ -9962,7 +10326,7 @@ riscv_for_each_saved_v_reg (poly_int64 &remaining_size,
       else
 	{
 	  vlen = RISCV_PROLOGUE_TEMP (Pmode);
-	  rtx insn
+	  rtx_insn *insn
 	    = emit_move_insn (vlen, gen_int_mode (UNITS_PER_V_REG, Pmode));
 	  RTX_FRAME_RELATED_P (insn) = 1;
 	}
@@ -9981,7 +10345,7 @@ riscv_for_each_saved_v_reg (poly_int64 &remaining_size,
 	    bool handle_reg = !cfun->machine->reg_is_wrapped_separately[regno];
 	    if (handle_reg)
 	      {
-		rtx insn = NULL_RTX;
+		rtx_insn *insn = nullptr;
 		if (CONST_INT_P (vlen))
 		  {
 		    gcc_assert (SMALL_OPERAND (-INTVAL (vlen)));
@@ -10010,7 +10374,7 @@ riscv_for_each_saved_v_reg (poly_int64 &remaining_size,
 	    if (handle_reg)
 	      {
 		riscv_save_restore_reg (m1_mode, regno, 0, fn);
-		rtx insn = emit_insn (
+		rtx_insn *insn = emit_insn (
 		  gen_add3_insn (stack_pointer_rtx, stack_pointer_rtx, vlen));
 		gcc_assert (insn != NULL_RTX);
 		RTX_FRAME_RELATED_P (insn) = 1;
@@ -10210,7 +10574,7 @@ riscv_allocate_and_probe_stack_loop (rtx tmp, enum rtx_code code,
   tmp = riscv_force_temporary (tmp, gen_int_mode (offset, Pmode));
 
   /* Loop.  */
-  rtx label = gen_label_rtx ();
+  rtx_code_label *label = gen_label_rtx ();
   emit_label (label);
 
   /* Allocate and probe stack.  */
@@ -10237,7 +10601,8 @@ riscv_v_adjust_scalable_frame (rtx target, poly_int64 offset, bool epilogue)
 {
   rtx tmp = RISCV_PROLOGUE_TEMP (Pmode);
   rtx adjust_size = RISCV_PROLOGUE_TEMP2 (Pmode);
-  rtx insn, dwarf, adjust_frame_rtx;
+  rtx dwarf, adjust_frame_rtx;
+  rtx_insn *insn;
 
   riscv_legitimize_poly_move (Pmode, adjust_size, tmp,
 			      gen_int_mode (offset, Pmode));
@@ -10298,12 +10663,13 @@ riscv_v_adjust_scalable_frame (rtx target, poly_int64 offset, bool epilogue)
       return;
     }
 
+  rtx pat;
   if (epilogue)
-    insn = gen_add3_insn (target, target, adjust_size);
+    pat = gen_add3_insn (target, target, adjust_size);
   else
-    insn = gen_sub3_insn (target, target, adjust_size);
+    pat = gen_sub3_insn (target, target, adjust_size);
 
-  insn = emit_insn (insn);
+  insn = emit_insn (pat);
 
   RTX_FRAME_RELATED_P (insn) = 1;
 
@@ -10447,7 +10813,8 @@ riscv_allocate_and_probe_stack_space (rtx temp1, HOST_WIDE_INT size)
       /* Compute the ending address.  */
       rtx temp2 = gen_rtx_REG (Pmode, RISCV_PROLOGUE_TEMP2_REGNUM);
       temp2 = riscv_force_temporary (temp2, gen_int_mode (rounded_size, Pmode));
-      insn = emit_insn (gen_sub3_insn (temp2, stack_pointer_rtx, temp2));
+      rtx_insn *insn
+	= emit_insn (gen_sub3_insn (temp2, stack_pointer_rtx, temp2));
 
       /* The size does not represent actual stack pointer address shift
 	 from the top of the frame, as it might be lowered before.
@@ -10527,7 +10894,8 @@ riscv_expand_prologue (void)
   unsigned mask = frame->mask;
   unsigned fmask = frame->fmask;
   int spimm, multi_push_additional, stack_adj;
-  rtx insn, dwarf = NULL_RTX;
+  rtx dwarf = NULL_RTX;
+  rtx_insn *insn;
   unsigned th_int_mask = 0;
 
   if (flag_stack_usage_info)
@@ -10748,7 +11116,7 @@ static void
 riscv_gen_multi_pop_insn (bool use_popret, unsigned mask,
 			  unsigned multipop_size)
 {
-  rtx insn;
+  rtx_insn *insn;
   unsigned regs_count = riscv_multi_push_regs_count (mask);
 
   if (!use_popret)
@@ -10795,7 +11163,7 @@ riscv_expand_epilogue (int style)
   rtx ra = gen_rtx_REG (Pmode, RETURN_ADDR_REGNUM);
   rtx t0 = gen_rtx_REG (Pmode, RISCV_PROLOGUE_TEMP_REGNUM);
   unsigned th_int_mask = 0;
-  rtx insn;
+  rtx_insn *insn;
 
   /* Avoid referencing an unused frame pointer.  */
   rtx stack_tie_reg = frame_pointer_needed
@@ -11212,8 +11580,8 @@ riscv_components_for_bb (basic_block bb)
   function_abi_aggregator callee_abis;
   rtx_insn *insn;
   FOR_BB_INSNS (bb, insn)
-    if (CALL_P (insn))
-      callee_abis.note_callee_abi (insn_callee_abi (insn));
+    if (auto call = dyn_cast<rtx_call_insn *> (insn))
+      callee_abis.note_callee_abi (insn_callee_abi (call));
   HARD_REG_SET extra_caller_saves = callee_abis.caller_save_regs (*crtl->abi);
 
   /* GPRs are used in a bb if they are in the IN, GEN, or KILL sets.  */
@@ -11605,7 +11973,10 @@ riscv_hard_regno_mode_ok (unsigned int regno, machine_mode mode)
 	return false;
 
       if (GET_MODE_CLASS (mode) != MODE_FLOAT
-	  && GET_MODE_CLASS (mode) != MODE_COMPLEX_FLOAT)
+	  && GET_MODE_CLASS (mode) != MODE_COMPLEX_FLOAT
+	  && !((mode == DImode && TARGET_DOUBLE_FLOAT && TARGET_64BIT)
+	       || (mode == SImode && TARGET_HARD_FLOAT)
+	       || (mode == HImode && TARGET_ZFHMIN)))
 	return false;
 
       /* Only use callee-saved registers if a potential callee is guaranteed
@@ -12423,6 +12794,8 @@ riscv_override_options_internal (struct gcc_options *opts)
       && cpu->tune_param->slow_unaligned_access)
     opts->x_target_flags |= MASK_STRICT_ALIGN;
 
+  riscv_errata = riscv_resolve_errata (opts);
+
   /* If the user hasn't specified a branch cost, use the processor's
      default.  */
   if (opts->x_riscv_branch_cost == 0)
@@ -13171,6 +13544,28 @@ riscv_set_current_function (tree decl)
   riscv_save_restore_target_globals (new_tree);
 }
 
+/* Implement TARGET_COMP_TYPE_ATTRIBUTES.  */
+static int
+riscv_comp_type_attributes (const_tree type1, const_tree type2)
+{
+  auto check_attr = [&](const char *name)
+    {
+      tree attr1 = lookup_attribute (name, TYPE_ATTRIBUTES (type1));
+      tree attr2 = lookup_attribute (name, TYPE_ATTRIBUTES (type2));
+      if (!attr1 && !attr2)
+	return true;
+
+      return attr1 && attr2 && attribute_value_equal (attr1, attr2);
+    };
+
+  if (!check_attr ("RVV type"))
+    return 0;
+  if (!check_attr ("RVV sizeless type"))
+    return 0;
+
+  return 1;
+}
+
 /* Implement TARGET_MERGE_DECL_ATTRIBUTES. */
 static tree
 riscv_merge_decl_attributes (tree olddecl, tree newdecl)
@@ -13243,17 +13638,29 @@ riscv_can_change_mode_class (machine_mode from, machine_mode to,
       && !ordered_p (GET_MODE_PRECISION (from), GET_MODE_PRECISION (to)))
     return false;
 
-  /* Subregs of modes larger than one vector are ambiguous.
-     A V4DImode with rv64gcv_zvl128b could, for example, span two registers/one
-     register group of two at VLEN = 128 or one register at VLEN >= 256 and
-     we cannot, statically, determine which part of it to extract.
-     Therefore prevent that.  */
-  if (reg_classes_intersect_p (V_REGS, rclass)
-      && VECTOR_MODE_P (from)
-      && GET_MODE_NUNITS (from).is_constant ()
-      && maybe_ne (GET_MODE_PRECISION (from), GET_MODE_PRECISION (to))
-      && !ordered_p (BITS_PER_RISCV_VECTOR, GET_MODE_PRECISION (from)))
-      return false;
+  if ((SCALAR_INT_MODE_P (to) || SCALAR_FLOAT_MODE_P (to))
+      && (rclass == FP_REGS || rclass == RVC_FP_REGS
+	  || rclass == GR_REGS || rclass == RVC_GR_REGS
+	  || rclass == JALR_REGS))
+    {
+      /* fmv.x.w or fmv.w.x.  */
+      if (TARGET_HARD_FLOAT)
+	if ((from == SFmode && to == SImode)
+	    || (from == SImode && to == SFmode))
+	  return true;
+
+      /* fmv.x.d or fmv.d.x.  */
+      if (TARGET_DOUBLE_FLOAT && TARGET_64BIT)
+	if ((from == DFmode && to == DImode)
+	    || (from == DImode && to == DFmode))
+	  return true;
+
+      /* fmv.x.h or fmv.h.x.  */
+      if (TARGET_ZFHMIN)
+	if ((from == HFmode && to == HImode)
+	    || (from == HImode && to == HFmode))
+	  return true;
+    }
 
   return !reg_classes_intersect_p (FP_REGS, rclass);
 }
@@ -13493,12 +13900,13 @@ static bool
 riscv_optab_supported_p (int op, machine_mode, machine_mode result_mode,
 			 optimization_type opt_type)
 {
-  /* The second CRC optab mode is the result mode.  The CLMUL expansion
-     requires room for a quotient wider than the CRC value itself.  */
+  /* The second CRC optab mode is the result mode.  For a full-width
+     Zbkc CRC, materializing the constants for clmul can take more
+     space than the original loop.  */
   if (op == crc_rev_optab && opt_type != OPTIMIZE_FOR_SPEED)
     return (((TARGET_ZBKC || TARGET_ZBC || TARGET_ZVBC)
 	     && result_mode < word_mode)
-	    || (!TARGET_64BIT && TARGET_ZBC && result_mode == word_mode));
+	    || (TARGET_ZBC && result_mode == word_mode));
 
   return true;
 }
@@ -13681,10 +14089,9 @@ riscv_regmode_natural_size (machine_mode mode)
 	  if (known_lt (size, BYTES_PER_RISCV_VECTOR))
 	    return size;
 	}
-      if (!size.is_constant ())
+      if (ordered_p (size, BYTES_PER_RISCV_VECTOR))
 	return BYTES_PER_RISCV_VECTOR;
-      else
-	return TARGET_MIN_VLEN / BITS_PER_UNIT;
+      return size;
     }
   return UNITS_PER_WORD;
 }
@@ -14114,7 +14521,10 @@ singleton_vxrm_need (void)
 	continue;
 
       int vxrm_mode = get_attr_vxrm_mode (insn);
-      if (vxrm_mode == VXRM_MODE_NONE)
+
+      /* Even if the VXRM write at the start is redundant because there is
+	 a call on every path, DCE should take care of it.  */
+      if (vxrm_mode == VXRM_MODE_NONE || vxrm_mode == VXRM_MODE_CLOBBER)
 	continue;
 
       /* If this is the first VXRM need, note it.  */
@@ -14151,10 +14561,10 @@ riscv_mode_needed (int entity, rtx_insn *insn, HARD_REG_SET)
   switch (entity)
     {
     case RISCV_VXRM:
-      /* If CUR_INSN is the first insn in the function, then determine if we
+      /* If CUR_INSN is the first nondebug insn, then determine if we
 	 want to signal a need in ENTRY->succs to allow for aggressive
 	 elimination of subsequent sets of VXRM.  */
-      if (insn == get_first_nonnote_insn ())
+      if (insn == get_first_nonnote_nondebug_insn ())
 	{
 	  int need = singleton_vxrm_need ();
 	  if (need != VXRM_MODE_NONE)
@@ -14504,7 +14914,7 @@ riscv_builtin_vectorization_cost (enum vect_cost_for_stmt type_of_cost,
       return costs->cond_not_taken_branch_cost;
 
     case vec_perm:
-      return common_costs->permute_cost;
+      return common_costs->permute_cost[LMUL_1];
 
     case vec_promote_demote:
       return fp ? common_costs->fp_stmt_cost : common_costs->int_stmt_cost;
@@ -14976,23 +15386,39 @@ riscv_expand_ustrunc (rtx dest, rtx src)
   gcc_assert (precision < 64);
 
   uint64_t max = ((uint64_t)1u << precision) - 1u;
-  rtx xmode_src = riscv_extend_to_xmode_reg (src, GET_MODE (src), ZERO_EXTEND);
   rtx xmode_dest = gen_reg_rtx (Xmode);
-  rtx xmode_lt = gen_reg_rtx (Xmode);
 
   /* Step-1: max = half truncated max  */
   emit_move_insn (xmode_max, gen_int_mode (max, Xmode));
 
-  /* Step-2: lt = src < max  */
-  riscv_emit_binary (LTU, xmode_lt, xmode_src, xmode_max);
+  /* When possible, emit UMIN based sequence.  It's inherently smaller and more
+     and by being smaller may allow combine to work better as a bonus.  */
+  if (TARGET_ZBB)
+    {
+      machine_mode smode = GET_MODE (src);
+      rtx xmode_src
+	= riscv_extend_to_xmode_reg (src, smode,
+				     (smode == SImode
+				      ? SIGN_EXTEND
+				      : ZERO_EXTEND));
+      riscv_emit_binary (UMIN, xmode_dest, xmode_src, xmode_max);
+    }
+  else
+    {
+      rtx xmode_src = riscv_extend_to_xmode_reg (src, GET_MODE (src), ZERO_EXTEND);
+      rtx xmode_lt = gen_reg_rtx (Xmode);
 
-  /* Step-3: lt = lt - 1  */
-  riscv_emit_binary (PLUS, xmode_lt, xmode_lt, CONSTM1_RTX (Xmode));
+      /* Step-2: lt = src < max  */
+      riscv_emit_binary (LTU, xmode_lt, xmode_src, xmode_max);
 
-  /* Step-4: xmode_dest = lt | src  */
-  riscv_emit_binary (IOR, xmode_dest, xmode_lt, xmode_src);
+      /* Step-3: lt = lt - 1  */
+      riscv_emit_binary (PLUS, xmode_lt, xmode_lt, CONSTM1_RTX (Xmode));
 
-  /* Step-5: dest = xmode_dest  */
+      /* Step-4: xmode_dest = lt | src  */
+      riscv_emit_binary (IOR, xmode_dest, xmode_lt, xmode_src);
+    }
+
+  /* Final: dest = xmode_dest  */
   emit_move_insn (dest, gen_lowpart (mode, xmode_dest));
 }
 
@@ -15802,6 +16228,12 @@ riscv_use_by_pieces_infrastructure_p (unsigned HOST_WIDE_INT size,
 				      unsigned alignment,
 				      enum by_pieces_operation op, bool speed_p)
 {
+  /* Do not bypass an explicit memset threshold through by-pieces.  */
+  if ((op == CLEAR_BY_PIECES || op == SET_BY_PIECES)
+      && riscv_memset_size_threshold >= 0
+      && size > (unsigned HOST_WIDE_INT) riscv_memset_size_threshold)
+    return false;
+
   /* Query the expanders whether they can handle the given operation.  */
   if ((op == CLEAR_BY_PIECES || op == SET_BY_PIECES)
       && speed_p && size > UNITS_PER_WORD)
@@ -15818,6 +16250,13 @@ riscv_use_by_pieces_infrastructure_p (unsigned HOST_WIDE_INT size,
 			       /* TESTING_P */ true))
 	return false;
     }
+
+  /* Leave copies above an explicit memcpy threshold to the block-move
+     expander.  */
+  if (op == MOVE_BY_PIECES
+      && riscv_memcpy_size_threshold >= 0
+      && size > (unsigned HOST_WIDE_INT) riscv_memcpy_size_threshold)
+    return false;
 
   return default_use_by_pieces_infrastructure_p (size, alignment, op, speed_p);
 }
@@ -15942,15 +16381,31 @@ expand_reversed_crc_using_clmul (scalar_mode crc_mode, scalar_mode data_mode,
   gcc_assert (!CONST_INT_P (operands[0]));
   gcc_assert (CONST_INT_P (operands[3]));
   unsigned short crc_size = GET_MODE_BITSIZE (crc_mode);
-  gcc_assert (crc_size <= 32);
+  gcc_assert (crc_size <= BITS_PER_WORD);
   unsigned short data_size = GET_MODE_BITSIZE (data_mode);
   rtx polynomial = operands[3];
 
-  /* Calculate the quotient.  */
-  unsigned HOST_WIDE_INT
-  q = gf2n_poly_long_div_quotient (UINTVAL (polynomial), crc_size);
-  /* Reflect the calculated quotient.  */
-  q = reflect_hwi (q, crc_size + 1);
+  unsigned HOST_WIDE_INT q;
+  if (crc_size == 64)
+    {
+      /* Calculate the quotient.
+	x^64 is left implicit at the msb to fit in 64 bits.  */
+      q = gf2n_poly_long_div_quotient (UINTVAL (polynomial), crc_size);
+      /* Reflect the calculated quotient.
+	Implicit bit is now missing at the lsb.  */
+      q = reflect_hwi (q, crc_size);
+      /* Add the implicit bit back at the lsb.
+	This is okay because the extra bit falls outside the 64 lsbs output
+	by clmul.  */
+      q = (q << 1) | 1;
+    }
+  else
+    {
+      /* Calculate the quotient.  */
+      q = gf2n_poly_long_div_quotient (UINTVAL (polynomial), crc_size);
+      /* Reflect the calculated quotient.  */
+      q = reflect_hwi (q, crc_size + 1);
+    }
   rtx t0 = gen_reg_rtx (word_mode);
   riscv_emit_move (t0, gen_int_mode (q, word_mode));
 
@@ -15959,8 +16414,7 @@ expand_reversed_crc_using_clmul (scalar_mode crc_mode, scalar_mode data_mode,
   ref_polynomial = reflect_hwi (UINTVAL (polynomial),
 				crc_size);
 
-  bool use_clmulr = crc_size == BITS_PER_WORD;
-  gcc_assert (TARGET_ZBC || !use_clmulr);
+  bool use_clmulr = crc_size == BITS_PER_WORD && TARGET_ZBC;
 
   rtx t1 = gen_reg_rtx (word_mode);
   if (use_clmulr)
@@ -15989,8 +16443,18 @@ expand_reversed_crc_using_clmul (scalar_mode crc_mode, scalar_mode data_mode,
 
       if (use_clmulr)
 	{
-	  gcc_assert (!TARGET_64BIT);
-	  emit_insn (gen_riscv_clmulr_si (a0, a0, t1));
+	  if (TARGET_64BIT)
+	    emit_insn (gen_riscv_clmulr_di (a0, a0, t1));
+	  else
+	    emit_insn (gen_riscv_clmulr_si (a0, a0, t1));
+	}
+      else if (crc_mode == DImode && (UINTVAL (polynomial) & 1))
+	{
+	  /* The left shift of the reflected polynomial discarded its top
+	     bit.  XOR the multiplicand back into the high product.  */
+	  rtx high = gen_reg_rtx (DImode);
+	  emit_insn (gen_riscv_clmulh_di (high, a0, t1));
+	  riscv_expand_op (XOR, DImode, a0, high, a0);
 	}
       else
 	{
@@ -16199,12 +16663,18 @@ synthesize_ior_xor (rtx_code code, rtx operands[3])
 	 of leading zeros after masking off all but the low 11 bits.  */
       int rotcount = clz_hwi (ival & 0x7ff) - (BITS_PER_WORD - 11);
 
-      /* Rotate the constant left by MSB bits.  */
-      ival = (ival << rotcount) | (ival >> (BITS_PER_WORD - rotcount));
+      /* Rotate the constant left by MSB bits.  Avoid undefined behavior if
+	 rotcount is zero.  A rotcount of zero means there's no room to rotate
+	 in bits.  We can just set ival to all ones so is rejected later with
+	 the msb - lsb check.  */
+      if (rotcount != 0)
+	ival = (ival << rotcount) | (ival >> (BITS_PER_WORD - rotcount));
+      else
+	ival = HOST_WIDE_INT_M1U;
 
       /* Now we can do the same tests as before. */
       lsb = ctz_hwi (ival);
-      msb = BITS_PER_WORD - clz_hwi (ival);
+      msb = BITS_PER_WORD - 1 - clz_hwi (ival);
       if ((INTVAL (operands[2]) & HOST_WIDE_INT_UC (0x7ff)) != 0
 	  && msb - lsb + 1 <= 11)
 	{
@@ -16243,9 +16713,9 @@ synthesize_ior_xor (rtx_code code, rtx operands[3])
   if (budget < 0)
     {
       /* We're going to have to synthesize the constant.  However, if
-	 we have Zbb, then we have XNOR and ORN.  So if the inverted constant
-	 is cheaper, invert it and use XNOR/ORN.  */
-      if (TARGET_ZBB
+	 we have Zbb or Zbkb, then we have XNOR and ORN.  If the inverted
+	 constant is cheaper, invert it and use XNOR/ORN.  */
+      if ((TARGET_ZBB || TARGET_ZBKB)
 	  && (riscv_integer_cost (INTVAL (operands[2]), true)
 	      > riscv_integer_cost (~UINTVAL (operands[2]), true)))
 	{
@@ -16453,7 +16923,7 @@ synthesize_and (rtx operands[3])
       && budget >= 3
       && consecutive_bits_operand (GEN_INT (~t), word_mode)
       && ((TARGET_ZBA && popcount_hwi (t) == 32)
-	  || popcount_hwi (t) == 16
+	  || (TARGET_ZBB && popcount_hwi (t) == 16)
 	  || popcount_hwi (t) <= 11))
     {
       /* First rotate the relevant bits into the low position.  */
@@ -16548,9 +17018,9 @@ synthesize_and (rtx operands[3])
   if (ival || budget < 0)
     {
       /* We're going to have to synthesize the constant.  However, if
-	 we have Zbb, then we have ANDN.  So if the inverted constant
+	 we have Zbb or Zbkb, then we have ANDN.  If the inverted constant
 	 is cheaper, invert it and use ANDN.  */
-      if (TARGET_ZBB
+      if ((TARGET_ZBB || TARGET_ZBKB)
 	  && riscv_integer_cost (~UINTVAL (operands[2]), true) > 0
 	  && (riscv_integer_cost (UINTVAL (operands[2]), true)
 	      > riscv_integer_cost (~UINTVAL (operands[2]), true)))
@@ -16686,7 +17156,7 @@ synthesize_add (rtx operands[3])
 	  shcount = 3;
 	}
 
-      if (shcount != 0)
+      if (shcount != 0 && can_create_pseudo_p ())
 	{
 	  rtx x = force_reg (word_mode, GEN_INT (sext_hwi (ival >> shcount, 32)));
 	  x = gen_rtx_ASHIFT (word_mode, x, GEN_INT (shcount));
@@ -16710,7 +17180,8 @@ synthesize_add (rtx operands[3])
 	   || ((ival % 4) == 0 && budget1
 	       > riscv_integer_cost (ival >> 2, true))
 	   || ((ival % 8) == 0 && budget1
-	       > riscv_integer_cost (ival >> 3, true))))
+	       > riscv_integer_cost (ival >> 3, true)))
+      && can_create_pseudo_p ())
     {
       // Load the shifted constant into a temporary
       int shct = ctz_hwi (ival);
@@ -16736,7 +17207,8 @@ synthesize_add (rtx operands[3])
      then synthesize C' and use add.uw.  */
   if ((TARGET_64BIT && TARGET_ZBA)
       && (ival & HOST_WIDE_INT_UC (0xffffffff00000000)) == 0
-      && riscv_integer_cost (sext_hwi (ival, 32), true) < budget1)
+      && riscv_integer_cost (sext_hwi (ival, 32), true) < budget1
+      && can_create_pseudo_p ())
     {
       /* Load the sign extended constant into a temporary.  */
       rtx tempreg = force_reg (word_mode, GEN_INT (sext_hwi (ival, 32)));
@@ -16751,7 +17223,7 @@ synthesize_add (rtx operands[3])
 
   /* If the negated constant is cheaper than the original, then negate
      the constant and use sub.  */
-  if (budget2 < budget1)
+  if (budget2 < budget1 && can_create_pseudo_p ())
     {
       // load -INTVAL (operands[2]) into a temporary
       rtx tmp = force_reg (word_mode, GEN_INT (-INTVAL (operands[2])));
@@ -16763,11 +17235,33 @@ synthesize_add (rtx operands[3])
     }
 
   /* No add synthesis was found.  Synthesize the constant into
-     a temporary and use that.  */
-  rtx x = force_reg (word_mode, operands[2]);
-  x = gen_rtx_PLUS (word_mode, operands[1], x);
-  emit_insn (gen_rtx_SET (operands[0], x));
-  return true;
+     a temporary and use that.  Reassociate so that the addi can
+     trivially merge into a subsequent memory reference.  This will
+     spoil fusion, but the merge seems more valuable.  */
+  if (can_create_pseudo_p ())
+    {
+      /* The full offset.  */
+      HOST_WIDE_INT offset = INTVAL (operands[2]);
+
+      /* Get the upper bits into a temporary register and add that
+	 to operands[1], storing the result in another temporary. */
+      rtx temp1 = gen_reg_rtx (word_mode);
+      rtx high = gen_int_mode (CONST_HIGH_PART (offset), word_mode);
+      high = riscv_force_temporary (temp1, high);
+
+      /* Now add the temporary to operands[1], storing the result in
+	 a new temporary.  */
+      rtx temp2 = gen_reg_rtx (word_mode);
+      rtx x = gen_rtx_PLUS (word_mode, operands[1], high);
+      emit_insn (gen_rtx_SET (temp2, x));
+
+      /* And finally add the low bits as the last step.  This combines
+	 trivially with memory references.  */
+      x = plus_constant (word_mode, temp2, CONST_LOW_PART (offset));
+      emit_insn (gen_rtx_SET (operands[0], x));
+      return true;
+    }
+  return false;
 }
 
 /*  Synthesize OPERANDS[0] = OPERANDS[1] + OPERANDS[2].
@@ -16907,6 +17401,38 @@ riscv_can_tag_addresses ()
   return TARGET_64BIT && target_has_pointer_masking_p;
 }
 
+/* Implement TARGET_UNSPEC_MAY_TRAP_P.  */
+
+static int
+riscv_unspec_may_trap_p (const_rtx x, unsigned flags)
+{
+  /* The default implementation catches things with an FP mode on the UNSPEC.
+     Thus we don't need to list all those.  We can focus on cases where the
+     UNSPEC has no mode or an integer/vector mode.  */
+  switch (XINT (x, 1))
+    {
+    case UNSPEC_LRINT:
+    case UNSPEC_ROUND:
+    case UNSPEC_FLOOR:
+    case UNSPEC_CEIL:
+    case UNSPEC_BTRUNC:
+    case UNSPEC_ROUNDEVEN:
+    case UNSPEC_NEARBYINT:
+    case UNSPEC_FLT_QUIET:
+    case UNSPEC_FLE_QUIET:
+    case UNSPEC_VFCVT:
+    case UNSPEC_UNSIGNED_VFCVT:
+      /* If FLAG_TRAPPING_MATH is active, then these potentially trap, otherwise
+	 fall into the default case.  */
+      if (flag_trapping_math)
+	return 1;
+    default:
+      break;
+    }
+
+  return default_unspec_may_trap_p (x, flags);
+}
+
 
 /* libsanitizer expects 8 tag bits.  */
 
@@ -16958,6 +17484,8 @@ riscv_memtag_tag_bitsize ()
 #define TARGET_SCHED_MACRO_FUSION_P riscv_macro_fusion_p
 #undef TARGET_SCHED_MACRO_FUSION_PAIR_P
 #define TARGET_SCHED_MACRO_FUSION_PAIR_P riscv_macro_fusion_pair_p
+#undef TARGET_SCHED_FUSION_PRIORITY
+#define TARGET_SCHED_FUSION_PRIORITY riscv_sched_fusion_priority
 
 #undef TARGET_SCHED_INIT
 #define TARGET_SCHED_INIT riscv_sched_init
@@ -17086,6 +17614,9 @@ riscv_memtag_tag_bitsize ()
 #undef TARGET_CANNOT_FORCE_CONST_MEM
 #define TARGET_CANNOT_FORCE_CONST_MEM riscv_cannot_force_const_mem
 
+#undef TARGET_CASE_VALUES_THRESHOLD
+#define TARGET_CASE_VALUES_THRESHOLD riscv_case_values_threshold
+
 #undef TARGET_LEGITIMATE_CONSTANT_P
 #define TARGET_LEGITIMATE_CONSTANT_P riscv_legitimate_constant_p
 
@@ -17175,6 +17706,9 @@ riscv_memtag_tag_bitsize ()
 #undef TARGET_CONSTANT_ALIGNMENT
 #define TARGET_CONSTANT_ALIGNMENT riscv_constant_alignment
 
+#undef TARGET_COMP_TYPE_ATTRIBUTES
+#define TARGET_COMP_TYPE_ATTRIBUTES riscv_comp_type_attributes
+
 #undef TARGET_MERGE_DECL_ATTRIBUTES
 #define TARGET_MERGE_DECL_ATTRIBUTES riscv_merge_decl_attributes
 
@@ -17196,6 +17730,9 @@ riscv_memtag_tag_bitsize ()
 
 #undef TARGET_MANGLE_TYPE
 #define TARGET_MANGLE_TYPE riscv_mangle_type
+
+#undef TARGET_INSERT_ATTRIBUTES
+#define TARGET_INSERT_ATTRIBUTES riscv_insert_attributes
 
 #undef TARGET_SCALAR_MODE_SUPPORTED_P
 #define TARGET_SCALAR_MODE_SUPPORTED_P riscv_scalar_mode_supported_p
@@ -17359,6 +17896,9 @@ riscv_memtag_tag_bitsize ()
 
 #undef TARGET_MEMTAG_TAG_BITSIZE
 #define TARGET_MEMTAG_TAG_BITSIZE riscv_memtag_tag_bitsize
+
+#undef TARGET_UNSPEC_MAY_TRAP_P
+#define TARGET_UNSPEC_MAY_TRAP_P riscv_unspec_may_trap_p
 
 #undef TARGET_DOCUMENTATION_NAME
 #define TARGET_DOCUMENTATION_NAME "RISC-V"

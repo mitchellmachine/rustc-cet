@@ -236,9 +236,8 @@ get_name_for_bit_test (tree candidate)
   if (TREE_CODE (candidate) == SSA_NAME
       && has_single_use (candidate))
     {
-      gimple *def_stmt = SSA_NAME_DEF_STMT (candidate);
-      if (is_gimple_assign (def_stmt)
-	  && CONVERT_EXPR_CODE_P (gimple_assign_rhs_code (def_stmt)))
+      auto *def_stmt = dyn_cast<gassign *> (SSA_NAME_DEF_STMT (candidate));
+      if (def_stmt && CONVERT_EXPR_CODE_P (gimple_assign_rhs_code (def_stmt)))
 	{
 	  if (TYPE_PRECISION (TREE_TYPE (candidate))
 	      <= TYPE_PRECISION (TREE_TYPE (gimple_assign_rhs1 (def_stmt))))
@@ -334,8 +333,8 @@ recognize_single_bit_test (gcond *cond, tree *name, tree *bit, bool inv)
 
       /* Both arguments of the BIT_AND_EXPR can be the single-bit
 	 specifying expression.  */
-      tmp = SSA_NAME_DEF_STMT (gimple_assign_rhs1 (stmt));
-      if (is_gimple_assign (tmp)
+      tmp = dyn_cast<gassign *> (SSA_NAME_DEF_STMT (gimple_assign_rhs1 (stmt)));
+      if (tmp
 	  && gimple_assign_rhs_code (tmp) == LSHIFT_EXPR
 	  && integer_onep (gimple_assign_rhs1 (tmp)))
 	{
@@ -344,8 +343,8 @@ recognize_single_bit_test (gcond *cond, tree *name, tree *bit, bool inv)
 	  return true;
 	}
 
-      tmp = SSA_NAME_DEF_STMT (gimple_assign_rhs2 (stmt));
-      if (is_gimple_assign (tmp)
+      tmp = dyn_cast<gassign *> (SSA_NAME_DEF_STMT (gimple_assign_rhs2 (stmt)));
+      if (tmp
 	  && gimple_assign_rhs_code (tmp) == LSHIFT_EXPR
 	  && integer_onep (gimple_assign_rhs1 (tmp)))
 	{
@@ -366,19 +365,16 @@ recognize_single_bit_test (gcond *cond, tree *name, tree *bit, bool inv)
 static bool
 recognize_bits_test (gcond *cond, tree *name, tree *bits, bool inv)
 {
-  gimple *stmt;
-
   /* Get at the definition of the result of the bit test.  */
   if (gimple_cond_code (cond) != (inv ? EQ_EXPR : NE_EXPR)
       || TREE_CODE (gimple_cond_lhs (cond)) != SSA_NAME
       || !integer_zerop (gimple_cond_rhs (cond)))
     return false;
-  stmt = SSA_NAME_DEF_STMT (gimple_cond_lhs (cond));
-  if (!is_gimple_assign (stmt)
-      || gimple_assign_rhs_code (stmt) != BIT_AND_EXPR)
+  auto stmt = dyn_cast<gassign *> (SSA_NAME_DEF_STMT (gimple_cond_lhs (cond)));
+  if (!stmt || gimple_assign_rhs_code (stmt) != BIT_AND_EXPR)
     return false;
 
-  *name = get_name_for_bit_test (gimple_assign_rhs1 (stmt));
+  *name = gimple_assign_rhs1 (stmt);
   *bits = gimple_assign_rhs2 (stmt);
 
   return true;
@@ -865,14 +861,16 @@ ifcombine_ifandif (basic_block inner_cond_bb, bool inner_inv,
      if (!inner_inv && !outer_inv)
 	res = combine_comparisons (UNKNOWN_LOCATION, TRUTH_ANDIF_EXPR,
 				   outer_cond_code, inner_cond_code,
-				   boolean_type_node, larg, rarg);
+				   boolean_type_node, boolean_type_node,
+				   larg, rarg);
       // If both are inverse, `!a && !b`, then handle it as `!(a || b)`
       // As that !a or !b are most likely not producing a comparison code.
       else if (inner_inv && outer_inv)
 	{
 	  res = combine_comparisons (UNKNOWN_LOCATION, TRUTH_ORIF_EXPR,
 				     outer_cond_code, inner_cond_code,
-				     boolean_type_node, larg, rarg);
+				     boolean_type_node, boolean_type_node,
+				     larg, rarg);
 	  if (res)
 	    res = fold_build1 (TRUTH_NOT_EXPR, TREE_TYPE (res), res);
 	}
@@ -891,7 +889,8 @@ ifcombine_ifandif (basic_block inner_cond_bb, bool inner_inv,
 	  if (inner_cond_code1 != ERROR_MARK && outer_cond_code1 != ERROR_MARK)
 	    res = combine_comparisons (UNKNOWN_LOCATION, TRUTH_ANDIF_EXPR,
 				       outer_cond_code1, inner_cond_code1,
-				       boolean_type_node, larg, rarg);
+				       boolean_type_node, boolean_type_node,
+				       larg, rarg);
 	  // Otherwise, we need to try `!(!a || b)
 	  else if (inner_cond_code1 == ERROR_MARK)
 	    {
@@ -901,7 +900,8 @@ ifcombine_ifandif (basic_block inner_cond_bb, bool inner_inv,
 	      if (outer_cond_code1 != ERROR_MARK)
 		res = combine_comparisons (UNKNOWN_LOCATION, TRUTH_ORIF_EXPR,
 					   outer_cond_code1, inner_cond_code,
-					   boolean_type_node, larg, rarg);
+					   boolean_type_node, boolean_type_node,
+					   larg, rarg);
 	      if (res)
 		res = fold_build1 (TRUTH_NOT_EXPR, TREE_TYPE (res), res);
 	    }
@@ -914,7 +914,8 @@ ifcombine_ifandif (basic_block inner_cond_bb, bool inner_inv,
 	      if (inner_cond_code1 != ERROR_MARK)
 		res = combine_comparisons (UNKNOWN_LOCATION, TRUTH_ORIF_EXPR,
 					   outer_cond_code, inner_cond_code1,
-					   boolean_type_node, larg, rarg);
+					   boolean_type_node, boolean_type_node,
+					   larg, rarg);
 	      if (res)
 		res = fold_build1 (TRUTH_NOT_EXPR, TREE_TYPE (res), res);
 	    }
@@ -1015,7 +1016,11 @@ ifcombine_ifandif (basic_block inner_cond_bb, bool inner_inv,
       if ((TREE_CODE (name1) == SSA_NAME
 	   && SSA_NAME_OCCURS_IN_ABNORMAL_PHI (name1))
 	  || (TREE_CODE (name2) == SSA_NAME
-	      && SSA_NAME_OCCURS_IN_ABNORMAL_PHI (name2)))
+	      && SSA_NAME_OCCURS_IN_ABNORMAL_PHI (name2))
+	  || (TREE_CODE (bits1) == SSA_NAME
+	      && SSA_NAME_OCCURS_IN_ABNORMAL_PHI (bits1))
+	  || (TREE_CODE (bits2) == SSA_NAME
+	      && SSA_NAME_OCCURS_IN_ABNORMAL_PHI (bits2)))
 	return false;
 
       /* Find the common name which is bit-tested.  */
@@ -1031,7 +1036,19 @@ ifcombine_ifandif (basic_block inner_cond_bb, bool inner_inv,
       else if (bits1 == name2)
 	std::swap (name1, bits1);
       else
-	goto bits_test_failed;
+	{
+	  /* Look through non-widening conversions, but only on the names
+	     so that a stripped operand never becomes part of the mask.  */
+	  tree t1 = get_name_for_bit_test (name1);
+	  tree t2 = get_name_for_bit_test (name2);
+	  if (t1 != t2)
+	    goto bits_test_failed;
+	  name1 = name2 = t1;
+	}
+
+      if (TREE_CODE (name1) == SSA_NAME
+	  && SSA_NAME_OCCURS_IN_ABNORMAL_PHI (name1))
+	return false;
 
       /* As we strip non-widening conversions in finding a common
          name that is tested make sure to end up with an integral
@@ -1096,7 +1113,8 @@ ifcombine_ifandif (basic_block inner_cond_bb, bool inner_inv,
 	return false;
       /* Don't return false so fast, try maybe_fold_or_comparisons?  */
 
-      if (!(t = maybe_fold_and_comparisons (boolean_type_node, outer_cond_code,
+      if (!(t = maybe_fold_and_comparisons (boolean_type_node,
+					    TRUTH_ANDIF_EXPR, outer_cond_code,
 					    gimple_cond_lhs (outer_cond),
 					    gimple_cond_rhs (outer_cond),
 					    inner_cond_code,

@@ -50,8 +50,10 @@ TypeCheckExpr::Resolve (HIR::Expr &expr)
   TypeCheckExpr resolver;
   expr.accept_vis (resolver);
 
+  // the error type has to go in the context like any other, autoderef
+  // looks this expression's type up by ref later and would get nullptr
   if (resolver.infered == nullptr)
-    return new TyTy::ErrorType (expr.get_mappings ().get_hirid ());
+    resolver.infered = new TyTy::ErrorType (expr.get_mappings ().get_hirid ());
 
   if (resolver.infered->get_kind () != TyTy::TypeKind::CONST)
     {
@@ -405,6 +407,9 @@ TypeCheckExpr::visit (HIR::AssignmentExpr &expr)
   auto lhs = TypeCheckExpr::Resolve (expr.get_lhs ());
   auto rhs = TypeCheckExpr::Resolve (expr.get_rhs ());
 
+  if (lhs->is<TyTy::ErrorType> () || rhs->is<TyTy::ErrorType> ())
+    return;
+
   coercion_site (expr.get_mappings ().get_hirid (),
 		 TyTy::TyWithLocation (lhs, expr.get_lhs ().get_locus ()),
 		 TyTy::TyWithLocation (rhs, expr.get_rhs ().get_locus ()),
@@ -419,12 +424,8 @@ TypeCheckExpr::visit (HIR::CompoundAssignmentExpr &expr)
   auto lhs = TypeCheckExpr::Resolve (expr.get_lhs ());
   auto rhs = TypeCheckExpr::Resolve (expr.get_rhs ());
 
-  // we dont care about the result of the unify from a compound assignment
-  // since this is a unit-type expr
-  coercion_site (expr.get_mappings ().get_hirid (),
-		 TyTy::TyWithLocation (lhs, expr.get_lhs ().get_locus ()),
-		 TyTy::TyWithLocation (rhs, expr.get_rhs ().get_locus ()),
-		 expr.get_locus ());
+  if (lhs->is<TyTy::ErrorType> () || rhs->is<TyTy::ErrorType> ())
+    return;
 
   auto lang_item_type
     = LangItem::CompoundAssignmentOperatorToLangItem (expr.get_expr_type ());
@@ -444,6 +445,26 @@ TypeCheckExpr::visit (HIR::CompoundAssignmentExpr &expr)
 		     lhs->as_string ().c_str (), rhs->as_string ().c_str ());
       return;
     }
+
+  switch (expr.get_expr_type ())
+    {
+    case ArithmeticOrLogicalOperator::LEFT_SHIFT:
+    case ArithmeticOrLogicalOperator::RIGHT_SHIFT:
+      {
+	TyTy::TyWithLocation from (rhs, expr.get_rhs ().get_locus ());
+	TyTy::TyWithLocation to (lhs, expr.get_lhs ().get_locus ());
+	cast_site (expr.get_mappings ().get_hirid (), from, to,
+		   expr.get_locus ());
+	break;
+      }
+    default:
+      // we dont care about the result of the unify from a compound assignment
+      // since this is a unit-type expr
+      coercion_site (expr.get_mappings ().get_hirid (),
+		     TyTy::TyWithLocation (lhs, expr.get_lhs ().get_locus ()),
+		     TyTy::TyWithLocation (rhs, expr.get_rhs ().get_locus ()),
+		     expr.get_locus ());
+    }
 }
 
 void
@@ -458,6 +479,9 @@ TypeCheckExpr::visit (HIR::ArithmeticOrLogicalExpr &expr)
 {
   auto lhs = TypeCheckExpr::Resolve (expr.get_lhs ());
   auto rhs = TypeCheckExpr::Resolve (expr.get_rhs ());
+
+  if (lhs->is<TyTy::ErrorType> () || rhs->is<TyTy::ErrorType> ())
+    return;
 
   auto lang_item_type = LangItem::OperatorToLangItem (expr.get_expr_type ());
   bool operator_overloaded
@@ -507,6 +531,9 @@ TypeCheckExpr::visit (HIR::ComparisonExpr &expr)
   auto lhs = TypeCheckExpr::Resolve (expr.get_lhs ());
   auto rhs = TypeCheckExpr::Resolve (expr.get_rhs ());
 
+  if (lhs->is<TyTy::ErrorType> () || rhs->is<TyTy::ErrorType> ())
+    return;
+
   auto borrowed_lhs
     = new TyTy::ReferenceType (mappings.get_next_hir_id (),
 			       TyTy::TyVar (lhs->get_ref ()), Mutability::Imm);
@@ -542,6 +569,9 @@ TypeCheckExpr::visit (HIR::LazyBooleanExpr &expr)
   auto lhs = TypeCheckExpr::Resolve (expr.get_lhs ());
   auto rhs = TypeCheckExpr::Resolve (expr.get_rhs ());
 
+  if (lhs->is<TyTy::ErrorType> () || rhs->is<TyTy::ErrorType> ())
+    return;
+
   // we expect the lhs and rhs must be bools at this point
   TyTy::BaseType *boolean_node = nullptr;
   bool ok = context->lookup_builtin ("bool", &boolean_node);
@@ -571,6 +601,9 @@ void
 TypeCheckExpr::visit (HIR::NegationExpr &expr)
 {
   auto negated_expr_ty = TypeCheckExpr::Resolve (expr.get_expr ());
+
+  if (negated_expr_ty->is<TyTy::ErrorType> ())
+    return;
 
   // check for operator overload
   auto lang_item_type
@@ -1084,7 +1117,8 @@ TypeCheckExpr::visit (HIR::ArrayIndexExpr &expr)
       // lets try and deref it since rust allows this
       auto ref = static_cast<TyTy::ReferenceType *> (direct_array_expr_ty);
       auto base = ref->get_base ();
-      if (base->get_kind () == TyTy::TypeKind::ARRAY)
+      if (base->get_kind () == TyTy::TypeKind::ARRAY
+	  || base->get_kind () == TyTy::TypeKind::SLICE)
 	direct_array_expr_ty = base;
     }
   // Box<T> autoderef
@@ -1101,8 +1135,11 @@ TypeCheckExpr::visit (HIR::ArrayIndexExpr &expr)
     = types_compatable (TyTy::TyWithLocation (index_expr_ty),
 			TyTy::TyWithLocation (size_ty), expr.get_locus (),
 			false);
+
+  auto base_kind = direct_array_expr_ty->get_kind ();
   if (maybe_simple_array_access
-      && direct_array_expr_ty->get_kind () == TyTy::TypeKind::ARRAY)
+      && (base_kind == TyTy::TypeKind::ARRAY
+	  || base_kind == TyTy::TypeKind::SLICE))
     {
       unify_site (expr.get_index_expr ().get_mappings ().get_hirid (),
 		  TyTy::TyWithLocation (size_ty),
@@ -1110,9 +1147,21 @@ TypeCheckExpr::visit (HIR::ArrayIndexExpr &expr)
 					expr.get_index_expr ().get_locus ()),
 		  expr.get_locus ());
 
-      TyTy::ArrayType *array_type
-	= static_cast<TyTy::ArrayType *> (direct_array_expr_ty);
-      infered = array_type->get_element_type ()->clone ();
+      if (base_kind == TyTy::TypeKind::ARRAY)
+	{
+	  TyTy::ArrayType *array_type
+	    = static_cast<TyTy::ArrayType *> (direct_array_expr_ty);
+	  infered = array_type->get_element_type ()->clone ();
+	}
+      else
+	{
+	  // is slice type instead
+	  rust_assert (base_kind == TyTy::TypeKind::SLICE);
+	  TyTy::SliceType *slice_type
+	    = static_cast<TyTy::SliceType *> (direct_array_expr_ty);
+	  infered = slice_type->get_element_type ()->clone ();
+	}
+
       return;
     }
 
@@ -1203,6 +1252,9 @@ TypeCheckExpr::visit (HIR::ArrayExpr &expr)
 	  = TyTy::TyVar::get_implicit_infer_var (expr.get_locus ()).get_tyty ();
 	for (auto &type : types)
 	  {
+	    if (type->is<TyTy::ErrorType> ())
+	      return;
+
 	    element_type
 	      = unify_site (expr.get_mappings ().get_hirid (),
 			    TyTy::TyWithLocation (element_type),
@@ -1210,7 +1262,12 @@ TypeCheckExpr::visit (HIR::ArrayExpr &expr)
 			    expr.get_locus ());
 	  }
 
-	auto crate_num = mappings.get_current_crate ();
+	// a failed unify leaves the shared error node here, whose ref
+	// isn't in the context
+	if (element_type->is<TyTy::ErrorType> ())
+	  return;
+
+	auto crate_num = mappings.crate.get_current_crate ();
 	Analysis::NodeMapping mapping (crate_num, UNKNOWN_NODEID,
 				       mappings.get_next_hir_id (crate_num),
 				       UNKNOWN_LOCAL_DEFID);
@@ -1868,6 +1925,22 @@ TypeCheckExpr::visit (HIR::MatchExpr &expr)
 	  continue;
 	}
 
+      // the guard is a bool condition evaluated with the bindings of the
+      // pattern in scope
+      if (kase_arm.has_match_arm_guard ())
+	{
+	  TyTy::BaseType *bool_ty = nullptr;
+	  bool ok = context->lookup_builtin ("bool", &bool_ty);
+	  rust_assert (ok);
+
+	  HIR::Expr &guard = kase_arm.get_guard_expr ();
+	  TyTy::BaseType *guard_ty = TypeCheckExpr::Resolve (guard);
+	  unify_site (guard.get_mappings ().get_hirid (),
+		      TyTy::TyWithLocation (bool_ty),
+		      TyTy::TyWithLocation (guard_ty, guard.get_locus ()),
+		      guard.get_locus ());
+	}
+
       // check the kase type
       TyTy::BaseType *kase_block_ty = TypeCheckExpr::Resolve (kase.get_expr ());
       kase_block_tys.push_back (kase_block_ty);
@@ -1998,7 +2071,7 @@ TypeCheckExpr::visit (HIR::ClosureExpr &expr)
 
   // lets generate an implicit Type so that it resolves to the implict tuple
   // type we have created
-  auto crate_num = mappings.get_current_crate ();
+  auto crate_num = mappings.crate.get_current_crate ();
   Analysis::NodeMapping mapping (crate_num, expr.get_mappings ().get_nodeid (),
 				 implicit_args_id, UNKNOWN_LOCAL_DEFID);
   HIR::TupleType *implicit_tuple
@@ -2401,8 +2474,9 @@ TypeCheckExpr::resolve_fn_trait_call (HIR::CallExpr &expr,
 
   // crate implicit tuple
   HirId implicit_arg_id = mappings.get_next_hir_id ();
-  Analysis::NodeMapping mapping (mappings.get_current_crate (), UNKNOWN_NODEID,
-				 implicit_arg_id, UNKNOWN_LOCAL_DEFID);
+  Analysis::NodeMapping mapping (mappings.crate.get_current_crate (),
+				 UNKNOWN_NODEID, implicit_arg_id,
+				 UNKNOWN_LOCAL_DEFID);
 
   TyTy::TupleType *tuple
     = new TyTy::TupleType (implicit_arg_id, expr.get_locus (), call_args);

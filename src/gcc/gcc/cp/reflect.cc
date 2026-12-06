@@ -61,7 +61,7 @@ init_reflection ()
   /* The type std::meta::info is a scalar type for which equality and
      inequality are meaningful, but for which no ordering relation is
      defined.  */
-  meta_info_type_node = make_node (LANG_TYPE);
+  meta_info_type_node = make_node (OPAQUE_TYPE);
   /* Make it a complete type.  */
   TYPE_SIZE (meta_info_type_node) = bitsize_int (GET_MODE_BITSIZE (ptr_mode));
   TYPE_SIZE_UNIT (meta_info_type_node) = size_int (GET_MODE_SIZE (ptr_mode));
@@ -1134,6 +1134,7 @@ get_meta_exception_object (location_t loc, const constexpr_ctx *ctx,
   if (TREE_CODE (type) != TYPE_DECL || !CLASS_TYPE_P (TREE_TYPE (type)))
     {
       error_at (loc, "couldn%'t throw %qs", "std::meta::exception");
+      *non_constant_p = true;
       return NULL_TREE;
     }
   type = TREE_TYPE (type);
@@ -2651,7 +2652,7 @@ type_of (tree r, reflect_kind kind)
       r = TREE_TYPE (TREE_VALUE (TREE_VALUE (r)));
       if (CLASS_TYPE_P (r))
 	{
-	  int quals = cp_type_quals (r);
+	  auto quals = cp_type_quals (r);
 	  quals |= TYPE_QUAL_CONST;
 	  r = cp_build_qualified_type (r, quals);
 	}
@@ -4108,8 +4109,10 @@ eval_reflect_constant (location_t loc, const constexpr_ctx *ctx, tree type,
       || CP_TYPE_CONST_P (type)
       || TYPE_REF_P (type))
     {
-      error_at (loc, "%qT must be a cv-unqualified structural type that is "
-		"not a reference type", type);
+      if (!cxx_constexpr_quiet_p (ctx))
+	error_at (loc, "%qT must be a cv-unqualified structural type that is "
+		  "not a reference type", type);
+      *non_constant_p = true;
       return error_mark_node;
     }
   expr = convert_reflect_constant_arg (type, convert_from_reference (expr));
@@ -4133,7 +4136,9 @@ eval_reflect_object (location_t loc, const constexpr_ctx *ctx, tree type,
   if (eval_is_object_type (loc, ctx, type, non_constant_p, fun)
       != boolean_true_node)
     {
-      error_at (loc, "%qT must be an object type", TREE_TYPE (type));
+      if (!cxx_constexpr_quiet_p (ctx))
+	error_at (loc, "%qT must be an object type", type);
+      *non_constant_p = true;
       return error_mark_node;
     }
   type = cp_build_reference_type (type, /*rval=*/false);
@@ -4160,7 +4165,9 @@ eval_reflect_function (location_t loc, const constexpr_ctx *ctx, tree type,
 {
   if (eval_is_function_type (type) != boolean_true_node)
     {
-      error_at (loc, "%qT must be a function type", TREE_TYPE (type));
+      if (!cxx_constexpr_quiet_p (ctx))
+	error_at (loc, "%qT must be a function type", type);
+      *non_constant_p = true;
       return error_mark_node;
     }
   type = cp_build_reference_type (type, /*rval=*/false);
@@ -5401,7 +5408,7 @@ static tree
 eval_remove_volatile (location_t loc, tree type)
 {
   type = strip_typedefs (type);
-  int quals = cp_type_quals (type);
+  auto quals = cp_type_quals (type);
   quals &= ~TYPE_QUAL_VOLATILE;
   type = cp_build_qualified_type (type, quals);
   return get_reflection_raw (loc, type);
@@ -5431,7 +5438,7 @@ eval_add_const (location_t loc, tree type)
   type = strip_typedefs (type);
   if (!TYPE_REF_P (type) && !FUNC_OR_METHOD_TYPE_P (type))
     {
-      int quals = cp_type_quals (type);
+      auto quals = cp_type_quals (type);
       quals |= TYPE_QUAL_CONST;
       type = cp_build_qualified_type (type, quals);
     }
@@ -5449,7 +5456,7 @@ eval_add_volatile (location_t loc, tree type)
   type = strip_typedefs (type);
   if (!TYPE_REF_P (type) && !FUNC_OR_METHOD_TYPE_P (type))
     {
-      int quals = cp_type_quals (type);
+      auto quals = cp_type_quals (type);
       quals |= TYPE_QUAL_VOLATILE;
       type = cp_build_qualified_type (type, quals);
     }
@@ -5467,7 +5474,7 @@ eval_add_cv (location_t loc, tree type)
   type = strip_typedefs (type);
   if (!TYPE_REF_P (type) && !FUNC_OR_METHOD_TYPE_P (type))
     {
-      int quals = cp_type_quals (type);
+      auto quals = cp_type_quals (type);
       quals |= (TYPE_QUAL_CONST | TYPE_QUAL_VOLATILE);
       type = cp_build_qualified_type (type, quals);
     }
@@ -5558,7 +5565,7 @@ eval_make_signed (location_t loc, const constexpr_ctx *ctx, tree type,
     ret = c_common_signed_or_unsigned_type (unsignedp, type);
   if (ret != type)
     {
-      int quals = cp_type_quals (type);
+      auto quals = cp_type_quals (type);
       quals &= (TYPE_QUAL_CONST | TYPE_QUAL_VOLATILE);
       ret = cp_build_qualified_type (ret, quals);
     }
@@ -5806,6 +5813,38 @@ eval_tuple_element (location_t loc, const constexpr_ctx *ctx, tree i,
   TREE_VEC_ELT (args, 0) = i;
   TREE_VEC_ELT (args, 1) = type;
   return finish_library_type_trait (loc, ctx, "tuple_element",
+				    args, call, non_constant_p, jump_target,
+				    fun);
+}
+
+/* Process std::meta::is_{,nothrow_}applicable_type.  */
+
+static tree
+eval_is_applicable_type (location_t loc, const constexpr_ctx *ctx,
+			 tree fn, tree tuple, tree call,
+			 bool *non_constant_p, tree *jump_target, tree fun,
+			 const char *name)
+{
+  /* Create std::is_applicable<FN, TUPLE>::value.  */
+  tree args = make_tree_vec (2);
+  TREE_VEC_ELT (args, 0) = fn;
+  TREE_VEC_ELT (args, 1) = tuple;
+  return finish_library_value_trait (loc, ctx, name, args, call,
+				     non_constant_p, jump_target, fun);
+}
+
+/* Process std::meta::apply_result.  */
+
+static tree
+eval_apply_result (location_t loc, const constexpr_ctx *ctx, tree fn,
+		   tree tuple, tree call, bool *non_constant_p,
+		   tree *jump_target, tree fun)
+{
+  /* Create std::apply_result<FN, TUPLE>::type.  */
+  tree args = make_tree_vec (2);
+  TREE_VEC_ELT (args, 0) = fn;
+  TREE_VEC_ELT (args, 1) = tuple;
+  return finish_library_type_trait (loc, ctx, "apply_result",
 				    args, call, non_constant_p, jump_target,
 				    fun);
 }
@@ -6168,10 +6207,14 @@ eval_data_member_spec (location_t loc, const constexpr_ctx *ctx,
 	  if (len >= 64)
 	    XDELETEVEC (namep);
 	  if (!cpp_valid_identifier (parse_in, ostr.text))
-	    return throw_exception (loc, ctx,
-				    "name is not a valid identifier",
-				    fun, non_constant_p, jump_target);
+	    {
+	      free (const_cast <unsigned char *> (ostr.text));
+	      return throw_exception (loc, ctx,
+				      "name is not a valid identifier",
+				      fun, non_constant_p, jump_target);
+	    }
 	  args[i] = get_identifier ((const char *) ostr.text);
+	  free (const_cast <unsigned char *> (ostr.text));
 	  switch (get_identifier_kind (args[i]))
 	    {
 	    case cik_keyword:
@@ -7619,7 +7662,7 @@ eval_exception__S_exception_cvt_tofrom_utf8 (location_t loc,
      of non-UTF8 SOURCE_CHARSET.  First translate from {exec charset,UTF-8} to
      SOURCE_CHARSET...  */
   cpp_string istr, ostr;
-  istr.len = TREE_STRING_LENGTH (str) + 1;
+  istr.len = TREE_STRING_LENGTH (str);
   istr.text = (const unsigned char *) TREE_STRING_POINTER (str);
   const char *name;
   if (!cpp_translate_string (parse_in, &istr, &ostr,
@@ -7686,18 +7729,25 @@ extract_ref (location_t loc, const constexpr_ctx *ctx, tree T, tree r,
       if (adju != error_mark_node
 	  && adjt != error_mark_node
 	  && is_convertible (adju, adjt)
-	  && (!var_p || is_constant_expression (r)))
+	  && (!var_p
+	      || decl_constant_var_p (r)
+	      || cxx_constexpr_in_eval_lifetime_p (ctx, r)))
 	{
 	  if (TYPE_REF_P (TREE_TYPE (r)))
 	    {
-	      r = DECL_INITIAL (r);
-	      r = maybe_get_reference_referent (r);
-	      gcc_checking_assert (!TYPE_REF_P (TREE_TYPE (r)));
+	      bool nc = false, ovf = false;
+	      tree jt = NULL_TREE;
+	      r = cxx_eval_constant_expression (ctx, convert_from_reference (r),
+						vc_glvalue, &nc, &ovf, &jt);
+	      if (nc || jt)
+		goto throw_;
+	      gcc_checking_assert (!TYPE_P (r));
 	    }
-	  return build_address (r);
+	  return build_nop (T, build_address (r));
 	}
     }
 
+throw_:
   return throw_exception (loc, ctx, "value cannot be extracted", fun,
 			  non_constant_p, jump_target);
 }
@@ -8151,6 +8201,12 @@ process_metafunction (const constexpr_ctx *ctx, tree fun, tree call,
       default:
 	gcc_unreachable ();
       }
+
+  /* Some of the eval_ functions build new trees and in a template
+     that could produce template trees.  The subsequent evaluation
+     cannot process such trees, though, so force a non-template
+     context.  This assumes that the call is not instantiation-dependent.  */
+  processing_template_decl_sentinel ptds;
 
   switch (minfo->code)
     {
@@ -8712,6 +8768,17 @@ process_metafunction (const constexpr_ctx *ctx, tree fun, tree call,
     case METAFN_TUPLE_ELEMENT:
       return eval_tuple_element (loc, ctx, expr, h1, call,
 				 non_constant_p, jump_target, fun);
+    case METAFN_IS_APPLICABLE_TYPE:
+      return eval_is_applicable_type (loc, ctx, h, h1, call,
+				      non_constant_p, jump_target, fun,
+				      "is_applicable");
+    case METAFN_IS_NOTHROW_APPLICABLE_TYPE:
+      return eval_is_applicable_type (loc, ctx, h, h1, call,
+				      non_constant_p, jump_target, fun,
+				      "is_nothrow_applicable");
+    case METAFN_APPLY_RESULT:
+      return eval_apply_result (loc, ctx, h, h1, call,
+				non_constant_p, jump_target, fun);
     case METAFN_VARIANT_SIZE:
       return eval_variant_size (loc, ctx, h, call, non_constant_p,
 				jump_target, fun);
@@ -9253,7 +9320,7 @@ valid_splice_for_member_access_p (const_tree t, bool decls_only_p/*=true*/)
    splice is used in foo.[: bar :] or foo->[: bar :] context.  TEMPLATE_P is
    true if the splice-expression was preceded by 'template'.  TARGS_P is true
    if there were template arguments.  COMPLAIN_P is true if any errors should
-   be emitted.  Returns true is no problems are found, false otherwise.  */
+   be emitted.  Returns true if no problems are found, false otherwise.  */
 
 bool
 check_splice_expr (location_t loc, location_t start_loc, tree t,
@@ -9362,6 +9429,33 @@ check_splice_expr (location_t loc, location_t start_loc, tree t,
       return false;
     }
 
+  /* [expr.prim.splice]/2 doesn't allow for the splice-expression of the form
+     splice-specifier to designate a template.  But we accept a function
+     template here as an extension, because it would be valid if the 'template'
+     keyword were present.  */
+  if (!template_p
+      && !targs_p
+      && TREE_CODE (t) == TEMPLATE_DECL
+      && !DECL_FUNCTION_TEMPLATE_P (t))
+    {
+      if (complain_p)
+	error_at (loc, "cannot use template %qE in a splice expression", t);
+      return false;
+    }
+
+  /* [expr.prim.splice]/4 allows only function and variable templates in the
+     template splice-specialization-specifier form.  */
+  if (targs_p
+      && TREE_CODE (t) == TEMPLATE_DECL
+      && !DECL_FUNCTION_TEMPLATE_P (t)
+      && !variable_template_p (t))
+    {
+      if (complain_p)
+	error_at (loc, "expected a reflection of a function or variable "
+		  "template");
+      return false;
+    }
+
   /* [expr.prim.splice]/2: "The expression is ill-formed if S [the construct
      designated by splice-specifier] is
      -- a local entity such that there is a lambda scope that intervenes
@@ -9454,6 +9548,17 @@ check_splice_expr (location_t loc, location_t start_loc, tree t,
 			   || dependent_splice_p (t));
     }
 
+  if (complain_p
+      && !template_p
+      /* No 'template' but there were template arguments?  */
+      && (targs_p
+	  /* No 'template' but the splice-specifier designates a function
+	     template?  */
+	  || reflection_function_template_p (t))
+      && warning_enabled_at (loc, OPT_Wmissing_template_keyword))
+    /* Were 'template' present, this would be valid code, so keep going.  */
+    missing_template_diag (loc, diagnostics::kind::pedwarn);
+
   return true;
 }
 
@@ -9478,6 +9583,29 @@ dependent_splice_p (const_tree t)
   return (TREE_CODE (t) == SPLICE_EXPR
 	  || (TREE_CODE (t) == TEMPLATE_ID_EXPR
 	      && TREE_CODE (TREE_OPERAND (t, 0)) == SPLICE_EXPR));
+}
+
+/* Check if SPLICE is a valid namespace splice.  Returns true if no problems
+   are found, false otherwise.  */
+
+bool
+check_namespace_splice (cp_expr splice)
+{
+  if (TREE_CODE (splice) != NAMESPACE_DECL && !dependent_namespace_p (splice))
+    {
+      auto_diagnostic_group d;
+      error_at (splice.get_location (), "expected a reflection of "
+		"a namespace");
+      inform_tree_category (splice);
+      return false;
+    }
+  else if (splice == global_namespace)
+    {
+      error_at (splice.get_location (), "splice of the global namespace "
+		"can only appear in a nested-name-specifier");
+      return false;
+    }
+  return true;
 }
 
 /* Annotation index for mangling.  */

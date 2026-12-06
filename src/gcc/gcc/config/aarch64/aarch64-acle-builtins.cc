@@ -49,6 +49,7 @@
 #include "attribs.h"
 #include "value-range.h"
 #include "tree-ssanames.h"
+#include "gimple-ssa.h"
 #include "aarch64-acle-builtins.h"
 #include "aarch64-sve-builtins-base.h"
 #include "aarch64-sve-builtins-sve2.h"
@@ -187,17 +188,21 @@ constexpr group_suffix_info group_suffixes[] = {
 };
 
 constexpr const aarch64_acle::function_group_info neon_function_groups[] = {
-#define DEF_NEON_FUNCTION(NAME, TYPES, SHAPE_ARGS)			\
+#define DEF_NEON_FUNCTION_GS(NAME, TYPES, GROUPS, SHAPE_ARGS)		\
   {									\
     /* .base_name  = */ #NAME,						\
     /* .base       = */ &aarch64_acle::functions::NAME,			\
     /* .shape      = */ &aarch64_acle::shapes::SHAPE_NAME (NAME, TYPES),\
     /* .types      = */ aarch64_acle::types_##TYPES,			\
-    /* .groups     = */ aarch64_acle::groups_none,			\
+    /* .groups     = */ aarch64_acle::groups_##GROUPS,			\
     /* .preds      = */ aarch64_acle::preds_none,			\
     /* .extensions = */ aarch64_required_extensions::REQUIRED_EXTENSIONS,\
     /* .fpm_mode   = */ aarch64_acle::FPM_unused,			\
   },
+
+#define DEF_NEON_FUNCTION(NAME, TYPES, SHAPE_ARGS)			\
+  DEF_NEON_FUNCTION_GS (NAME, TYPES, none, SHAPE_ARGS)
+
 #include "aarch64-neon-builtins.def"
 };
 
@@ -565,6 +570,47 @@ sve_alignment_switcher::~sve_alignment_switcher ()
   maximum_field_alignment = m_old_maximum_field_alignment;
 }
 
+/* Return the number of functions that the NUM_GROUPS entries of GROUPS
+   define.  build_all expands each group over every combination of its
+   predication, group and type suffixes, so mirror that here.  */
+static constexpr unsigned int
+count_functions (const function_group_info *groups, unsigned int num_groups)
+{
+  unsigned int count = 0;
+  for (unsigned int i = 0; i < num_groups; ++i)
+    {
+      unsigned int npreds = 0;
+      while (groups[i].preds[npreds] != NUM_PREDS)
+	++npreds;
+
+      unsigned int ngroups = 0;
+      while (groups[i].groups[ngroups] != NUM_GROUP_SUFFIXES)
+	++ngroups;
+
+      /* build_all always builds the first type suffix, then continues until
+	 the sentinel.  */
+      unsigned int ntypes = 1;
+      if (groups[i].types[0][0] != NUM_TYPE_SUFFIXES)
+	while (groups[i].types[ntypes][0] != NUM_TYPE_SUFFIXES)
+	  ++ntypes;
+
+      count += npreds * ngroups * ntypes;
+    }
+  return count;
+}
+
+/* The number of functions that the ACLE pragmas can register between them.
+   Derived from the function tables themselves, so that it stays right as
+   intrinsics are added.  The tables are constexpr, so this is folded at
+   compiler build time.  */
+static constexpr unsigned int max_registered_functions
+  = (count_functions (neon_function_groups, ARRAY_SIZE (neon_function_groups))
+     + count_functions (function_groups, ARRAY_SIZE (function_groups))
+     + count_functions (neon_sve_function_groups,
+			ARRAY_SIZE (neon_sve_function_groups))
+     + count_functions (sme_function_groups,
+			ARRAY_SIZE (sme_function_groups)));
+
 function_builder::function_builder (handle_pragma_index pragma_index,
 				    bool function_nulls)
 {
@@ -582,8 +628,23 @@ function_builder::function_builder (handle_pragma_index pragma_index,
 
   gcc_obstack_init (&m_string_obstack);
 
+  /* The pragmas register several thousand functions between them, so starting
+     from a small table just means rehashing all of them several times over.
+     The table and the vector are shared by all the pragmas, so size them once,
+     for all of the pragmas together, when the first one is handled.
+     max_registered_functions is a lower bound rather than an exact count:
+     it mirrors build_all, but a shape is free to expand a group further, for
+     instance over several mode suffixes.  Double it, which also keeps the
+     table under the m_size * 3 <= m_n_elements * 4 point at which it would
+     expand.  */
   if (!function_table)
-    function_table = hash_table<registered_function_hasher>::create_ggc (1023);
+    {
+      function_table = hash_table<registered_function_hasher>::create_ggc
+	(max_registered_functions * 2);
+
+      /* Each instance can also register a decl for its overloaded alias.  */
+      vec_safe_reserve (registered_functions, max_registered_functions * 2);
+    }
 }
 
 function_builder::~function_builder ()
@@ -703,39 +764,58 @@ add_shared_state_attribute (const char *name, bool is_in, bool is_out,
   return attrs;
 }
 
+/* The attribute lists that get_attributes has built so far, indexed by the
+   values that determine their contents.  See get_attributes for how the index
+   is formed.  */
+static GTY(()) tree attribute_cache[2 * 3 * 3 * 16];
+
 /* Return the appropriate function attributes for INSTANCE, which requires
-   the architecture extensions in REQUIRED_EXTENSIONS.  */
+   the architecture extensions in REQUIRED_EXTENSIONS.  The result depends only
+   on the streaming mode, the kind of global state that INSTANCE accesses,
+   whether it can trap and which of the ZA and ZT0 state it reads and writes,
+   so there are only a few distinct lists.  Build each one once and share it
+   between all the decls that need it.  */
 tree
 function_builder::get_attributes (const function_instance &instance,
 				  aarch64_required_extensions
 				    required_extensions)
 {
+  unsigned int flags = instance.call_properties ();
+  unsigned int streaming = (required_extensions.sm_off == 0 ? 0
+			    : required_extensions.sm_on != 0 ? 1 : 2);
+  unsigned int memory = (instance.modifies_global_state_p () ? 2
+			 : instance.reads_global_state_p () ? 1 : 0);
+  bool nothrow = !flag_non_call_exceptions || !instance.could_trap_p ();
+  unsigned int state = (((flags & CP_READ_ZA) ? 1 : 0)
+			| ((flags & CP_WRITE_ZA) ? 2 : 0)
+			| ((flags & CP_READ_ZT0) ? 4 : 0)
+			| ((flags & CP_WRITE_ZT0) ? 8 : 0));
+  tree &cached = attribute_cache[((streaming * 3 + memory) * 2 + nothrow) * 16
+				 + state];
+  if (cached)
+    return cached;
+
   tree attrs = NULL_TREE;
 
-  if (required_extensions.sm_off == 0)
+  if (streaming == 0)
     attrs = add_attribute ("arm", "streaming", NULL_TREE, attrs);
-  else if (required_extensions.sm_on != 0)
+  else if (streaming == 1)
     attrs = add_attribute ("arm", "streaming_compatible", NULL_TREE, attrs);
 
-  attrs = add_shared_state_attribute ("in", true, false,
-				      instance.call_properties (), attrs);
-  attrs = add_shared_state_attribute ("out", false, true,
-				      instance.call_properties (), attrs);
-  attrs = add_shared_state_attribute ("inout", true, true,
-				      instance.call_properties (), attrs);
+  attrs = add_shared_state_attribute ("in", true, false, flags, attrs);
+  attrs = add_shared_state_attribute ("out", false, true, flags, attrs);
+  attrs = add_shared_state_attribute ("inout", true, true, flags, attrs);
 
-  if (!instance.modifies_global_state_p ())
-    {
-      if (instance.reads_global_state_p ())
-	attrs = add_attribute ("pure", attrs);
-      else
-	attrs = add_attribute ("const", attrs);
-    }
+  if (memory == 0)
+    attrs = add_attribute ("const", attrs);
+  else if (memory == 1)
+    attrs = add_attribute ("pure", attrs);
 
-  if (!flag_non_call_exceptions || !instance.could_trap_p ())
+  if (nothrow)
     attrs = add_attribute ("nothrow", attrs);
 
-  return add_attribute ("leaf", attrs);
+  cached = add_attribute ("leaf", attrs);
+  return cached;
 }
 
 /* Add a function called NAME with type FNTYPE and attributes ATTRS.
@@ -1291,7 +1371,7 @@ function_resolver::infer_pointer_type (unsigned int argno,
     {
       error_at (location, "passing %qT to argument %d of %qE, but %qT is not"
 		" a valid SVE element type", actual, argno + 1, fndecl,
-		build_qualified_type (target, 0));
+		build_qualified_type (target, TYPE_UNQUALIFIED));
       return NUM_TYPE_SUFFIXES;
     }
   unsigned int bits = type_suffixes[type].element_bits;
@@ -2760,6 +2840,17 @@ function_checker::check ()
   return shape->check (*this);
 }
 
+/* Return a variable of type TYPE that is suitable for holding an
+   intermediate value, in a form appropriate to the current stage of
+   compilation.  */
+tree
+build_var (tree type)
+{
+  return gimple_in_ssa_p (cfun) && is_gimple_reg_type (type)
+	   ? make_ssa_name (type)
+	   : create_tmp_var (type);
+}
+
 /* Return true if V is a vector constant and if, for every in-range integer I,
    element STEP*I is equal to element 0.  */
 bool
@@ -2803,15 +2894,15 @@ is_pfalse (tree v)
 gimple_folder::gimple_folder (const function_instance &instance, tree fndecl,
 			      gimple_stmt_iterator *gsi_in, gcall *call_in)
   : function_call_info (gimple_location (call_in), instance, fndecl),
-    gsi (gsi_in), call (call_in), lhs (gimple_call_lhs (call_in))
+    gsi (gsi_in), call (call_in), m_lhs (gimple_call_lhs (call_in)),
+    ret_type (TREE_TYPE (TREE_TYPE (fndecl))), stmts (nullptr)
 {
 }
 
 /* VALUE might be a vector of type VECTYPE or a single scalar element.
-   Duplicate it into a vector of type VECTYPE in the latter case, adding any
-   new statements to STMTS.  */
+   Duplicate it into a vector of type VECTYPE in the latter case.  */
 tree
-gimple_folder::force_vector (gimple_seq &stmts, tree vectype, tree value)
+gimple_folder::force_vector (tree vectype, tree value)
 {
   if (!VECTOR_TYPE_P (TREE_TYPE (value)))
     value = gimple_build_vector_from_val (&stmts, vectype, value);
@@ -2819,10 +2910,9 @@ gimple_folder::force_vector (gimple_seq &stmts, tree vectype, tree value)
 }
 
 /* Convert predicate argument ARGNO so that it has the type appropriate for
-   an operation on VECTYPE.  Add any new statements to STMTS.  */
+   an operation on VECTYPE.  */
 tree
-gimple_folder::convert_pred (gimple_seq &stmts, tree vectype,
-			     unsigned int argno)
+gimple_folder::convert_pred (tree vectype, unsigned int argno)
 {
   tree pred = gimple_call_arg (call, argno);
   if (known_eq (TYPE_VECTOR_SUBPARTS (TREE_TYPE (pred)),
@@ -2834,10 +2924,9 @@ gimple_folder::convert_pred (gimple_seq &stmts, tree vectype,
 }
 
 /* Return a pointer to the address in a contiguous load or store,
-   given that each memory vector has type VECTYPE.  Add any new
-   statements to STMTS.  */
+   given that each memory vector has type VECTYPE.  */
 tree
-gimple_folder::fold_contiguous_base (gimple_seq &stmts, tree vectype)
+gimple_folder::fold_contiguous_base (tree vectype)
 {
   tree base = gimple_call_arg (call, 1);
   if (mode_suffix_id == MODE_vnum)
@@ -2850,6 +2939,28 @@ gimple_folder::fold_contiguous_base (gimple_seq &stmts, tree vectype)
 			   base, offset);
     }
   return base;
+}
+
+/* Common code to fold a contiguous load intrinsic call into a gimple
+   call to IFN_CODE.  */
+gimple *
+gimple_folder::fold_contiguous_load (internal_fn ifn_code)
+{
+  if (vectors_per_tuple () != 1)
+    return nullptr;
+
+  tree vectype = vector_type (0);
+
+  /* Get the predicate and base pointer.  */
+  tree pred = convert_pred (vectype, 0);
+  tree base = fold_contiguous_base (vectype);
+  tree els = build_zero_cst (vectype);
+
+  tree cookie = load_store_cookie (TREE_TYPE (vectype));
+  gcall *new_call = gimple_build_call_internal (ifn_code, 4,
+						base, cookie, pred, els);
+  gimple_call_set_lhs (new_call, lhs ());
+  return new_call;
 }
 
 /* Return the alignment and TBAA argument to an internal load or store
@@ -2929,17 +3040,16 @@ gimple_folder::fold_pfalse ()
       return nullptr;
     }
   if ((pred == PRED_x || pred == PRED_z) && is_pfalse (gp))
-    return fold_call_to (build_zero_cst (TREE_TYPE (lhs)));
+    return fold_call_to (build_zero_cst (ret_type));
   if (pred == PRED_implicit && is_pfalse (gp))
     {
       unsigned int flags = call_properties ();
       /* Folding to lhs = {0, ...} is not appropriate for intrinsics with
 	 AGGREGATE types as lhs.  */
-      if ((flags & CP_READ_MEMORY)
-	  && !AGGREGATE_TYPE_P (TREE_TYPE (lhs)))
-	return fold_call_to (build_zero_cst (TREE_TYPE (lhs)));
+      if ((flags & CP_READ_MEMORY) && !AGGREGATE_TYPE_P (ret_type))
+	return fold_call_to (build_zero_cst (ret_type));
       if (flags & (CP_WRITE_MEMORY | CP_PREFETCH_MEMORY))
-	return fold_to_stmt_vops (gimple_build_nop ());
+	return gimple_build_nop ();
     }
   return nullptr;
 }
@@ -2956,10 +3066,8 @@ gimple_folder::convert_and_fold (tree type,
 {
   gcc_assert (VECTOR_TYPE_P (type)
 	      && TYPE_MODE (type) != VNx16BImode);
-  tree old_ty = TREE_TYPE (lhs);
-  gimple_seq stmts = NULL;
-  bool convert_lhs_p = !useless_type_conversion_p (type, old_ty);
-  tree lhs_conv = convert_lhs_p ? make_ssa_name (type) : lhs;
+  bool convert_lhs_p = !useless_type_conversion_p (type, ret_type);
+  tree lhs_conv = convert_lhs_p ? make_ssa_name (type) : lhs ();
   unsigned int num_args = gimple_call_num_args (call);
   auto_vec<tree, 16> args_conv;
   args_conv.safe_grow (num_args);
@@ -2975,11 +3083,10 @@ gimple_folder::convert_and_fold (tree type,
     }
 
   gimple *new_stmt = fp (*this, lhs_conv, args_conv);
-  gsi_insert_seq_before (gsi, stmts, GSI_SAME_STMT);
   if (convert_lhs_p)
     {
-      tree t = build1 (VIEW_CONVERT_EXPR, old_ty, lhs_conv);
-      gimple *g = gimple_build_assign (lhs, VIEW_CONVERT_EXPR, t);
+      tree t = build1 (VIEW_CONVERT_EXPR, ret_type, lhs_conv);
+      gimple *g = gimple_build_assign (lhs (), VIEW_CONVERT_EXPR, t);
       gsi_insert_after (gsi, g, GSI_SAME_STMT);
     }
   return new_stmt;
@@ -2989,14 +3096,14 @@ gimple_folder::convert_and_fold (tree type,
 gimple *
 gimple_folder::fold_to_cstu (poly_uint64 val)
 {
-  return gimple_build_assign (lhs, build_int_cstu (TREE_TYPE (lhs), val));
+  return gimple_build_assign (lhs (), build_int_cstu (ret_type, val));
 }
 
 /* Fold the call to a PTRUE, taking the element size from type suffix 0.  */
 gimple *
 gimple_folder::fold_to_ptrue ()
 {
-  tree svbool_type = TREE_TYPE (lhs);
+  tree svbool_type = ret_type;
   tree bool_type = TREE_TYPE (svbool_type);
   unsigned int element_bytes = type_suffix (0).element_bytes;
 
@@ -3006,7 +3113,7 @@ gimple_folder::fold_to_ptrue ()
   builder.quick_push (build_all_ones_cst (bool_type));
   for (unsigned int i = 1; i < element_bytes; ++i)
     builder.quick_push (build_zero_cst (bool_type));
-  return gimple_build_assign (lhs, builder.build ());
+  return gimple_build_assign (lhs (), builder.build ());
 }
 
 /* Fold the call to a PFALSE.  */
@@ -3014,7 +3121,7 @@ gimple *
 gimple_folder::fold_to_pfalse ()
 {
   if (type_suffix (0).tclass == TYPE_bool)
-    return gimple_build_assign (lhs, build_zero_cst (TREE_TYPE (lhs)));
+    return gimple_build_assign (lhs (), build_zero_cst (ret_type));
 
   if (type_suffix (0).tclass == TYPE_count)
     {
@@ -3031,10 +3138,10 @@ gimple_folder::fold_to_pfalse ()
 gimple *
 gimple_folder::fold_to_vl_pred (unsigned int vl)
 {
-  tree vectype = TREE_TYPE (lhs);
+  tree vectype = ret_type;
   unsigned int element_bytes = type_suffix (0).element_bytes;
   tree pred = aarch64_fold_sve_ptrue_vl (vectype, vl, element_bytes);
-  return gimple_build_assign (lhs, pred);
+  return gimple_build_assign (lhs (), pred);
 }
 
 /* Try to fold the call to a constant, given that, for integers, the call
@@ -3051,7 +3158,7 @@ gimple_folder::fold_const_binary (enum tree_code code)
   if (type_suffix (0).integer_p
       && (pred == PRED_x || is_ptrue (pg, type_suffix (0).element_bytes)))
     if (tree res = vector_const_binop (code, op1, op2, aarch64_const_binop))
-      return gimple_build_assign (lhs, res);
+      return gimple_build_assign (lhs (), res);
 
   return NULL;
 }
@@ -3064,45 +3171,44 @@ gimple_folder::fold_active_lanes_to (tree x)
   /* If predication is _x or the predicate is ptrue, fold to X.  */
   if (pred == PRED_x
       || is_ptrue (gimple_call_arg (call, 0), type_suffix (0).element_bytes))
-    return gimple_build_assign (lhs, x);
+    return gimple_build_assign (lhs (), x);
 
   /* If the predication is _z or _m, calculate a vector that supplies the
      values of inactive lanes (the first vector argument for m and a zero
      vector from z).  */
   tree vec_inactive;
   if (pred == PRED_z)
-    vec_inactive = build_zero_cst (TREE_TYPE (lhs));
+    vec_inactive = build_zero_cst (ret_type);
   else
     vec_inactive = gimple_call_arg (call, 1);
   if (operand_equal_p (x, vec_inactive, 0))
-    return gimple_build_assign (lhs, x);
+    return gimple_build_assign (lhs (), x);
 
-  gimple_seq stmts = NULL;
-  tree pred = convert_pred (stmts, vector_type (0), 0);
-  x = force_vector (stmts, TREE_TYPE (lhs), x);
-  gsi_insert_seq_before (gsi, stmts, GSI_SAME_STMT);
-  return gimple_build_assign (lhs, VEC_COND_EXPR, pred, x, vec_inactive);
+  tree pred = convert_pred (vector_type (0), 0);
+  x = force_vector (ret_type, x);
+  return gimple_build_assign (lhs (), VEC_COND_EXPR, pred, x, vec_inactive);
 }
 
 /* Fold call to assignment statement lhs = t.  */
 gimple *
 gimple_folder::fold_call_to (tree t)
 {
-  if (types_compatible_p (TREE_TYPE (lhs), TREE_TYPE (t)))
-    return fold_to_stmt_vops (gimple_build_assign (lhs, t));
+  if (types_compatible_p (ret_type, TREE_TYPE (t)))
+    return gimple_build_assign (lhs (), t);
 
-  tree rhs = build1 (VIEW_CONVERT_EXPR, TREE_TYPE (lhs), t);
-  return fold_to_stmt_vops (gimple_build_assign (lhs, VIEW_CONVERT_EXPR, rhs));
+  tree rhs = build1 (VIEW_CONVERT_EXPR, ret_type, t);
+  return gimple_build_assign (lhs (), VIEW_CONVERT_EXPR, rhs);
 }
 
-/* Fold call to G, incl. adjustments to the virtual operands.  */
-gimple *
-gimple_folder::fold_to_stmt_vops (gimple *g)
+/* Return an lhs that callers can use to represent the result of the call.
+   If the original call had no lhs, create a temporary of the appropriate
+   form for the current stage of compilation.  */
+tree
+gimple_folder::lhs () const
 {
-  gimple_seq stmts = NULL;
-  gimple_seq_add_stmt_without_update (&stmts, g);
-  gsi_replace_with_seq_vops (gsi, stmts);
-  return g;
+  if (!m_lhs)
+    m_lhs = build_var (ret_type);
+  return m_lhs;
 }
 
 /* Try to fold the call.  Return the new statement on success and null
@@ -3115,19 +3221,26 @@ gimple_folder::fold ()
   if (!TARGET_SIMD && !TARGET_SVE)
     return NULL;
 
-  /* Create a placeholder variable for the result.
-     This allows implementers of `fold` to assume `lhs` will never be null.
-     If the result is unused, it will be optimized away later.  */
-  if (!lhs && TREE_TYPE (gimple_call_fntype (call)) != void_type_node)
-    lhs = create_tmp_var (TREE_TYPE (gimple_call_fntype (call)));
-
   /* First try some simplifications that are common to many functions.  */
-  if (auto *call = redirect_pred_x ())
-    return call;
-  if (auto *call = fold_pfalse ())
-    return call;
+  gimple *res = redirect_pred_x ();
+  if (!res)
+    res = fold_pfalse ();
+  if (!res)
+    res = base->fold (*this);
 
-  return base->fold (*this);
+  if (res == call)
+    /* Folds can only reuse the existing call if there are no extra vops
+       to worry about.  */
+    gsi_insert_seq_before (gsi, stmts, GSI_SAME_STMT);
+  else if (res)
+    {
+      gimple_seq_add_stmt_without_update (&stmts, res);
+      if (gimple_in_ssa_p (cfun))
+	gsi_replace_with_seq_vops (gsi, stmts);
+      else
+	gsi_replace_with_seq (gsi, stmts, true);
+    }
+  return res;
 }
 
 /* Force EXPR to be a GIMPLE value, putting it into a new variable if
@@ -3138,10 +3251,9 @@ gimple_folder::force_val (tree expr)
   if (is_gimple_val (expr))
     return expr;
 
-  auto type = TREE_TYPE (expr);
-  auto var = create_tmp_var (type);
+  auto var = build_var (TREE_TYPE (expr));
   auto stmt = gimple_build_assign (var, expr);
-  gsi_insert_before (this->gsi, stmt, GSI_SAME_STMT);
+  gimple_seq_add_stmt_without_update (&stmts, stmt);
   return var;
 }
 
@@ -3151,19 +3263,7 @@ gassign *
 gimple_folder::assign (tree lhs, tree rhs)
 {
   auto stmt = gimple_build_assign (lhs, rhs);
-  gsi_insert_before (this->gsi, stmt, GSI_SAME_STMT);
-  return stmt;
-}
-
-/* Insert a `lhs = code<rhs1, rhs2, rhs3>` statement before the current
-   statement.
-   Returns the new statement.  */
-gassign *
-gimple_folder::assign (tree lhs, tree_code code, tree rhs1, tree rhs2,
-		       tree rhs3)
-{
-  auto stmt = gimple_build_assign (lhs, code, rhs1, rhs2, rhs3);
-  gsi_insert_before (this->gsi, stmt, GSI_SAME_STMT);
+  gimple_seq_add_stmt_without_update (&stmts, stmt);
   return stmt;
 }
 
@@ -4163,15 +4263,15 @@ register_svprfop ()
 						      "svprfop", &values);
 }
 
-static bool arm_neon_h_handled = false;
+static GTY(()) bool arm_neon_h_handled = false;
 
-static bool arm_sve_h_handled = false;
+static GTY(()) bool arm_sve_h_handled = false;
 static location_t arm_sve_h_location;
 
-static bool arm_sme_h_handled = false;
+static GTY(()) bool arm_sme_h_handled = false;
 static location_t arm_sme_h_location;
 
-static bool arm_neon_sve_bridge_h_handled = false;
+static GTY(()) bool arm_neon_sve_bridge_h_handled = false;
 static location_t arm_neon_sve_bridge_h_location;
 
 /* Implement #pragma GCC aarch64 "arm_neon.h".  */

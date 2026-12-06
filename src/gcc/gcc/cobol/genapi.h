@@ -114,7 +114,8 @@ parser_add( size_t nC, cbl_num_result_t *C,
             size_t nA, cbl_refer_t *A,
             cbl_arith_format_t format,
             cbl_label_t *error,
-            cbl_label_t *not_error,            void *compute_error = NULL);  // This has to be cast to a tree pointer to int
+            cbl_label_t *not_error,
+            void *compute_error = NULL);  // This has to be cast to a tree pointer to int
 
 void parser_arith_error( cbl_label_t *name );
 void parser_arith_error_end( cbl_label_t *name );
@@ -166,13 +167,6 @@ parser_divide( const cbl_refer_t& quotient,
                const cbl_refer_t& dividend,
                enum cbl_round_t = truncation_e,
                const cbl_refer_t& remainder = cbl_refer_t());
-
-// void
-// parser_exponentiation(  cbl_refer_t cref,
-//                         cbl_refer_t aref,
-//                         cbl_refer_t bref,
-//                         cbl_round_t rounded = truncation_e );
-
 void
 parser_relop( struct cbl_field_t *tgt,
               struct cbl_refer_t a, enum relop_t, struct cbl_refer_t b );
@@ -334,6 +328,12 @@ void parser_move(struct cbl_refer_t to,
 void parser_move( size_t ntgt, cbl_refer_t *tgts,
                   cbl_refer_t src, cbl_round_t rounded=truncation_e );
 
+void parser_set_indices( size_t ntgt, cbl_refer_t *tgts,
+                         const cbl_refer_t& src );
+
+void parser_adjust_indices( const std::list<cbl_num_result_t>& tgts,
+                            const cbl_refer_t& step, bool down );
+
 void parser_initialize_table( size_t ntgt, cbl_refer_t src,
                               size_t nspan, const cbl_bytespan_t spans[],
                               size_t table, // symbol table index
@@ -490,8 +490,8 @@ parser_exception_file( cbl_field_t *tgt, cbl_file_t* file = NULL );
 
 void
 parser_intrinsic_convert(cbl_field_t *tgt,
-                         const cbl_refer_t& input,                           
-                         convert_type_t src_fmt, 
+                         const cbl_refer_t& input,
+                         convert_type_t src_fmt,
                          unsigned int   dst_fmt );
 
 void
@@ -642,7 +642,7 @@ tree parser_compile_dcls( const std::vector<uint64_t>& dcls );
 void parser_trim( cbl_field_t *tgt, const cbl_refer_t& input,
                   size_t how, const std::vector<cbl_refer_t>& args );
 
-void 
+void
 move_helper(tree        size_error,  // INT
             cbl_refer_t destref,
             cbl_refer_t sourceref,

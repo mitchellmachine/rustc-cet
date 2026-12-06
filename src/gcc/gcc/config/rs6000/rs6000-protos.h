@@ -154,7 +154,7 @@ extern void rs6000_emit_parity (rtx, rtx);
 extern rtx rs6000_machopic_legitimize_pic_address (rtx, machine_mode,
 						   rtx);
 extern rtx rs6000_allocate_stack_temp (machine_mode, bool, bool);
-extern align_flags rs6000_loop_align (rtx);
+extern align_flags rs6000_loop_align (rtx_insn *);
 extern void rs6000_split_logical (rtx [], enum rtx_code, bool, bool, bool);
 extern bool rs6000_function_pcrel_p (struct function *);
 extern bool rs6000_pcrel_p (void);
@@ -250,6 +250,7 @@ typedef struct {
   bool all_words_same;			/* Are the words all equal?  */
   bool all_half_words_same;		/* Are the half words all equal?  */
   bool all_bytes_same;			/* Are the bytes all equal?  */
+  machine_mode mode;			/* Original constant mode.  */
 } vec_const_128bit_type;
 
 extern bool vec_const_128bit_to_bytes (rtx, machine_mode,
@@ -257,6 +258,23 @@ extern bool vec_const_128bit_to_bytes (rtx, machine_mode,
 extern unsigned constant_generates_lxvkq (vec_const_128bit_type *);
 extern unsigned constant_generates_xxspltiw (vec_const_128bit_type *);
 extern unsigned constant_generates_xxspltidp (vec_const_128bit_type *);
+
+/* From float16.cc.  */
+/* Optimize bfloat16 and float16 operations.  */
+enum fp16_operation {
+  FP16_BINARY,				/* Bfloat16/float16 binary op.  */
+  FP16_FMA,				/* (a * b) + c.  */
+  FP16_FMS,				/* (a * b) - c.  */
+  FP16_NFMA,				/* - ((a * b) + c).  */
+  FP16_NFMS				/* - ((a * b) - c).  */
+};
+
+extern void fp16_vectorization (enum rtx_code, rtx, rtx, rtx, rtx,
+				enum fp16_operation);
+extern void bfloat16_operation_as_v4sf (enum rtx_code, rtx, rtx, rtx, rtx,
+					enum fp16_operation);
+extern bool bfloat16_to_v4sf_p (rtx, machine_mode);
+extern void bfloat16_to_v4sf_split (rtx, rtx);
 #endif /* RTX_CODE */
 
 #ifdef TREE_CODE

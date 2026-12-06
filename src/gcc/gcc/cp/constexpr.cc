@@ -53,6 +53,7 @@ do {									\
 static HOST_WIDE_INT find_array_ctor_elt (tree ary, tree dindex,
 					  bool insert = false);
 static int array_index_cmp (tree key, tree index);
+static bool check_for_failed_contracts (const constexpr_ctx *ctx);
 
 /* Returns true iff FUN is an instantiation of a constexpr function
    template or a defaulted constexpr function.  */
@@ -1247,7 +1248,16 @@ public:
 	return true;
     return false;
   }
- tree get_value (tree t)
+  /* This differs from !is_outside_lifetime in that it returns false if
+     T is not in the map.  */
+  bool in_eval_lifetime_p (tree t)
+  {
+    if (tree *p = values.get (t))
+      if (*p != void_node && *p != void_list_node)
+	return true;
+    return false;
+  }
+  tree get_value (tree t)
   {
     if (tree *p = values.get (t))
       if (*p != void_node && *p != void_list_node)
@@ -1320,10 +1330,11 @@ class modifiable_tracker
   constexpr_global_ctx *global;
   hash_set<tree> *previous_set;
 public:
-  modifiable_tracker (constexpr_global_ctx *g)
+  modifiable_tracker (constexpr_global_ctx *g, bool push = true)
     : global (g), previous_set (g->modifiable)
   {
-    global->modifiable = &set;
+    if (push)
+      global->modifiable = &set;
   }
   ~modifiable_tracker ()
   {
@@ -1402,6 +1413,15 @@ tree
 cxx_constexpr_consteval_block (const constexpr_ctx *ctx)
 {
   return ctx->global->consteval_block;
+}
+
+/* Return true if T's lifetime began within the core constant expression
+   currently under evaluation.  */
+
+bool
+cxx_constexpr_in_eval_lifetime_p (const constexpr_ctx *ctx, tree t)
+{
+  return ctx->global->in_eval_lifetime_p (t);
 }
 
 /* Predicates for the meaning of *jump_target.  */
@@ -2610,8 +2630,12 @@ is_within_lifetime (location_t loc, const constexpr_ctx *ctx, tree t, tree fun,
 	      inform (DECL_SOURCE_LOCATION (obj), "declared here");
 	    }
 	  else
-	    error_at (loc, "%qE on %qE from outside current evaluation "
-		      "is not a constant expression", DECL_NAME (fun), obj);
+	    {
+	      error_at (loc, "%qE on %qE from outside current evaluation "
+			"is not a constant expression", DECL_NAME (fun), obj);
+	      if (DECL_P (obj) && DECL_SOURCE_LOCATION (obj))
+		inform (DECL_SOURCE_LOCATION (obj), "from here");
+	    }
 	}
       *non_constant_p = true;
       return t;
@@ -3276,10 +3300,7 @@ addr_of_non_const_var (tree *tp, int *walk_subtrees, void *data)
     if (tree var = get_base_address (TREE_OPERAND (*tp, 0)))
       if (VAR_P (var) && TREE_STATIC (var))
 	{
-	  if (DECL_NAME (var) == heap_uninit_identifier
-	      || DECL_NAME (var) == heap_identifier
-	      || DECL_NAME (var) == heap_vec_uninit_identifier
-	      || DECL_NAME (var) == heap_vec_identifier)
+	  if (heap_var_p (var))
 	    return var;
 
 	  constexpr_global_ctx *global = (constexpr_global_ctx *) data;
@@ -3721,6 +3742,77 @@ cxx_eval_internal_function (const constexpr_ctx *ctx, tree t,
 	  }
 	return fold_build_builtin_bswapg_bitreverseg (loc, CALL_EXPR_IFN (t),
 						      arg);
+      }
+
+    case IFN_CLMUL:
+      {
+	tree args[3] = {};
+	for (int i = 0; i < call_expr_nargs (t); ++i)
+	  {
+	    args[i] = cxx_eval_constant_expression (ctx, CALL_EXPR_ARG (t, i),
+						    vc_prvalue, non_constant_p,
+						    overflow_p, jump_target);
+	    if (*jump_target)
+	      return NULL_TREE;
+	    if (*non_constant_p)
+	      return t;
+	  }
+	location_t loc = cp_expr_loc_or_input_loc (t);
+	if (TREE_CODE (args[0]) != INTEGER_CST
+	    || TREE_CODE (args[1]) != INTEGER_CST)
+	  {
+	    if (!ctx->quiet)
+	      error_at (loc, "call to internal function %qE", t);
+	    *non_constant_p = true;
+	    return t;
+	  }
+	unsigned int prec = TYPE_PRECISION (TREE_TYPE (args[0]));
+	wide_int res = wi::clmul (wi::to_wide (args[0]),
+				  wi::to_wide (args[1]),
+				  prec * (args[2] ? 2 : 1));
+	if (args[2] == NULL_TREE)
+	  return wide_int_to_tree (TREE_TYPE (t), res);
+	wide_int lo = wide_int::from (res, prec, UNSIGNED);
+	wide_int hi = wide_int::from (wi::rshift (res, prec, UNSIGNED),
+				      prec, UNSIGNED);
+	tree mod = build2_loc (loc, MODIFY_EXPR, void_type_node,
+			       build_fold_indirect_ref_loc (loc, args[2]),
+			       wide_int_to_tree (TREE_TYPE (t), hi));
+	cxx_eval_constant_expression (ctx, mod, vc_prvalue, non_constant_p,
+				      overflow_p, jump_target);
+	if (*jump_target)
+	  return NULL_TREE;
+	if (*non_constant_p)
+	  return t;
+	return wide_int_to_tree (TREE_TYPE (t), lo);
+      }
+
+    case IFN_BITCOMPRESS:
+    case IFN_BITEXPAND:
+      {
+	tree args[2] = {};
+	for (int i = 0; i < call_expr_nargs (t); ++i)
+	  {
+	    args[i] = cxx_eval_constant_expression (ctx, CALL_EXPR_ARG (t, i),
+						    vc_prvalue, non_constant_p,
+						    overflow_p, jump_target);
+	    if (*jump_target)
+	      return NULL_TREE;
+	    if (*non_constant_p)
+	      return t;
+	  }
+	location_t loc = cp_expr_loc_or_input_loc (t);
+	if (TREE_CODE (args[0]) != INTEGER_CST
+	    || TREE_CODE (args[1]) != INTEGER_CST)
+	  {
+	    if (!ctx->quiet)
+	      error_at (loc, "call to internal function %qE", t);
+	    *non_constant_p = true;
+	    return t;
+	  }
+	return fold_build_builtin_bitcompressg_bitexpandg (loc,
+							   CALL_EXPR_IFN (t),
+							   args[0], args[1]);
       }
 
     case IFN_VEC_CONVERT:
@@ -8221,10 +8313,7 @@ non_const_var_error (location_t loc, tree r, bool fundef_p)
 {
   auto_diagnostic_group d;
   tree type = TREE_TYPE (r);
-  if (DECL_NAME (r) == heap_uninit_identifier
-      || DECL_NAME (r) == heap_identifier
-      || DECL_NAME (r) == heap_vec_uninit_identifier
-      || DECL_NAME (r) == heap_vec_identifier)
+  if (heap_var_p (r))
     {
       if (constexpr_error (loc, fundef_p, "the content of uninitialized "
 			   "storage is not usable in a constant expression"))
@@ -8621,6 +8710,8 @@ cxx_eval_store_expression (const constexpr_ctx *ctx, tree t,
 	      else
 		error ("modification of %qE from outside current evaluation "
 		       "is not a constant expression", object);
+	      if (DECL_P (object) && DECL_SOURCE_LOCATION (object))
+		inform (DECL_SOURCE_LOCATION (object), "from here");
 	    }
 	}
       *non_constant_p = true;
@@ -10789,10 +10880,7 @@ cxx_eval_constant_expression (const constexpr_ctx *ctx, tree t,
 	    if (decl
 		&& VAR_P (decl)
 		&& DECL_ARTIFICIAL (decl)
-		&& (DECL_NAME (decl) == heap_identifier
-		    || DECL_NAME (decl) == heap_uninit_identifier
-		    || DECL_NAME (decl) == heap_vec_identifier
-		    || DECL_NAME (decl) == heap_vec_uninit_identifier))
+		&& heap_var_p (decl))
 	      /* OK */;
 	    /* P2738 (C++26): a conversion from a prvalue P of type "pointer to
 	       cv void" to a pointer-to-object type T unless P is a null
@@ -11208,42 +11296,52 @@ cxx_eval_constant_expression (const constexpr_ctx *ctx, tree t,
 	r = void_node;
 	/* Only record the first fail, and do not go further is the semantic
 	   is 'ignore'.  */
-	if (*non_constant_p || ctx->global->contract_statement
+	if (*non_constant_p
+	    || (ctx->global->contract_statement
+		&& contract_terminating_p (ctx->global->contract_statement))
 	    || contract_ignored_p (t))
 	  break;
 
 	tree cond = CONTRACT_CONDITION (t);
- 	if (!potential_rvalue_constant_expression (cond))
+	bool ctrct_non_const_p = !potential_rvalue_constant_expression (cond);
+	tree eval = boolean_true_node;
+	if (!ctrct_non_const_p)
  	  {
- 	    ctx->global->contract_statement = t;
- 	    ctx->global->contract_condition_non_const = true;
- 	    break;
+	    /* We need to evaluate and stash the result of this here, since
+	       whether it needs to be reported (and how) depends on whether the
+	       containing expression is otherwise const.  */
+	    bool ctrct_overflow_p = false;
+	    tree jmp_target = NULL_TREE;
+	    constexpr_ctx new_ctx = *ctx;
+	    new_ctx.quiet = true;
+	    /* The standard says a tentative evaluation uses the ignore
+	       semantic; we go ahead and check conditions during evaluation to
+	       avoid needing to do a second evaluation of anything involving
+	       contracts, but we need to avoid any modifications to objects
+	       from outside the predicate.  If we run into any such
+	       modifications, we set contract_condition_non_const; if the
+	       evaluation is otherwise constant, we'll try a non-tentative
+	       evaluation in _outermost_, which might succeed.
+
+	       During non-tentative evaluation, modification is OK.  */
+	    modifiable_tracker ms (new_ctx.global, /*push*/ctx->quiet);
+	    eval = (cxx_eval_constant_expression
+		    (&new_ctx, cond, vc_prvalue, &ctrct_non_const_p,
+		     &ctrct_overflow_p, &jmp_target));
 	  }
 
-	/* We need to evaluate and stash the result of this here, since whether
-	   it needs to be reported (and how) depends on whether the containing
-	   expression is otherwise const.  */
-	bool ctrct_non_const_p = false;
-	bool ctrct_overflow_p = false;
-	tree jmp_target = NULL_TREE;
-	constexpr_ctx new_ctx = *ctx;
-	new_ctx.quiet = true;
-	/* Avoid modification of existing values.  */
-	modifiable_tracker ms (new_ctx.global);
-	tree eval =
-	  cxx_eval_constant_expression (&new_ctx, cond, vc_prvalue,
-					&ctrct_non_const_p,
-					&ctrct_overflow_p, &jmp_target);
-	/* Not a constant.  */
-	if (ctrct_non_const_p)
+	/* Not a constant or check failed.  */
+	if (ctrct_non_const_p || integer_zerop (eval))
  	  {
  	    ctx->global->contract_statement = t;
- 	    ctx->global->contract_condition_non_const = true;
- 	    break;
+	    ctx->global->contract_condition_non_const = ctrct_non_const_p;
 	  }
-	/* Constant, but check failed.  */
-	if (integer_zerop (eval))
-	  ctx->global->contract_statement = t;
+
+	/* If diagnosing, do it while we have the cx_call_context.  */
+	if (!ctx->quiet
+	    && check_for_failed_contracts (ctx))
+	  /* And for a terminating semantic, stop evaluating.  */
+	  *non_constant_p = true;
       }
       break;
 
@@ -11310,6 +11408,7 @@ cxx_eval_constant_expression (const constexpr_ctx *ctx, tree t,
     case OMP_ATOMIC_CAPTURE_OLD:
     case OMP_ATOMIC_CAPTURE_NEW:
     case OMP_DEPOBJ:
+    case OMP_ALLOCATE:
     case OACC_PARALLEL:
     case OACC_KERNELS:
     case OACC_SERIAL:
@@ -11417,12 +11516,7 @@ instantiate_constexpr_fns (tree t)
 static tree
 find_heap_var_refs (tree *tp, int *walk_subtrees, void */*data*/)
 {
-  if (VAR_P (*tp)
-      && (DECL_NAME (*tp) == heap_uninit_identifier
-	  || DECL_NAME (*tp) == heap_identifier
-	  || DECL_NAME (*tp) == heap_vec_uninit_identifier
-	  || DECL_NAME (*tp) == heap_vec_identifier
-	  || DECL_NAME (*tp) == heap_deleted_identifier))
+  if (VAR_P (*tp) && heap_var_p (*tp, /*include_deleted_p=*/true))
     return *tp;
 
   if (TYPE_P (*tp))
@@ -11473,13 +11567,15 @@ mark_non_constant (tree t)
    a failed or non-constant contract that would invalidate this.  */
 
 static bool
-check_for_failed_contracts (constexpr_ctx *ctx)
+check_for_failed_contracts (const constexpr_ctx *ctx)
 {
   constexpr_global_ctx *const global_ctx = ctx->global;
   if (!flag_contracts || !global_ctx->contract_statement)
     return false;
 
   location_t loc = EXPR_LOCATION (global_ctx->contract_statement);
+  tree cond = CONTRACT_CONDITION (global_ctx->contract_statement);
+  loc = cp_expr_loc_or_loc (cond, loc);
   enum diagnostics::kind kind;
   bool error = false;
   /* [intro.compliance.general]/2.3.4. */
@@ -11497,16 +11593,28 @@ check_for_failed_contracts (constexpr_ctx *ctx)
   else
     kind = diagnostics::kind::warning;
 
+  auto_diagnostic_group d;
+
   /* [basic.contract.eval]/7.3 */
   if (global_ctx->contract_condition_non_const)
     {
       emit_diagnostic (kind, loc, 0, "contract condition is not constant");
+      if (error)
+	{
+	  bool nc = false, ov = false; tree jmp = NULL_TREE;
+	  cxx_eval_constant_expression (ctx, cond, vc_prvalue, &nc, &ov, &jmp);
+	  gcc_checking_assert (nc||ov||jmp);
+	}
       return error;
     }
 
   /* Otherwise, the evaluation was const, but determined to be false.  */
   emit_diagnostic (kind, loc, 0,
 		   "contract predicate is false in constant expression");
+  /* Workaround: Avoid redundant "in expansion of macro".  */
+  loc = linemap_resolve_location (line_table, loc,
+				  LRK_SPELLING_LOCATION, NULL);
+  diagnose_failing_condition (cond, loc, /*show_expr*/true, ctx);
   return error;
 }
 
@@ -11825,6 +11933,64 @@ cxx_eval_outermost_constant_expr (tree t, bool allow_non_constant,
   if (!non_constant_p && overflow_p)
     non_constant_p = true;
 
+  /* If allow_non_constant, we delay diagnosing contracts until we know
+     that the expression is otherwise constant.
+
+     Various constexpr contract violation scenarios:
+     * MCE, non-SFINAE, terminating: diagnose and mark non-constant
+       during evaluation
+     * MCE, non-SFINAE, non-terminating: diagnose during evaluation
+     * MCE, SFINAE, terminating: diagnose in repeated eval, return
+       error_mark_node for SFINAE
+     * MCE, SFINAE, non-terminating: diagnose in repeated eval
+     * non-MCE: diagnose in repeated eval, set non-constant so run-time
+       violation handler also sees the violation
+
+     For MCE+terminating, the necessary semantics are just a hard error; what
+     happens after that is error-recovery.
+
+     In the non-SFINAE (!allow_non_constant) case I think it's clearly
+     preferable to stop evaluation after the violation, which we do by marking
+     the evaluation non-constant.  We could work harder to return
+     error_mark_node instead like the SFINAE case below, but that seems
+     unnecessary.
+
+     The allow_non_constant case is trickier, because that expresses both
+     actual SFINAE and cases like finish_static_assert where we do one trial
+     evaluation to see if it's constant, and then another to get the actual
+     error if needed.  So if we set non_constant_p like for the
+     !allow_non_constant case, we get SFINAE consistent with
+     e.g. _GLIBCXX_ASSERT_FAIL, but we get redundant errors with static_assert.
+     We can finesse it a bit more by returning error_mark_node, which
+     finish_static_assert distinguishes from non-constant.
+
+     ??? cp_fold_immediate_r should change to follow the finish_static_assert
+     pattern (using maybe_constant_value instead of cxx_constant_value for the
+     trial evaluation) once the consteval-only values overhaul goes in.  */
+
+  if (!non_constant_p && allow_non_constant
+      && global_ctx.contract_statement)
+    {
+      /* Repeat evaluation to get cx_call_context for the diagnostic or
+	 perform any modifications we didn't allow the first time.  */
+      r = cxx_eval_outermost_constant_expr (t, /*allow*/false, strict,
+					    manifestly_const_eval,
+					    constexpr_dtor, object);
+      bool term = contract_terminating_p (global_ctx.contract_statement);
+      if (!term && ctx.manifestly_const_eval != mce_true)
+	/* We're observing and not MCE, treat the evaluation as non-constant so
+	   we observe it again at runtime.  */
+	non_constant_p = true;
+      else if (term && !TREE_CONSTANT (r))
+	/* Substitution failure (see discussion above).  We check TREE_CONSTANT
+	   to handle the case where in the trial evaluation we set
+	   contract_condition_non_const due to modifications we needed to
+	   ignore, but on reevaluation the contract is satisfied.  */
+	return error_mark_node;
+      else
+	return r;
+    }
+
   /* Unshare the result.  */
   bool should_unshare = true;
   if (r == t || (TREE_CODE (t) == TARGET_EXPR
@@ -11833,19 +11999,6 @@ cxx_eval_outermost_constant_expr (tree t, bool allow_non_constant,
 
   if (non_constant_p && !allow_non_constant)
     return error_mark_node;
-  else if (check_for_failed_contracts (&ctx))
-    {
-      if (manifestly_const_eval == mce_true)
-	/* If MCE, we gave a hard error and return error_mark_node.  */
-	return error_mark_node;
-      else
-	{
-	  /* Otherwise treat it as non-constant so the violation is still
-	     detectable at run-time.  */
-	  gcc_checking_assert (allow_non_constant);
-	  return t;
-	}
-    }
   else if (non_constant_p && TREE_CONSTANT (r))
     r = mark_non_constant (r);
   else if (non_constant_p)
@@ -12676,6 +12829,9 @@ potential_constant_expression_1 (tree t, bool want_rval, bool strict, bool now,
 		case IFN_VEC_CONVERT:
 		case IFN_BSWAP:
 		case IFN_BITREVERSE:
+		case IFN_CLMUL:
+		case IFN_BITCOMPRESS:
+		case IFN_BITEXPAND:
 		  bail = false;
 		  break;
 
@@ -13161,6 +13317,7 @@ potential_constant_expression_1 (tree t, bool want_rval, bool strict, bool now,
     case OMP_ATOMIC_CAPTURE_OLD:
     case OMP_ATOMIC_CAPTURE_NEW:
     case OMP_DEPOBJ:
+    case OMP_ALLOCATE:
     case OACC_PARALLEL:
     case OACC_KERNELS:
     case OACC_SERIAL:
@@ -13916,6 +14073,19 @@ fini_constexpr (void)
   /* The contexpr call and fundef copies tables are no longer needed.  */
   constexpr_call_table = NULL;
   fundef_copies_table = NULL;
+}
+
+/* Return true if T is one of the heap vars.  Include "heap deleted" if
+   INCLUDE_DELETED_P.  */
+
+bool
+heap_var_p (tree t, bool include_deleted_p/*=false*/)
+{
+  return (DECL_NAME (t) == heap_uninit_identifier
+	  || DECL_NAME (t) == heap_identifier
+	  || DECL_NAME (t) == heap_vec_uninit_identifier
+	  || DECL_NAME (t) == heap_vec_identifier
+	  || (include_deleted_p && DECL_NAME (t) == heap_deleted_identifier));
 }
 
 #include "gt-cp-constexpr.h"

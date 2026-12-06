@@ -3412,7 +3412,7 @@ mips16_gp_pseudo_reg (void)
 
       rtx set = gen_load_const_gp (cfun->machine->mips16_gp_pseudo_rtx);
       rtx_insn *insn = emit_insn_after (set, scan);
-      INSN_LOCATION (insn) = 0;
+      insn->set_location (0);
       /* NewABI support hasn't been implement.  NewABI should generate RTL
 	 sequence instead of ASM sequence directly.  */
       if (mips_current_loadgp_style () == LOADGP_OLDABI)
@@ -4258,37 +4258,6 @@ mips_set_reg_reg_cost (machine_mode mode)
     }
 }
 
-/* Implement TARGET_INSN_COSTS.  */
-
-static int
-mips_insn_cost (rtx_insn *x, bool speed)
-{
-  int cost;
-  int count;
-  int ratio;
-
-  if (recog_memoized (x) < 0
-      && GET_CODE (PATTERN (x)) != ASM_INPUT
-      && asm_noperands (PATTERN (x)) < 0)
-    goto pattern_cost;
-
-  /* FIXME: return get_attr_length?  More tests may be needed.  */
-  if (!speed)
-    goto pattern_cost;
-
-  count = get_attr_insn_count (x);
-  ratio = get_attr_perf_ratio (x);
-  cost = COSTS_N_INSNS (count) * ratio;
-  if (cost > 0)
-    return cost;
-
-pattern_cost:
-  cost = pattern_cost (PATTERN (x), speed);
-  /* If the cost is zero, then it's likely a complex insn.
-     FIXME: Return COSTS_N_INSNS (2)?  More tests are needed.  */
-  return cost;
-}
-
 /* Implement TARGET_RTX_COSTS.  */
 
 static bool
@@ -4812,6 +4781,37 @@ mips_address_cost (rtx addr, machine_mode mode,
   return mips_address_insns (addr, mode, false);
 }
 
+/* Implement TARGET_INSN_COST.  */
+
+static int
+mips_insn_cost (rtx_insn *x, bool speed)
+{
+  int cost;
+  int count;
+  int ratio;
+
+  if (recog_memoized (x) < 0
+      && GET_CODE (PATTERN (x)) != ASM_INPUT
+      && asm_noperands (PATTERN (x)) < 0)
+    goto pattern_cost;
+
+  /* FIXME: return get_attr_length?  More tests may be needed.  */
+  if (!speed)
+    goto pattern_cost;
+
+  count = get_attr_insn_count (x);
+  ratio = get_attr_perf_ratio (x);
+  cost = COSTS_N_INSNS (count) * ratio;
+  if (cost > 0)
+    return cost;
+
+pattern_cost:
+  cost = pattern_cost (PATTERN (x), speed);
+  /* If the cost is zero, then it's likely a complex insn.
+     FIXME: Return COSTS_N_INSNS (2)?  More tests are needed.  */
+  return cost;
+}
+
 /* Implement TARGET_NO_SPECULATION_IN_DELAY_SLOTS_P.  */
 
 static bool
@@ -5027,7 +5027,8 @@ mips_split_move_p (rtx dest, rtx src, enum mips_split_type split_type)
    split, if we know it, NULL otherwise.  */
 
 void
-mips_split_move (rtx dest, rtx src, enum mips_split_type split_type, rtx insn_)
+mips_split_move (rtx dest, rtx src, enum mips_split_type split_type,
+		 rtx_insn *insn_)
 {
   rtx low_dest;
 
@@ -5118,7 +5119,7 @@ mips_split_move (rtx dest, rtx src, enum mips_split_type split_type, rtx insn_)
 /* Return the split type for instruction INSN.  */
 
 static enum mips_split_type
-mips_insn_split_type (rtx insn)
+mips_insn_split_type (rtx_insn *insn)
 {
   basic_block bb = BLOCK_FOR_INSN (insn);
   if (bb)
@@ -5329,7 +5330,7 @@ mips_split_msa_fill_d (rtx dest, rtx src)
 /* Return true if a move from SRC to DEST in INSN should be split.  */
 
 bool
-mips_split_move_insn_p (rtx dest, rtx src, rtx insn)
+mips_split_move_insn_p (rtx dest, rtx src, rtx_insn *insn)
 {
   return mips_split_move_p (dest, src, mips_insn_split_type (insn));
 }
@@ -5338,7 +5339,7 @@ mips_split_move_insn_p (rtx dest, rtx src, rtx insn)
    holds.  */
 
 void
-mips_split_move_insn (rtx dest, rtx src, rtx insn)
+mips_split_move_insn (rtx dest, rtx src, rtx_insn *insn)
 {
   mips_split_move (dest, src, mips_insn_split_type (insn), insn);
 }
@@ -7864,7 +7865,8 @@ mips16_build_function_stub (void)
 static void
 mips16_copy_fpr_return_value (void)
 {
-  rtx fn, insn, retval;
+  rtx fn, retval;
+  rtx_insn *insn;
   tree return_type;
   machine_mode return_mode;
   const char *name;
@@ -8308,7 +8310,7 @@ mips_expand_call (enum mips_call_type type, rtx result, rtx addr,
    CALL_PATTERN is the pattern of the new call.  */
 
 void
-mips_split_call (rtx insn, rtx call_pattern)
+mips_split_call (rtx_insn *insn, rtx call_pattern)
 {
   emit_call_insn (call_pattern);
   if (!find_reg_note (insn, REG_NORETURN, 0))
@@ -10035,7 +10037,7 @@ enum insn_code dspalu_bypass_table[][2] =
 };
 
 int
-mips_dspalu_bypass_p (rtx out_insn, rtx in_insn)
+mips_dspalu_bypass_p (rtx_insn *out_insn, rtx_insn *in_insn)
 {
   int i;
   int num_bypass = ARRAY_SIZE (dspalu_bypass_table);
@@ -12845,7 +12847,9 @@ mips_expand_prologue (void)
       offset = frame->hard_frame_pointer_offset;
       if (offset == 0)
 	{
-	  rtx insn = mips_emit_move (hard_frame_pointer_rtx, stack_pointer_rtx);
+	  rtx_insn *insn
+	    = mips_emit_move (hard_frame_pointer_rtx,
+			      stack_pointer_rtx);
 	  RTX_FRAME_RELATED_P (insn) = 1;
 	}
       else if (SMALL_OPERAND (offset))
@@ -15399,9 +15403,7 @@ static void
 vr4130_true_reg_dependence_p_1 (rtx x, const_rtx pat ATTRIBUTE_UNUSED,
 				void *data)
 {
-  rtx *insn_ptr;
-
-  insn_ptr = (rtx *) data;
+  auto insn_ptr = (rtx_insn **) data;
   if (REG_P (x)
       && *insn_ptr != 0
       && reg_referenced_p (x, PATTERN (*insn_ptr)))
@@ -15412,7 +15414,7 @@ vr4130_true_reg_dependence_p_1 (rtx x, const_rtx pat ATTRIBUTE_UNUSED,
    and INSN.  */
 
 static bool
-vr4130_true_reg_dependence_p (rtx insn)
+vr4130_true_reg_dependence_p (rtx_insn *insn)
 {
   note_stores (vr4130_last_insn, vr4130_true_reg_dependence_p_1, &insn);
   return insn == 0;
@@ -18124,11 +18126,11 @@ mips16_lay_out_constants (bool split_p)
 	  if (barrier == 0 && pool.insn_address + 4 > pool.highest_address)
 	    {
 	      rtx_code_label *label;
-	      rtx_insn *jump;
 
 	      label = gen_label_rtx ();
 
-	      jump = emit_jump_insn_before (gen_jump (label), insn);
+	      rtx_jump_insn *jump
+		= emit_jump_insn_before (gen_jump (label), insn);
 	      JUMP_LABEL (jump) = label;
 	      LABEL_NUSES (label) = 1;
 	      barrier = emit_barrier_after (jump);
@@ -19353,7 +19355,7 @@ mips_classify_branch_p6600 (rtx_insn *insn)
   /* We ignore sequences here as they represent a filled delay slot.  */
   if (!insn
       || !USEFUL_INSN_P (insn)
-      || GET_CODE (PATTERN (insn)) == SEQUENCE)
+      || is_a<rtx_sequence *> (PATTERN (insn)))
     return UC_UNDEFINED;
 
   if (get_attr_jal (insn) == JAL_INDIRECT /* JIC and JIALC.  */
@@ -19414,7 +19416,7 @@ mips_avoid_hazard (rtx_insn *after, rtx_insn *insn, int *hilo_delay,
      imply it is not actually a compact branch anyway) and the current
      insn is not an inline asm, and can't go in a delay slot.  */
   else if (*fs_delay && get_attr_can_delay (insn) == CAN_DELAY_NO
-	   && GET_CODE (PATTERN (after)) != SEQUENCE
+	   && !is_a<rtx_sequence *> (PATTERN (after))
 	   && GET_CODE (pattern) != ASM_INPUT
 	   && asm_noperands (pattern) < 0)
     nops = 1;
@@ -19503,9 +19505,15 @@ mips_emit_speculation_barrier_function ()
 static bool
 mips_breakable_sequence_p (rtx_insn *insn)
 {
-  return (insn && GET_CODE (PATTERN (insn)) == SEQUENCE
-	  && TARGET_CB_MAYBE
-	  && get_attr_compact_form (SEQ_BEGIN (insn)) != COMPACT_FORM_NEVER);
+  if (!insn || !TARGET_CB_MAYBE)
+    return false;
+
+  auto seq = dyn_cast<rtx_sequence *> (PATTERN (insn));
+  if (!seq)
+    return false;
+  if (INSN_P (insn))
+    insn = seq->insn (0);
+  return get_attr_compact_form (insn) != COMPACT_FORM_NEVER;
 }
 
 /* Remove a SEQUENCE and replace it with the delay slot instruction
@@ -19615,7 +19623,7 @@ mips_reorg_process_insns (void)
       next_insn = NEXT_INSN (insn);
       if (USEFUL_INSN_P (insn))
 	{
-	  if (GET_CODE (PATTERN (insn)) == SEQUENCE)
+	  if (auto seq = dyn_cast<rtx_sequence *> (PATTERN (insn)))
 	    {
 	      rtx_insn *next_active = next_active_insn (insn);
 	      /* Undo delay slots to avoid bubbles if the next instruction can
@@ -19624,11 +19632,11 @@ mips_reorg_process_insns (void)
 		 safely breakable.  */
 	      if (TARGET_CB_MAYBE
 		  && mips_breakable_sequence_p (insn)
-		  && INSN_P (SEQ_BEGIN (insn))
-		  && INSN_P (SEQ_END (insn))
+		  && INSN_P (seq->insn (0))
+		  && INSN_P (seq->insn (seq->len () - 1))
 		  && ((next_active
 		       && INSN_P (next_active)
-		       && GET_CODE (PATTERN (next_active)) != SEQUENCE
+		       && !is_a<rtx_sequence *> (PATTERN (next_active))
 		       && get_attr_can_delay (next_active) == CAN_DELAY_YES)
 		      || !optimize_size))
 		{
@@ -21278,16 +21286,16 @@ mips_mulsidi3_gen_fn (enum rtx_code ext_code)
 	 ensure that we always remove the redundant sign-extension in this
 	 case we still expand mulsidi3 for DMUL.  */
       if (ISA_HAS_R6DMUL)
-	return signed_p ? gen_mulsidi3_64bit_r6dmul : NULL;
+	return signed_p ? gen_insn_mulsidi3_64bit_r6dmul : NULL;
       if (ISA_HAS_DMUL3)
-	return signed_p ? gen_mulsidi3_64bit_dmul : NULL;
+	return signed_p ? gen_insn_mulsidi3_64bit_dmul : NULL;
       if (TARGET_MIPS16)
 	return (signed_p
 		? gen_mulsidi3_64bit_mips16
 		: gen_umulsidi3_64bit_mips16);
       if (TARGET_FIX_R4000)
 	return NULL;
-      return signed_p ? gen_mulsidi3_64bit : gen_umulsidi3_64bit;
+      return signed_p ? gen_insn_mulsidi3_64bit : gen_insn_umulsidi3_64bit;
     }
   else
     {
@@ -21298,8 +21306,10 @@ mips_mulsidi3_gen_fn (enum rtx_code ext_code)
 		? gen_mulsidi3_32bit_mips16
 		: gen_umulsidi3_32bit_mips16);
       if (TARGET_FIX_R4000 && !ISA_HAS_DSP)
-	return signed_p ? gen_mulsidi3_32bit_r4000 : gen_umulsidi3_32bit_r4000;
-      return signed_p ? gen_mulsidi3_32bit : gen_umulsidi3_32bit;
+	return (signed_p
+		? gen_insn_mulsidi3_32bit_r4000
+		: gen_insn_umulsidi3_32bit_r4000);
+      return signed_p ? gen_insn_mulsidi3_32bit : gen_insn_umulsidi3_32bit;
     }
 }
 
@@ -22831,7 +22841,7 @@ mips_expand_vector_init (rtx target, rtx vals)
 /* Expand a vector reduction.  */
 
 void
-mips_expand_vec_reduc (rtx target, rtx in, rtx (*gen)(rtx, rtx, rtx))
+mips_expand_vec_reduc (rtx target, rtx in, rtx_insn *(*gen)(rtx, rtx, rtx))
 {
   machine_mode vmode = GET_MODE (in);
   unsigned char perm2[2];
@@ -23131,6 +23141,16 @@ mips_case_values_threshold (void)
     return 10;
   else
     return default_case_values_threshold ();
+}
+
+/* Implement TARGET_CAN_SHARE_JUMP_TABLE_P.  The MIPS16 casesi dispatch
+   loads the address of a table in the text section with a PC-relative
+   la, whose length assumes that the table follows the jump.  */
+
+static bool
+mips_can_share_jump_table_p (rtx_insn *)
+{
+  return !TARGET_MIPS16_SHORT_JUMP_TABLES;
 }
 
 /* Implement TARGET_ATOMIC_ASSIGN_EXPAND_FENV.  */
@@ -23629,6 +23649,9 @@ mips_print_patchable_function_entry (FILE *file ATTRIBUTE_UNUSED,
 
 #undef TARGET_CASE_VALUES_THRESHOLD
 #define TARGET_CASE_VALUES_THRESHOLD mips_case_values_threshold
+
+#undef TARGET_CAN_SHARE_JUMP_TABLE_P
+#define TARGET_CAN_SHARE_JUMP_TABLE_P mips_can_share_jump_table_p
 
 #undef TARGET_ATOMIC_ASSIGN_EXPAND_FENV
 #define TARGET_ATOMIC_ASSIGN_EXPAND_FENV mips_atomic_assign_expand_fenv

@@ -610,7 +610,7 @@ TokenCollector::visit (PathInExpression &path)
 	return;
       }
 
-    if (path.opening_scope_resolution ())
+    if (path.has_opening_scope_resolution ())
       push (Rust::Token::make (SCOPE_RESOLUTION, path.get_locus ()));
 
     visit_items_joined_by_separator (path.get_segments (), SCOPE_RESOLUTION);
@@ -757,7 +757,7 @@ TokenCollector::visit (TypePath &path)
   // Syntax:
   //    `::`? TypePathSegment (`::` TypePathSegment)*
   describe_node (std::string ("TypePath"), [this, &path] () {
-    if (path.has_opening_scope_resolution_op ())
+    if (path.has_opening_scope_resolution ())
       push (Rust::Token::make (SCOPE_RESOLUTION, path.get_locus ()));
 
     visit_items_joined_by_separator (path.get_segments (), SCOPE_RESOLUTION);
@@ -2229,6 +2229,35 @@ TokenCollector::visit (TypeAlias &type_alias)
 
     push (Rust::Token::make (EQUAL, UNDEF_LOCATION));
     visit (type_alias.get_type_aliased ());
+    push (Rust::Token::make (SEMICOLON, UNDEF_LOCATION));
+  });
+}
+
+void
+TokenCollector::visit (TraitAlias &trait_alias)
+{
+  // Syntax:
+  // Visibility? trait IDENTIFIER GenericParams? = TypeBounds? WhereClause?;
+  // https://github.com/rust-lang/rfcs/blob/main/text/1733-trait-alias.md
+  describe_node (std::string ("TraitAlias"), [this, &trait_alias] () {
+    visit_items_as_lines (trait_alias.get_outer_attrs ());
+    if (trait_alias.has_visibility ())
+      visit (trait_alias.get_visibility ());
+    auto alias_name = trait_alias.get_alias_name ().as_string ();
+    push (Rust::Token::make (TRAIT, trait_alias.get_locus ()));
+    push (
+      Rust::Token::make_identifier (UNDEF_LOCATION, std::move (alias_name)));
+
+    if (trait_alias.has_generics ())
+      visit (trait_alias.get_generic_params ());
+
+    push (Rust::Token::make (EQUAL, UNDEF_LOCATION));
+
+    visit_items_joined_by_separator (trait_alias.get_alias_bounds (), PLUS);
+
+    if (trait_alias.has_where_clause ())
+      visit (trait_alias.get_where_clause ());
+
     push (Rust::Token::make (SEMICOLON, UNDEF_LOCATION));
   });
 }

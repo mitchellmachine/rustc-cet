@@ -181,15 +181,27 @@
   [(set_attr "op_type" "VRX")])
 
 ; vec_revb (vec_insert_and_zero(x))             bswap-and-replicate-1.c
-; vllebrzh, vllebrzf, vllebrzg
+; vllebrzf, vllebrzg
 (define_insn "*vec_insert_and_zero_bswap<mode>"
-  [(set (match_operand:V_HW_HSD                    0 "register_operand"       "=v")
-	(bswap:V_HW_HSD (unspec:V_HW_HSD
+  [(set (match_operand:V_HW_SD                     0 "register_operand"       "=v")
+	(bswap:V_HW_SD (unspec:V_HW_SD
 			 [(match_operand:<non_vec> 1 "memory_operand"          "R")]
 			 UNSPEC_VEC_INSERT_AND_ZERO)))
    (use (match_operand:V16QI                       2 "permute_pattern_operand" "X"))]
   "TARGET_VXE2"
   "vllebrz<bhfgq>\t%v0,%1"
+  [(set_attr "op_type" "VRX")])
+
+; bswapv8hi does not emit a permutation vector, so this variant has
+; no (use ...) operand.
+; vllebrzh
+(define_insn "*vec_insert_and_zero_bswapv8hi"
+  [(set (match_operand:V8HI                  0 "register_operand" "=v")
+	(bswap:V8HI (unspec:V8HI
+		     [(match_operand:HI      1 "memory_operand"    "R")]
+		     UNSPEC_VEC_INSERT_AND_ZERO)))]
+  "TARGET_VXE2"
+  "vllebrzh\t%v0,%1"
   [(set_attr "op_type" "VRX")])
 
 
@@ -336,6 +348,8 @@
   "TARGET_VX"
 {
    rtx null_vec = CONST0_RTX(<MODE>mode);
+   rtx tmp1 = gen_reg_rtx (<MODE>mode);
+   rtx tmp2 = gen_reg_rtx (<MODE>mode);
    machine_mode half_mode;
    switch (<MODE>mode)
    {
@@ -344,13 +358,13 @@
      case E_V2DImode: half_mode = V4SImode; break;
      default: gcc_unreachable ();
    }
-   s390_expand_vcond (operands[1], operands[1], null_vec,
+   s390_expand_vcond (tmp1, operands[1], null_vec,
 		      GE, operands[1], null_vec);
-   s390_expand_vcond (operands[2], operands[2], null_vec,
+   s390_expand_vcond (tmp2, operands[2], null_vec,
 		      GE, operands[2], null_vec);
    emit_insn (gen_rtx_SET (operands[0],
 			   gen_rtx_UNSPEC (half_mode,
-					   gen_rtvec (2, operands[1], operands[2]),
+					   gen_rtvec (2, tmp1, tmp2),
 					   UNSPEC_VEC_PACK_UNSIGNED_SATURATE)));
    DONE;
 })
@@ -1345,7 +1359,7 @@
 			   (const_int VSTRING_FLAG_ZS)]
 			  UNSPEC_VEC_VFEE))]
   "TARGET_VX"
-  "vfeez<bhfgq>s\t%v0,%v1,%v2,2"
+  "vfeez<bhfgq>\t%v0,%v1,%v2"
   [(set_attr "op_type" "VRR")])
 
 (define_expand "vfees<mode>"
@@ -2037,7 +2051,7 @@
      (set (match_operand:<TOINTVEC> 0 "register_operand" "=v")
 	  (gt:<TOINTVEC> (match_dup 1) (match_dup 2)))])
    (set (match_operand:SI 3 "memory_operand" "")
-	(unspec:SI [(reg:CCVIH CC_REGNUM)] UNSPEC_CC_TO_INT))]
+	(unspec:SI [(reg:CCVFH CC_REGNUM)] UNSPEC_CC_TO_INT))]
   "TARGET_VX")
 
 (define_expand "vec_cmphe<mode>_cc"
@@ -2122,17 +2136,31 @@
   [(set_attr "op_type" "VRX")])
 
 ; vec_revb (vec_insert (*a, vec_revb (b), 1))      set-element-bswap-1.c
-; vlebrh, vlebrf, vlebrg
+; vlebrf, vlebrg
 (define_insn "*vec_set_bswap_vec<mode>"
-  [(set (match_operand:V_HW_HSD                                     0 "register_operand"       "=v")
-	(bswap:V_HW_HSD
-	 (unspec:V_HW_HSD [(match_operand:<non_vec>                 1 "memory_operand"          "R")
-		           (match_operand:SI                        2 "const_int_operand"       "C")
-			   (bswap:V_HW_HSD (match_operand:V_HW_HSD  3 "register_operand"        "0"))]
+  [(set (match_operand:V_HW_SD                                   0 "register_operand"       "=v")
+	(bswap:V_HW_SD
+	 (unspec:V_HW_SD [(match_operand:<non_vec>               1 "memory_operand"          "R")
+		           (match_operand:SI                     2 "const_int_operand"       "C")
+			   (bswap:V_HW_SD (match_operand:V_HW_SD 3 "register_operand"        "0"))]
 			  UNSPEC_VEC_SET)))
-   (use (match_operand:V16QI                                        4 "permute_pattern_operand" "X"))]
-  "TARGET_VXE2 && UINTVAL (operands[2]) < GET_MODE_NUNITS (<V_HW_HSD:MODE>mode)"
+   (use (match_operand:V16QI                                     4 "permute_pattern_operand" "X"))]
+  "TARGET_VXE2 && UINTVAL (operands[2]) < GET_MODE_NUNITS (<V_HW_SD:MODE>mode)"
   "vlebr<bhfgq>\t%v0,%1,%2"
+  [(set_attr "op_type" "VRX")])
+
+; bswapv8hi does not emit a permutation vector, so this variant has
+; no (use ...) operand.
+; vlebrh
+(define_insn "*vec_set_bswap_vecv8hi"
+  [(set (match_operand:V8HI                            0 "register_operand"   "=v")
+	(bswap:V8HI
+	 (unspec:V8HI [(match_operand:HI               1 "memory_operand"      "R")
+		       (match_operand:SI               2 "const_int_operand"   "C")
+		       (bswap:V8HI (match_operand:V8HI 3 "register_operand"    "0"))]
+		      UNSPEC_VEC_SET)))]
+  "TARGET_VXE2 && UINTVAL (operands[2]) < 8"
+  "vlebrh\t%v0,%1,%2"
   [(set_attr "op_type" "VRX")])
 
 ; *a = vec_extract (vec_revb (b), 1);              get-element-bswap-3.c
@@ -2172,7 +2200,7 @@
 		       (parallel [(const_int 0) (const_int 1) (const_int 2) (const_int 3)]))
 		      (match_operand:QI    2 "const_mask_operand" "C")]
 		     UNSPEC_NNPA_VCLFNHS_V8HI))]
-  "TARGET_NNPA"
+  "TARGET_NNPA && TARGET_VX"
   "vclfnh\t%v0,%v1,2,%2"
   [(set_attr "op_type" "VRR")])
 
@@ -2183,7 +2211,7 @@
 		       (parallel [(const_int 4) (const_int 5) (const_int 6) (const_int 7)]))
 		      (match_operand:QI    2 "const_mask_operand"  "C")]
 		     UNSPEC_NNPA_VCLFNLS_V8HI))]
-  "TARGET_NNPA"
+  "TARGET_NNPA && TARGET_VX"
   "vclfnl\t%v0,%v1,2,%2"
   [(set_attr "op_type" "VRR")])
 
@@ -2193,7 +2221,7 @@
 		      (match_operand:V4SF 2 "register_operand"    "v")
 		      (match_operand:QI   3 "const_mask_operand"  "C")]
 		     UNSPEC_NNPA_VCRNFS_V8HI))]
-  "TARGET_NNPA"
+  "TARGET_NNPA && TARGET_VX"
   "vcrnf\t%v0,%v1,%v2,%3,2"
   [(set_attr "op_type" "VRR")])
 
@@ -2202,7 +2230,7 @@
 	(unspec:V8HI [(match_operand:V8HI 1 "register_operand"    "v")
 		      (match_operand:QI   2 "const_mask_operand"  "C")]
 		     UNSPEC_NNPA_VCFN_V8HI))]
-  "TARGET_NNPA"
+  "TARGET_NNPA && TARGET_VX"
   "vcfn\t%v0,%v1,1,%2"
   [(set_attr "op_type" "VRR")])
 
@@ -2211,7 +2239,7 @@
 	(unspec:V8HI [(match_operand:V8HI 1 "register_operand"    "v")
 		      (match_operand:QI   2 "const_mask_operand"  "C")]
 		     UNSPEC_NNPA_VCNF_V8HI))]
-  "TARGET_NNPA"
+  "TARGET_NNPA && TARGET_VX"
   "vcnf\t%v0,%v1,%2,1"
   [(set_attr "op_type" "VRR")])
 

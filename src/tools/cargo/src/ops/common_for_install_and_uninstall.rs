@@ -13,7 +13,7 @@ use ops::FilterRule;
 use serde::{Deserialize, Serialize};
 
 use crate::compiler::{DirtyReason, Freshness};
-use crate::context::{ConfigRootRelativeProgramPath, Definition};
+use crate::context::{ConfigRootRelativeProgramPath, Scope};
 use crate::ops::{self, CompileFilter, CompileOptions};
 use crate::sources::IndexSummary;
 use crate::sources::PathSource;
@@ -553,7 +553,7 @@ pub fn resolve_root(flag: Option<&str>, gctx: &GlobalContext) -> CargoResult<Fil
             let resolved = p.resolve(gctx.cwd());
             if resolved.is_relative() {
                 let definition = p.definition();
-                if matches!(definition, Definition::Path(_)) {
+                if definition.scope() == Scope::Path {
                     let suggested = format!("{}/", resolved.display());
                     let notes = [
                         Level::NOTE.message("a future version of Cargo will treat it as relative to the configuration directory"),
@@ -582,7 +582,7 @@ pub fn resolve_root(flag: Option<&str>, gctx: &GlobalContext) -> CargoResult<Fil
         .or_else(|| gctx.get_env_os("CARGO_INSTALL_ROOT").map(PathBuf::from))
         .or_else(|| config_root)
         .map(Filesystem::new)
-        .unwrap_or_else(|| gctx.home().clone()))
+        .unwrap_or_else(|| gctx.cargo_home().clone()))
 }
 
 /// Determines the `PathSource` from a `SourceId`.

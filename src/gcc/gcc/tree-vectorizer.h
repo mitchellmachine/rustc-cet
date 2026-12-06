@@ -276,6 +276,16 @@ struct vect_simd_clone_data : vect_data {
   auto_vec<tree> simd_clone_info;
 };
 
+/* Describes permutes used for costing.  */
+struct perm_cost_info {
+  /* The actual permute constant.  */
+  tree mask;
+  /* The multiplicity.  */
+  unsigned int n;
+  /* The number of inputs, 1 or 2.  */
+  unsigned ninputs;
+};
+
 /* Analysis data from vectorizable_load and vectorizable_store for
    load_vec_info_type and store_vec_info_type.  */
 struct vect_load_store_data : vect_data {
@@ -310,10 +320,24 @@ struct vect_load_store_data : vect_data {
   auto_vec<int> elsvals;
   /* True if the load requires a load permutation.  */
   bool slp_perm;    // SLP_TREE_LOAD_PERMUTATION
+  auto_vec<perm_cost_info> perms;  // SLP_TREE_LOAD_PERMUTATION
   unsigned n_perms; // SLP_TREE_LOAD_PERMUTATION
   unsigned n_loads; // SLP_TREE_LOAD_PERMUTATION
   /* Whether the load permutation is consecutive and simple.  */
   bool subchain_p; // VMAT_STRIDED_SLP and VMAT_GATHER_SCATTER
+  /* Whether the gather offset is the same for all lanes of each vector,
+     so a scalar load plus broadcast can replace the gather.  */
+  bool gs_offset_uniform_p; // VMAT_GATHER_SCATTER_EMULATED
+};
+
+/* Analysis data from vectorizable_slp_permutation.  */
+struct vect_permute_data : vect_data {
+  auto_vec<perm_cost_info> perms;
+};
+
+/* Analysis data from vectorizable_call.  */
+struct vect_call_data : vect_data {
+  auto_vec<perm_cost_info> perms;
 };
 
 struct match_elt_t {
@@ -327,6 +351,8 @@ inline bool operator!= (const match_elt_t &m, const match_elt_t &m2) { return m.
 inline bool operator== (const match_elt_t &m, const match_elt_t &m2) { return m.v == m2.v; }
 inline bool operator== (const match_elt_t &m, int v) { return m.v == v; }
 inline bool operator!= (const match_elt_t &m, int v) { return m.v != v; }
+inline bool operator< (const match_elt_t &m, int v) { return m.v < v; }
+inline bool operator> (const match_elt_t &m, int v) { return m.v > v; }
 
 /* A computation tree of an SLP instance.  Each node corresponds to a group of
    stmts to be packed in a SIMD stmt.  */
@@ -960,7 +986,7 @@ struct vect_reusable_accumulator {
 /*-----------------------------------------------------------------*/
 typedef class _loop_vec_info : public vec_info {
 public:
-  _loop_vec_info (class loop *, vec_info_shared *);
+  _loop_vec_info (class loop *, vec_info_shared *, basic_block *);
   ~_loop_vec_info ();
 
   /* The loop to which this info struct refers to.  */
@@ -2625,6 +2651,8 @@ extern opt_tree vect_get_mask_type_for_stmt (stmt_vec_info, unsigned int = 0);
 extern bool ref_within_array_bound (gimple *, tree);
 
 /* In tree-vect-data-refs.cc.  */
+extern poly_int64 vect_get_misalign_offset (bool, tree, stmt_vec_info,
+					    loop_vec_info);
 extern bool vect_can_force_dr_alignment_p (const_tree, poly_uint64);
 extern enum dr_alignment_support vect_supportable_dr_alignment
 				   (vec_info *, dr_vec_info *, tree, int,
@@ -2644,9 +2672,11 @@ extern bool vect_check_gather_scatter (stmt_vec_info, tree,
 				       vec<int> * = nullptr);
 extern void vect_describe_gather_scatter_call (stmt_vec_info,
 					       gather_scatter_info *);
+extern bool vect_check_gather_load_offset_uniform (class loop *,
+						   HOST_WIDE_INT, tree);
 extern opt_result vect_find_stmt_data_reference (loop_p, gimple *,
 						 vec<data_reference_p> *,
-						 vec<int> *, int);
+						 vec<int> *, int, bool = false);
 extern opt_result vect_analyze_data_refs (vec_info *, bool *);
 extern void vect_record_base_alignments (vec_info *);
 extern tree vect_create_data_ref_ptr (vec_info *,
@@ -2656,7 +2686,7 @@ extern tree vect_create_data_ref_ptr (vec_info *,
 				      tree = NULL_TREE);
 extern tree bump_vector_ptr (vec_info *, tree, gimple_stmt_iterator *,
 			     stmt_vec_info, tree);
-extern void vect_copy_ref_info (tree, tree);
+extern void vect_copy_ref_info (tree, stmt_vec_info);
 extern tree vect_create_destination_var (tree, tree);
 extern bool vect_grouped_store_supported (tree, unsigned HOST_WIDE_INT);
 extern internal_fn vect_store_lanes_supported (tree, unsigned HOST_WIDE_INT, bool);
@@ -2719,6 +2749,8 @@ struct vect_loop_form_info
   auto_vec<gcond *> conds;
   gcond *inner_loop_cond;
   edge loop_exit;
+  basic_block *bbs = nullptr;
+  ~vect_loop_form_info () { free (bbs); }
 };
 extern opt_result vect_analyze_loop_form (class loop *, gimple *,
 					  vect_loop_form_info *);
@@ -2766,7 +2798,7 @@ extern void vect_slp_fini (void);
 extern void vect_free_slp_instance (slp_instance);
 extern bool vect_transform_slp_perm_load (vec_info *, slp_tree, const vec<tree> &,
 					  gimple_stmt_iterator *, poly_uint64,
-					  bool, unsigned *,
+					  bool, vect_load_store_data *, unsigned *,
 					  unsigned * = nullptr, bool = false);
 extern bool vectorizable_slp_permutation (vec_info *, gimple_stmt_iterator *,
 					  slp_tree, stmt_vector_for_cost *);

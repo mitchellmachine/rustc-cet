@@ -24,19 +24,16 @@
 
 AC_INIT(package-unused, version-unused,,libgcobol)
 AC_CONFIG_SRCDIR(Makefile.am)
-AC_CONFIG_HEADER(config.h)
+AC_CONFIG_HEADERS([config.h])
 
 AC_CONFIG_MACRO_DIRS([m4])
 
-# Do not delete or change the following two lines.  For why, see
-# http://gcc.gnu.org/ml/libstdc++/2003-07/msg00451.html
-AC_CANONICAL_SYSTEM
+AC_CANONICAL_TARGET
 ACX_NONCANONICAL_TARGET
 
 AM_ENABLE_MULTILIB(, ..)
 
 target_alias=${target_alias-$host_alias}
-AC_SUBST(target_alias)
 
 AM_MAINTAINER_MODE
 
@@ -76,9 +73,7 @@ AC_CHECK_TOOL(RANLIB, ranlib, ranlib-not-found-in-path-error)
 AC_PROG_MAKE_SET
 AC_PROG_INSTALL
 
-LT_INIT
-
-AC_LIBTOOL_DLOPEN
+LT_INIT([dlopen])
 LT_LIB_M
 
 AM_CONDITIONAL([ENABLE_DARWIN_AT_RPATH], [test x$enable_darwin_at_rpath = xyes])
@@ -188,7 +183,7 @@ AC_SEARCH_LIBS([malloc], [c])
 AC_SEARCH_LIBS([clock_gettime], [c rt])
 
 # libgcobol soname version
-LIBGCOBOL_VERSION=2:0:0
+LIBGCOBOL_VERSION=3:0:0
 AC_SUBST(LIBGCOBOL_VERSION)
 
 ## added, currently unused.
@@ -203,6 +198,32 @@ case $host in
   *) ;;
 esac
 AC_SUBST(extra_ldflags_libgcobol)
+
+# Do not add ELF linker options on other targets, or embed build-host paths
+# in programs produced by a cross compiler.  Native Linux installations can
+# find their runtime without changing the system-wide loader configuration.
+AC_ARG_ENABLE([libgcobol-rpath],
+  [AS_HELP_STRING([--enable-libgcobol-rpath],
+    [embed the native Linux libgcobol installation directory in RUNPATH (default: no)])],
+  [case $enableval in
+     yes|no) ;;
+     *) AC_MSG_ERROR([--enable-libgcobol-rpath expects yes or no]) ;;
+   esac],
+  [enable_libgcobol_rpath=no])
+LIBGCOBOL_RPATH_SPEC=
+case $host in
+  *-*-linux*)
+    if test x$enable_libgcobol_rpath = xyes \
+       && test x$enable_shared = xyes \
+       && { test -z "$with_cross_host" || test x$with_cross_host = xno; }; then
+      LIBGCOBOL_RPATH_SPEC='%{!static:%{!static-pie:--enable-new-dtags -rpath @LIBGCOBOL_RUNTIME_DIR@}}'
+      # RUNPATH is not transitive.  Each runtime DSO needs its own entry
+      # for dependencies installed alongside it (for example libquadmath).
+      extra_ldflags_libgcobol="$extra_ldflags_libgcobol"' -Wl,--enable-new-dtags -Wl,-rpath,$(toolexeclibdir)'
+    fi
+    ;;
+esac
+AC_SUBST(LIBGCOBOL_RPATH_SPEC)
 
 AC_CHECK_HEADERS_ONCE(floatingpoint.h ieeefp.h fenv.h fptrap.h \
 complex.h stdlib.h errno.h)
@@ -388,7 +409,7 @@ AC_SUBST(SPEC_LIBGCOBOL_DEPS)
 
 AC_CONFIG_FILES([
 Makefile
-libgcobol.spec
+libgcobol.spec.conf:libgcobol.spec.in
 ])
 
 AC_MSG_NOTICE([libgcobol has been configured.])

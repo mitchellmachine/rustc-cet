@@ -102,9 +102,10 @@ ssa_is_replaceable_p (gimple *stmt)
 
   /* An assignment with a register variable on the RHS is not
      replaceable.  */
-  if (is_gimple_assign (stmt)
-      && gimple_assign_rhs_code (stmt) == VAR_DECL
-      && DECL_HARD_REGISTER (gimple_assign_rhs1 (stmt)))
+  auto assign = dyn_cast<gassign *> (stmt);
+  if (assign
+      && gimple_assign_rhs_code (assign) == VAR_DECL
+      && DECL_HARD_REGISTER (gimple_assign_rhs1 (assign)))
     return false;
 
   /* Leave any stmt with volatile operands alone as well.  */
@@ -308,7 +309,7 @@ insert_partition_copy_on_edge (edge e, int dest, int src, location_t locus)
 static void
 insert_value_copy_on_edge (edge e, int dest, tree src, location_t locus)
 {
-  rtx dest_rtx, seq, x;
+  rtx dest_rtx, x;
   machine_mode dest_mode, src_mode;
   int unsignedp;
 
@@ -356,7 +357,7 @@ insert_value_copy_on_edge (edge e, int dest, tree src, location_t locus)
     emit_move_insn (dest_rtx, x);
   do_pending_stack_adjust ();
 
-  seq = end_sequence ();
+  rtx_insn *seq = end_sequence ();
 
   insert_insn_on_edge (seq, e);
 }
@@ -793,7 +794,7 @@ eliminate_phi (edge e, elim_graph *g)
 /* Remove each argument from PHI.  If an arg was the last use of an SSA_NAME,
    check to see if this allows another PHI node to be removed.  */
 
-static void
+void
 remove_gimple_phi_args (gphi *phi)
 {
   use_operand_p arg_p;
@@ -1407,16 +1408,19 @@ insert_backedge_copies (void)
 		     use in a (exit) condition with a NE compare,
 		     replacing a pre-IV-increment compare with a
 		     post-IV-increment one.  */
+		  auto assign_def = dyn_cast<gassign *> (def);
 		  if (idx >= 0
 		      && is_a <gcond *> (USE_STMT (uses[idx]))
 		      && (gimple_cond_code (USE_STMT (uses[idx])) == NE_EXPR
 			  || gimple_cond_code (USE_STMT (uses[idx])) == EQ_EXPR)
-		      && is_gimple_assign (def)
-		      && gimple_assign_rhs1 (def) == result
-		      && (gimple_assign_rhs_code (def) == PLUS_EXPR
-			  || gimple_assign_rhs_code (def) == MINUS_EXPR
-			  || gimple_assign_rhs_code (def) == POINTER_PLUS_EXPR)
-		      && TREE_CODE (gimple_assign_rhs2 (def)) == INTEGER_CST)
+		      && assign_def
+		      && gimple_assign_rhs1 (assign_def) == result
+		      && (gimple_assign_rhs_code (assign_def) == PLUS_EXPR
+			  || gimple_assign_rhs_code (assign_def) == MINUS_EXPR
+			  || (gimple_assign_rhs_code (assign_def)
+			      == POINTER_PLUS_EXPR))
+		      && TREE_CODE (gimple_assign_rhs2 (assign_def))
+			  == INTEGER_CST)
 		    {
 		      gcond *cond = as_a <gcond *> (USE_STMT (uses[idx]));
 		      tree *adj;
@@ -1428,9 +1432,9 @@ insert_backedge_copies (void)
 		      tree newval
 			= gimple_build (&gsi, true, GSI_SAME_STMT,
 					UNKNOWN_LOCATION,
-					gimple_assign_rhs_code (def),
+					gimple_assign_rhs_code (assign_def),
 					TREE_TYPE (*adj),
-					*adj, gimple_assign_rhs2 (def));
+					*adj, gimple_assign_rhs2 (assign_def));
 		      *adj = newval;
 		      SET_USE (uses[idx], arg);
 		      update_stmt (cond);
@@ -1489,6 +1493,8 @@ finish_out_of_ssa (struct ssaexpand *sa)
   free (sa->partition_to_pseudo);
   if (sa->values)
     BITMAP_FREE (sa->values);
+  if (sa->ccmp_no_comparison)
+    BITMAP_FREE (sa->ccmp_no_comparison);
   delete_var_map (sa->map);
   BITMAP_FREE (sa->partitions_for_parm_default_defs);
   BITMAP_FREE (sa->partitions_for_undefined_values);

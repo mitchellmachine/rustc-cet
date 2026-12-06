@@ -41,10 +41,6 @@ private:
 };
 
 // Efficient memory storage for a vrange.
-//
-// The GTY marker here does nothing but get gengtype to generate the
-// ggc_test_and_set_mark calls.  We ignore the derived classes, since
-// they don't contain any pointers.
 
 class GTY((desc ("%h.m_discriminator"), tag("VR_UNKNOWN"))) vrange_storage
 {
@@ -56,6 +52,12 @@ public:
   bool fits_p (const vrange &r) const;
   bool equal_p (const vrange &r) const;
 
+  class irange_storage *dyn_irange ();
+  class prange_storage *dyn_prange ();
+  class frange_storage *dyn_frange ();
+  const irange_storage *dyn_irange () const;
+  const prange_storage *dyn_prange () const;
+  const frange_storage *dyn_frange () const;
   // Stack initialization disallowed.
   vrange_storage (enum value_range_discriminator d) : m_discriminator (d) { }
   const enum value_range_discriminator m_discriminator : 4;
@@ -117,6 +119,13 @@ const unsigned int PRANGE_STORAGE_NINTS = 4;
 // Efficient memory storage for a prange.
 class GTY((tag ("VR_PRANGE"))) prange_storage : public vrange_storage
 {
+private:
+  // vrange_storage ends after four bytes but the first pointer member below
+  // needs eight-byte alignment, so there is a four-byte hole.
+  enum prange_kind m_kind : 4;
+  unsigned int m_has_bitmask : 1;
+  unsigned int m_known_p : 1;
+
 public:
   friend void gt_ggc_mx_vrange_storage(void *);
   friend void gt_pch_nx_vrange_storage(void *);
@@ -128,17 +137,22 @@ public:
   void get_prange (prange &r, tree type) const;
   bool equal_p (const prange &r) const;
   bool fits_p (const prange &r) const;
+  bool undefined_p () const { return m_kind == PR_UNDEFINED; }
+  irange_bitmask get_bitmask (tree type) const;
+  bool nonnull_p (tree type) const;
+  void set_nonnull (tree type);
   void dump () const;
+
+  // The points-to solution for the SSA name is flow insensitive and is
+  // reached only through ssa_name_pt_solution.
+  struct pt_solution *pt;
 
 private:
   DISABLE_COPY_AND_ASSIGN (prange_storage);
   prange_storage (const prange &r);
   static enum prange_kind prange_format (const prange &r, unsigned &num_words);
 
-  enum prange_kind m_kind;
-  bool m_has_bitmask;
-  bool m_points_to_p;
-  tree m_pt;
+  tree m_addr;
 
   // We don't use TRAILING_WIDE_INT_ACCESSOR because the getters here
   // must be const.  Perhaps TRAILING_WIDE_INT_ACCESSOR could be made
@@ -150,6 +164,28 @@ private:
 
   trailing_wide_ints<PRANGE_STORAGE_NINTS> m_trailing_ints;
 };
+
+// Return TRUE if this range of type TYPE does not contain zero.
+
+inline bool
+prange_storage::nonnull_p (tree type) const
+{
+  switch (m_kind)
+    {
+      case PR_UNDEFINED:
+      case PR_VARYING:
+      case PR_ZERO:
+      case PR_FULL:
+	return false;
+      case PR_NONZERO:
+	return true;
+      case PR_OTHER:
+	return (get_word (0, type) != 0);
+      default:
+	gcc_unreachable ();
+    }
+}
+
 
 // Efficient memory storage for an frange.
 
@@ -175,6 +211,53 @@ class GTY((tag ("VR_FRANGE"))) frange_storage : public vrange_storage
   frange_pair m_pairs[1];
 };
 
+inline irange_storage *
+vrange_storage::dyn_irange ()
+{
+  if (m_discriminator == VR_IRANGE)
+    return static_cast <irange_storage *> (this);
+  return NULL;
+}
+
+inline prange_storage *
+vrange_storage::dyn_prange ()
+{
+  if (m_discriminator == VR_PRANGE)
+    return static_cast <prange_storage *> (this);
+  return NULL;
+}
+
+inline frange_storage *
+vrange_storage::dyn_frange ()
+{
+  if (m_discriminator == VR_FRANGE)
+    return static_cast <frange_storage *> (this);
+  return NULL;
+}
+
+inline const irange_storage *
+vrange_storage::dyn_irange () const
+{
+  if (m_discriminator == VR_IRANGE)
+    return static_cast <const irange_storage *> (this);
+  return NULL;
+}
+
+inline const prange_storage *
+vrange_storage::dyn_prange () const
+{
+  if (m_discriminator == VR_PRANGE)
+    return static_cast <const prange_storage *> (this);
+  return NULL;
+}
+
+inline const frange_storage *
+vrange_storage::dyn_frange () const
+{
+  if (m_discriminator == VR_FRANGE)
+    return static_cast <const frange_storage *> (this);
+  return NULL;
+}
 extern vrange_storage *ggc_alloc_vrange_storage (tree type);
 extern vrange_storage *ggc_alloc_vrange_storage (const vrange &,
 						 bool shared_p = true);

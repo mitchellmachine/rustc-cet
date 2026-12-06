@@ -380,9 +380,10 @@ tree
 a68_real_entier (tree val, MOID_T *to_mode, MOID_T *from_mode)
 {
   tree fn = NULL_TREE;
+  tree from_type = CTYPE (from_mode);
   tree to_type = CTYPE (to_mode);
 
-  if (from_mode == M_REAL)
+  if (from_type == float_type_node)
     {
       if (to_type == integer_type_node)
 	fn = builtin_decl_explicit (BUILT_IN_IFLOORF);
@@ -393,7 +394,7 @@ a68_real_entier (tree val, MOID_T *to_mode, MOID_T *from_mode)
       else
 	gcc_unreachable ();
     }
-  else if (from_mode == M_LONG_REAL)
+  else if (from_type == double_type_node)
     {
       if (to_type == integer_type_node)
 	fn = builtin_decl_explicit (BUILT_IN_IFLOOR);
@@ -404,7 +405,7 @@ a68_real_entier (tree val, MOID_T *to_mode, MOID_T *from_mode)
       else
 	gcc_unreachable ();
     }
-  else if (from_mode == M_LONG_LONG_REAL)
+  else if (from_type == long_double_type_node)
     {
       if (to_type == integer_type_node)
 	fn = builtin_decl_explicit (BUILT_IN_IFLOORL);
@@ -412,20 +413,6 @@ a68_real_entier (tree val, MOID_T *to_mode, MOID_T *from_mode)
 	fn = builtin_decl_explicit (BUILT_IN_LFLOORL);
       else if (to_type == long_long_integer_type_node)
 	fn = builtin_decl_explicit (BUILT_IN_LLFLOORL);
-      else
-	gcc_unreachable ();
-    }
-  else if (from_mode == M_WORD_REAL)
-    {
-      if (to_type == integer_type_node)
-	fn = builtin_decl_explicit (BUILT_IN_IFLOOR);
-      else if (to_type == long_integer_type_node)
-	fn = builtin_decl_explicit (BUILT_IN_LFLOOR);
-      else if (to_type == long_long_integer_type_node)
-	fn = builtin_decl_explicit (BUILT_IN_LLFLOOR);
-      else if (to_type == a68_word_int_type)
-	/* XXX */
-	fn = builtin_decl_explicit (BUILT_IN_LFLOOR);
       else
 	gcc_unreachable ();
     }
@@ -443,8 +430,9 @@ a68_real_round (tree val, MOID_T *to_mode, MOID_T *from_mode)
 {
   tree fn = NULL_TREE;
   tree to_type = CTYPE (to_mode);
+  tree from_type = CTYPE (from_mode);
 
-  if (from_mode == M_REAL)
+  if (from_type == float_type_node)
     {
       if (to_type == integer_type_node)
 	fn = builtin_decl_explicit (BUILT_IN_IROUNDF);
@@ -455,7 +443,7 @@ a68_real_round (tree val, MOID_T *to_mode, MOID_T *from_mode)
       else
 	gcc_unreachable ();
     }
-  else if (from_mode == M_LONG_REAL)
+  else if (from_type == double_type_node)
     {
       if (to_type == integer_type_node)
 	fn = builtin_decl_explicit (BUILT_IN_IROUND);
@@ -466,7 +454,7 @@ a68_real_round (tree val, MOID_T *to_mode, MOID_T *from_mode)
       else
 	gcc_unreachable ();
     }
-  else if (from_mode == M_LONG_LONG_REAL)
+  else if (from_type == long_double_type_node)
     {
       if (to_type == integer_type_node)
 	fn = builtin_decl_explicit (BUILT_IN_IROUNDL);
@@ -474,20 +462,6 @@ a68_real_round (tree val, MOID_T *to_mode, MOID_T *from_mode)
 	fn = builtin_decl_explicit (BUILT_IN_LROUNDL);
       else if (to_type == long_long_integer_type_node)
 	fn = builtin_decl_explicit (BUILT_IN_LLROUNDL);
-      else
-	gcc_unreachable ();
-    }
-  else if (from_mode == M_WORD_REAL)
-    {
-      if (to_type == integer_type_node)
-	fn = builtin_decl_explicit (BUILT_IN_IROUND);
-      else if (to_type == long_integer_type_node)
-	fn = builtin_decl_explicit (BUILT_IN_LROUND);
-      else if (to_type == long_long_integer_type_node)
-	fn = builtin_decl_explicit (BUILT_IN_LLROUND);
-      else if (to_type == a68_word_int_type)
-	/* XXX */
-	fn = builtin_decl_explicit (BUILT_IN_LROUND);
       else
 	gcc_unreachable ();
     }
@@ -601,29 +575,55 @@ tree
 a68_real_pow (MOID_T *m, MOID_T *a_mode, MOID_T *b_mode,
 	      tree a, tree b, location_t loc)
 {
+  tree m_type = CTYPE (m);
+  tree a_type = CTYPE (a_mode);
+  tree b_type = CTYPE (b_mode);
+
   enum built_in_function built_in;
-  if (m == M_REAL)
+  if (m_type == float_type_node)
     {
-      gcc_assert (a_mode == M_REAL);
-      built_in = b_mode == M_REAL ? BUILT_IN_POWF : BUILT_IN_POWIF;
+      gcc_assert (a_type == float_type_node);
+      if (IS_REAL (b_mode))
+	{
+	  gcc_assert (b_type == float_type_node);
+	  built_in = BUILT_IN_POWF;
+	}
+      else
+	{
+	  gcc_assert (b_type == integer_type_node);
+	  built_in = BUILT_IN_POWIF;
+	}
     }
-  else if (m == M_LONG_REAL)
+  else if (m_type == double_type_node)
     {
-      gcc_assert (a_mode == M_LONG_REAL);
-      built_in = b_mode == M_LONG_REAL ? BUILT_IN_POW : BUILT_IN_POWI;
+      gcc_assert (a_type == double_type_node);
+      if (IS_REAL (b_mode))
+	{
+	  gcc_assert (b_type == double_type_node);
+	  built_in = BUILT_IN_POW;
+	}
+      else
+	{
+	  gcc_assert (b_type == integer_type_node);
+	  built_in = BUILT_IN_POWI;
+	}
     }
-  else if (m == M_LONG_LONG_REAL)
+  else if (m_type == long_double_type_node)
     {
-      gcc_assert (a_mode == M_LONG_LONG_REAL);
-      built_in = b_mode == M_LONG_LONG_REAL ? BUILT_IN_POWL : BUILT_IN_POWIL;
-    }
-  else if (m == M_WORD_REAL)
-    {
-      /* XXX */
-      gcc_assert (a_mode == M_WORD_REAL);
-      built_in = b_mode == M_WORD_REAL ? BUILT_IN_POW : BUILT_IN_POWI;
+      gcc_assert (a_type == long_double_type_node);
+      if (IS_REAL (b_mode))
+	{
+	  gcc_assert (b_type == long_double_type_node);
+	  built_in = BUILT_IN_POWL;
+	}      
+      else
+	{
+	  gcc_assert (b_type == integer_type_node);
+	  built_in = BUILT_IN_POWIL;
+	}
     }
   else
+    /* XXX handle float16_type_node and bfloat16_type_node */
     gcc_unreachable ();
 
   tree call = builtin_decl_explicit (built_in);

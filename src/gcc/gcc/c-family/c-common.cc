@@ -433,12 +433,15 @@ const struct c_common_resword c_common_reswords[] =
   { "__auto_type",	RID_AUTO_TYPE,	D_CONLY },
   { "__builtin_addressof", RID_ADDRESSOF, D_CXXONLY },
   { "__builtin_assoc_barrier", RID_BUILTIN_ASSOC_BARRIER, 0 },
+  { "__builtin_bitcompressg", RID_BUILTIN_BITCOMPRESSG, 0 },
+  { "__builtin_bitexpandg", RID_BUILTIN_BITEXPANDG, 0 },
   { "__builtin_bitreverseg", RID_BUILTIN_BITREVERSEG, 0 },
   { "__builtin_bit_cast", RID_BUILTIN_BIT_CAST, D_CXXONLY },
   { "__builtin_bswapg", RID_BUILTIN_BSWAPG, 0 },
   { "__builtin_call_with_static_chain",
     RID_BUILTIN_CALL_WITH_STATIC_CHAIN, D_CONLY },
   { "__builtin_choose_expr", RID_CHOOSE_EXPR, D_CONLY },
+  { "__builtin_clmulg", RID_BUILTIN_CLMULG, 0 },
   { "__builtin_complex", RID_BUILTIN_COMPLEX, D_CONLY },
   { "__builtin_convertvector", RID_BUILTIN_CONVERTVECTOR, 0 },
   { "__builtin_counted_by_ref", RID_BUILTIN_COUNTED_BY_REF, D_CONLY },
@@ -3876,7 +3879,7 @@ static void def_builtin_1  (enum built_in_function fncode,
 /* Apply the TYPE_QUALS to the new DECL.  */
 
 void
-c_apply_type_quals_to_decl (int type_quals, tree decl)
+c_apply_type_quals_to_decl (cv_qualifier type_quals, tree decl)
 {
   tree type = TREE_TYPE (decl);
 
@@ -7354,7 +7357,8 @@ int
 complete_array_type (tree *ptype, tree initial_value, bool do_default)
 {
   tree maxindex, type, main_type, elt, unqual_elt;
-  int failure = 0, quals;
+  int failure = 0;
+  qualifier_set quals;
   bool overflow_p = false;
 
   maxindex = size_zero_node;
@@ -7448,10 +7452,13 @@ complete_array_type (tree *ptype, tree initial_value, bool do_default)
   type = *ptype;
   elt = TREE_TYPE (type);
   quals = TYPE_QUALS (strip_array_types (elt));
-  if (quals == 0)
+  if (!quals)
     unqual_elt = elt;
   else
-    unqual_elt = c_build_qualified_type (elt, KEEP_QUAL_ADDR_SPACE (quals));
+    unqual_elt = c_build_qualified_type (elt,
+					 /* Keep only the address space.  */
+					 {TYPE_UNQUALIFIED,
+					  quals.addr_space ()});
 
   /* Using build_distinct_type_copy and modifying things afterward instead
      of using build_array_type to create a new type preserves all of the
@@ -7487,7 +7494,7 @@ complete_array_type (tree *ptype, tree initial_value, bool do_default)
 			  TYPE_CANONICAL (TYPE_DOMAIN (main_type)),
 			  TYPE_TYPELESS_STORAGE (main_type));
 
-  if (quals == 0)
+  if (!quals)
     type = main_type;
   else
     type = c_build_qualified_type (main_type, quals);
@@ -8021,9 +8028,9 @@ get_atomic_generic_size (location_t loc, tree function,
 
       {
 	auto_diagnostic_group d;
-	int quals = TYPE_QUALS (TREE_TYPE (type));
+	auto quals = TYPE_QUALS (TREE_TYPE (type));
 	/* Must not write to an argument of a const-qualified type.  */
-	if (outputs & (1 << x) && quals & TYPE_QUAL_CONST)
+	if (outputs & (1 << x) && quals.has (TYPE_QUAL_CONST))
 	  {
 	    if (c_dialect_cxx ())
 	      {
@@ -8040,7 +8047,7 @@ get_atomic_generic_size (location_t loc, tree function,
 		       function);
 	  }
 	/* Only the first argument is allowed to be volatile.  */
-	if (x > 0 && quals & TYPE_QUAL_VOLATILE)
+	if (x > 0 && quals.has (TYPE_QUAL_VOLATILE))
 	  {
 	    if (c_dialect_cxx ())
 	      {
@@ -8643,9 +8650,9 @@ atomic_bitint_fetch_using_cas_loop (location_t loc,
       rhs = build2_loc (loc, code, nonatomic_lhs_type, old, val);
       break;
     case ERROR_MARK:
-      rhs = build2_loc (loc, BIT_AND_EXPR, nonatomic_lhs_type,
-			build1_loc (loc, BIT_NOT_EXPR,
-				    nonatomic_lhs_type, old), val);
+      rhs = build1_loc (loc, BIT_NOT_EXPR, nonatomic_lhs_type,
+			build2_loc (loc, BIT_AND_EXPR, nonatomic_lhs_type,
+				    old, val));
       break;
     default:
       gcc_unreachable ();

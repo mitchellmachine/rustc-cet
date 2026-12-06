@@ -236,6 +236,11 @@ static bool m68k_use_lra_p (void);
 #undef TARGET_ASM_CAN_OUTPUT_MI_THUNK
 #define TARGET_ASM_CAN_OUTPUT_MI_THUNK hook_bool_const_tree_hwi_hwi_const_tree_true
 
+/* The relative dispatch forms find the table at a fixed offset from the PC
+   of the jump.  */
+#undef TARGET_CAN_SHARE_JUMP_TABLE_P
+#define TARGET_CAN_SHARE_JUMP_TABLE_P hook_bool_rtx_insn_false
+
 #undef TARGET_ASM_FILE_START_APP_OFF
 #define TARGET_ASM_FILE_START_APP_OFF true
 
@@ -5359,7 +5364,7 @@ print_operand_address (FILE *file, rtx addr)
       labelno = (address.offset
 		 && !address.base
 		 && GET_CODE (address.offset) == LABEL_REF
-		 ? CODE_LABEL_NUMBER (XEXP (address.offset, 0))
+		 ? CODE_LABEL_NUMBER (label_ref_label (address.offset))
 		 : -1);
       if (MOTOROLA)
 	{
@@ -6682,7 +6687,7 @@ struct _sched_ib
   } records;
 
   /* An insn that reserves (marks empty) one word in the instruction buffer.  */
-  rtx insn;
+  rtx_insn *insn;
 };
 
 static struct _sched_ib sched_ib;
@@ -7316,6 +7321,15 @@ static bool
 m68k_use_lra_p ()
 {
   return m68k_lra_p;
+}
+
+void
+m68k_asm_output_labelref (FILE *f, const char *name)
+{
+  if (name_needs_quotes (name))
+    asm_fprintf (f, "\"%U%s\"", name);
+  else
+    asm_fprintf (f, "%U%s", name);
 }
 
 #include "gt-m68k.h"

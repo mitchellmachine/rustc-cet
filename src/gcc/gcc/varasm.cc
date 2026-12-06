@@ -60,7 +60,6 @@ along with GCC; see the file COPYING3.  If not see
 #include "alloc-pool.h"
 #include "toplev.h"
 #include "opts.h"
-#include "asan.h"
 #include "recog.h"
 #include "gimple-expr.h"
 
@@ -3231,7 +3230,9 @@ assemble_real (REAL_VALUE_TYPE d, scalar_float_mode mode, unsigned int align,
 
   /* Put out the first word with the specified alignment.  */
   unsigned int chunk_nunits = MIN (nunits, units_per);
-  if (reverse)
+  if (reverse && nunits == 2)
+    elt = flip_storage_order (HImode, gen_int_mode (data[nelts - 1], HImode));
+  else if (reverse && nunits >= 4)
     elt = flip_storage_order (SImode, gen_int_mode (data[nelts - 1], SImode));
   else
     elt = GEN_INT (sext_hwi (data[0], chunk_nunits * BITS_PER_UNIT));
@@ -4497,7 +4498,7 @@ recompute_pool_offsets (struct rtx_constant_pool *pool)
    Emit referenced deferred strings.  */
 
 static void
-mark_constants_in_pattern (rtx insn)
+mark_constants_in_pattern (rtx_insn *insn)
 {
   subrtx_iterator::array_type array;
   FOR_EACH_SUBRTX (iter, array, PATTERN (insn), ALL)
@@ -4546,7 +4547,7 @@ mark_constants (rtx_insn *insn)
       int i, n = seq->len ();
       for (i = 0; i < n; ++i)
 	{
-	  rtx subinsn = seq->element (i);
+	  rtx_insn *subinsn = seq->insn (i);
 	  if (INSN_P (subinsn))
 	    mark_constants_in_pattern (subinsn);
 	}
@@ -6688,10 +6689,7 @@ assemble_alias (tree decl, tree target)
   TREE_USED (decl) = 1;
 
   /* Allow aliases to aliases.  */
-  if (TREE_CODE (decl) == FUNCTION_DECL)
-    cgraph_node::get_create (decl)->alias = true;
-  else
-    varpool_node::get_create (decl)->alias = true;
+  symtab_node::get_create (decl)->alias = true;
 
   /* If the target has already been emitted, we don't have to queue the
      alias.  This saves a tad of memory.  */
@@ -6939,10 +6937,7 @@ make_decl_one_only (tree decl, tree comdat_group)
 
   TREE_PUBLIC (decl) = 1;
 
-  if (VAR_P (decl))
-    symbol = varpool_node::get_create (decl);
-  else
-    symbol = cgraph_node::get_create (decl);
+  symbol = symtab_node::get_create (decl);
 
   if (SUPPORTS_ONE_ONLY)
     {
@@ -9073,6 +9068,17 @@ static void
 handle_vtv_comdat_section (section *sect, const_tree decl ATTRIBUTE_UNUSED)
 {
   switch_to_comdat_section(sect, DECL_NAME (decl));
+}
+
+int
+name_needs_quotes (const char *name)
+{
+  int c;
+  while ((c = *name++) != '\0')
+    if (! ISIDNUM (c)
+	  && c != '.' && c != '$' && c != '_' )
+      return 1;
+  return 0;
 }
 
 void

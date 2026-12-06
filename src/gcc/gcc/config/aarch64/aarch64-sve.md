@@ -702,8 +702,8 @@
   {@ [ cons: =0 , 1   ; attrs: sve_type ]
      [ w        , Utr ; sve_load_1reg   ] ldr\t%0, %1
      [ Utr      , w   ; sve_store_1reg  ] str\t%1, %0
-     [ w        , w   ; *               ] mov\t%0.d, %1.d
-     [ w        , Dn  ; *               ] << aarch64_output_sve_mov_immediate (operands[1]);
+     [ w        , w   ; sve_int_general ] mov\t%0.d, %1.d
+     [ w        , Dn  ; sve_int_general ] << aarch64_output_sve_mov_immediate (operands[1]);
   }
 )
 
@@ -741,6 +741,7 @@
      [ w        , w   ] mov\t%0.d, %1.d
      [ w        , Dn  ] << aarch64_output_sve_mov_immediate (operands[1]);
   }
+  [(set_attr "sve_type" "sve_int_general")]
 )
 
 ;; Handle memory reloads for modes that can't use LDR and STR.  We use
@@ -1110,6 +1111,7 @@
      [ Upa      , Upa ] #
      [ Upa      , m   ] #
      [ m        , Upa ] #
+     [ Upa      , Dz  ] #
   }
   "&& reload_completed"
   [(const_int 0)]
@@ -1490,6 +1492,7 @@
 	     (unspec:SVE_PARTIAL_I
 	       [(match_operand:<SVE_PARTIAL_I:VPRED> 2 "register_operand" "Upl")
 		(match_operand:SVE_PARTIAL_I 1 "aarch64_sve_ld<fn>f1_operand" "Ut<fn>")
+		(match_operand:SVE_PARTIAL_I 4 "aarch64_maskload_else_operand")
 		(reg:VNx16BI FFRT_REGNUM)]
 	       SVE_LDFF1_LDNF1))]
 	  UNSPEC_PRED_X))]
@@ -2826,6 +2829,7 @@
 				   CONST0_RTX (<MODE>mode)));
     DONE;
   }
+  [(set_attr "sve_type" "sve_int_general")]
 )
 
 ;; Duplicate an Advanced SIMD vector to fill an SVE vector (LE version).
@@ -2904,6 +2908,7 @@
      [ w        , r ] mov\t%0.<single_type>, %<single_wx>1
      [ w        , w ] mov\t%0.<single_type>, %<single_type>1
   }
+  [(set_attr "sve_type" "sve_int_general")]
 )
 
 ;; This is used for vec_duplicate<mode>s from memory, but can also
@@ -3029,10 +3034,10 @@
 	   (match_operand:<VEL> 2 "register_operand")]
 	  UNSPEC_INSR))]
   "TARGET_SVE"
-  {@ [ cons: =0 , 1  , 2 ]
-     [ w        , Dz , w ] fmov\t%<Vetype>0, %<Vetype>2
+  {@ [ cons: =0 , 1  , 2 ; attrs: type ]
+     [ w        , Dz , w ; neon_move    ] fmov\t%<Vetype>0, %<Vetype>2
+     [ w        , Dz , r ; f_mcr        ] fmov\t%<Vetype>0, %<vccore>2
   }
-  [(set_attr "type" "neon_move")]
 )
 
 ;; Shift an SVE vector left and insert a scalar into element 0 of a zero
@@ -3044,10 +3049,38 @@
 	   (match_operand:QI 2 "register_operand")]
 	  UNSPEC_INSR))]
   "TARGET_SVE"
-  {@ [ cons: =0 , 1  , 2 ; attrs: length ]
-     [ w        , Dz , w ; 8              ] fmov\t%h0, %h2\;and\t%0.h, %0.h, #0xff
+  {@ [ cons: =0 , 1  , 2 ; attrs: length , type      ]
+     [ w        , Dz , w ; 8              , neon_move ] fmov\t%h0, %h2\;and\t%0.h, %0.h, #0xff
+     [ w        , Dz , r ; 8              , f_mcr     ] fmov\t%h0, %w2\;and\t%0.h, %0.h, #0xff
   }
-  [(set_attr "type" "neon_move")]
+)
+
+;; A 128-bit move that clears the upper SVE bits.  Keep it as an unspec
+;; so that a move to the same register is retained.
+(define_insn "*aarch64_vec_shl_insert_v16qi_into_zero"
+  [(set (match_operand:V16QI 0 "register_operand")
+	(unspec:V16QI
+	  [(match_operand:V16QI 1 "aarch64_simd_imm_zero")
+	   (match_operand:V16QI 2 "nonimmediate_operand")]
+	  UNSPEC_INSR))]
+  "TARGET_SVE && TARGET_SIMD && !BYTES_BIG_ENDIAN"
+  {@ [ cons: =0 , 1  , 2 ; attrs: type ]
+     [ w        , Dz , w ; neon_logic_q ] mov\t%0.16b, %2.16b
+     [ w        , Dz , m ; load_16      ] ldr\t%q0, %2
+  }
+)
+
+;; Expose loads to the late LDP pass after load forwarding has finished.
+;; Keep register moves wrapped so that upper-bit clearing is preserved.
+(define_split
+  [(set (match_operand:V16QI 0 "register_operand")
+	(unspec:V16QI
+	  [(match_operand:V16QI 1 "aarch64_simd_imm_zero")
+	   (match_operand:V16QI 2 "memory_operand")]
+	  UNSPEC_INSR))]
+  "TARGET_SVE && TARGET_SIMD && !BYTES_BIG_ENDIAN
+   && reload_completed"
+  [(set (match_dup 0) (match_dup 2))]
 )
 
 ;; Shift an SVE vector left and insert a scalar into element 0 from a memory
@@ -3150,7 +3183,8 @@
 	/* For VLA, extract the last element with a LASTB and a false
 	   predicate. */
 	rtx sel = aarch64_pfalse_reg (<VPRED>mode);
-	emit_insn (gen_extract_last_<mode> (operands[0], sel, operands[1]));
+	emit_insn (gen_extract_last_active_<mode> (operands[0], sel,
+					    operands[1]));
 	DONE;
       }
     if (!CONST_INT_P (operands[2]))
@@ -3169,7 +3203,8 @@
 	emit_insn (gen_vec_cmp<v_int_equiv><vpred> (sel, cmp, series, zero));
 
 	/* Select the element using LASTB.  */
-	emit_insn (gen_extract_last_<mode> (operands[0], sel, operands[1]));
+	emit_insn (gen_extract_last_active_<mode> (operands[0], sel,
+					    operands[1]));
 	DONE;
       }
   }
@@ -7529,7 +7564,7 @@
 	  (match_operand:SVE_I 3 "register_operand")))]
   "TARGET_SVE"
   {
-    if (aarch64_prepare_sve_int_fma (operands, PLUS))
+    if (aarch64_prepare_int_fma (operands, PLUS))
       DONE;
     operands[4] = aarch64_ptrue_reg (<VPRED>mode);
   }
@@ -7675,7 +7710,7 @@
 	    UNSPEC_PRED_X)))]
   "TARGET_SVE"
   {
-    if (aarch64_prepare_sve_int_fma (operands, MINUS))
+    if (aarch64_prepare_int_fma (operands, MINUS))
       DONE;
     operands[4] = aarch64_ptrue_reg (<VPRED>mode);
   }
@@ -7812,7 +7847,7 @@
 ;; -------------------------------------------------------------------------
 
 ;; Four-element integer dot-product with accumulation.
-(define_insn "<sur>dot_prod<mode><vsi2qi>"
+(define_insn "@<sur>dot_prod<mode><vsi2qi>"
   [(set (match_operand:SVE_FULL_SDI 0 "register_operand")
 	(plus:SVE_FULL_SDI
 	  (unspec:SVE_FULL_SDI
@@ -7918,7 +7953,7 @@
 ;; [SU]ABD	diff.b, p0/m, op1.b, op2.b
 ;; MOVPRFX	op0, op3	// If necessary
 ;; UDOT		op0.s, diff.b, ones.b
-(define_expand "<su>sad<vsi2qi>"
+(define_expand "<su>sad<mode><vsi2qi>"
   [(use (match_operand:SVE_FULL_SDI 0 "register_operand"))
    (USMAX:<VSI2QI> (match_operand:<VSI2QI> 1 "register_operand")
 		   (match_operand:<VSI2QI> 2 "register_operand"))
@@ -8549,7 +8584,7 @@
 ;; -------------------------------------------------------------------------
 
 ;; The mode iterator enforces the target requirements.
-(define_insn "@aarch64_sve_<sve_fp_op><mode>"
+(define_insn "@aarch64_sve_<sve_fp_op><mode><mode>"
   [(set (match_operand:SVE_MATMULF 0 "register_operand")
 	(unspec:SVE_MATMULF
 	  [(match_operand:SVE_MATMULF 2 "register_operand")

@@ -19,6 +19,7 @@
    <http://www.gnu.org/licenses/>.  */
 
 #define IN_TARGET_CODE 1
+#define INCLUDE_ALGORITHM
 
 #include "config.h"
 #include "system.h"
@@ -1357,6 +1358,12 @@ avr_simple_epilogue (void)
 static int
 sequent_regs_live (void)
 {
+  // Behave according to avr_regs_to_save().
+  if (TREE_THIS_VOLATILE (current_function_decl)
+      || cfun->machine->is_OS_task
+      || cfun->machine->is_OS_main)
+    return 0;
+
   int live_seq = 0;
   int cur_seq = 0;
 
@@ -1536,12 +1543,16 @@ avr_prologue_setup_frame (HOST_WIDE_INT size, HARD_REG_SET set)
 		   && size < size_max
 		   && live_seq
 		   && !isr_p
-		   && !cfun->machine->is_OS_task
-		   && !cfun->machine->is_OS_main
 		   && !AVR_TINY);
 
+  // Small frame sizes can be realized by RCALL . + PUSH tmp_reg.  Get the
+  // respective insn count, and only use prologue_saves when it is profitable.
+  const int pc_size = AVR_2_BYTE_PC ? 2 : 3;
+  const int n_insns = 2 + live_seq + size / pc_size + size % pc_size;
+  const int n_mini_insns = 5 + AVR_HAVE_JMP_CALL;
+
   if (minimize
-      && (frame_pointer_needed
+      && ((frame_pointer_needed && n_mini_insns < n_insns)
 	  || avr_outgoing_args_size () > 8
 	  || (AVR_2_BYTE_PC && live_seq > 6)
 	  || live_seq > 7))
@@ -2062,8 +2073,6 @@ avr_expand_epilogue (bool sibcall_p)
   bool minimize = (TARGET_CALL_PROLOGUES
 		   && live_seq
 		   && !isr_p
-		   && !cfun->machine->is_OS_task
-		   && !cfun->machine->is_OS_main
 		   && !AVR_TINY);
 
   if (minimize
@@ -2941,7 +2950,7 @@ int
 avr_jump_mode (rtx x, rtx_insn *insn, int extra)
 {
   int dest_addr = INSN_ADDRESSES (INSN_UID (GET_CODE (x) == LABEL_REF
-					    ? XEXP (x, 0) : x));
+					    ? label_ref_label (x) : x));
   int cur_addr = INSN_ADDRESSES (INSN_UID (insn));
   int jump_distance = cur_addr - dest_addr;
 
@@ -3058,7 +3067,7 @@ void
 avr_final_prescan_insn (rtx_insn *insn, rtx * /*operands*/,
 			int /*num_operands*/)
 {
-  avr_insn_location = LOCATION_LOCUS (INSN_LOCATION (insn));
+  avr_insn_location = LOCATION_LOCUS (insn->location ());
 
   if (avr_log.rtx_costs)
     {
@@ -3476,10 +3485,10 @@ _reg_unused_after (rtx_insn *insn, rtx reg, bool look_at_insn)
 	    return false;
 	}
 
-      if (code == CALL_INSN)
+      if (auto call = dyn_cast<rtx_call_insn *> (insn))
 	{
 	  rtx tem;
-	  for (tem = CALL_INSN_FUNCTION_USAGE (insn); tem; tem = XEXP (tem, 1))
+	  for (tem = CALL_INSN_FUNCTION_USAGE (call); tem; tem = XEXP (tem, 1))
 	    if (GET_CODE (XEXP (tem, 0)) == USE
 		&& REG_P (XEXP (XEXP (tem, 0), 0))
 		&& reg_overlap_mentioned_p (reg, XEXP (XEXP (tem, 0), 0)))
@@ -11971,7 +11980,8 @@ avr_addr_space_for_artificial_rodata (tree /*type*/,
 {
   return avr_rodata_in_flash_p ()
     ? ADDR_SPACE_GENERIC
-    : avropt_n_flash > 1 ? ADDR_SPACE_FLASHX : ADDR_SPACE_FLASH;
+    : ((addr_space_t) (avropt_n_flash > 1
+		       ? ADDR_SPACE_FLASHX : ADDR_SPACE_FLASH));
 }
 
 
@@ -14556,7 +14566,7 @@ bool
 jump_over_one_insn_p (rtx_insn *insn, rtx dest)
 {
   int uid = INSN_UID (GET_CODE (dest) == LABEL_REF
-		      ? XEXP (dest, 0)
+		      ? label_ref_label (dest)
 		      : dest);
   int jump_addr = INSN_ADDRESSES (INSN_UID (insn));
   int dest_addr = INSN_ADDRESSES (uid);
@@ -14901,7 +14911,7 @@ avr_output_addr_vec (rtx_insn *labl, rtx table)
 
   for (int idx = 0; idx < vlen; idx++)
     {
-      int value = CODE_LABEL_NUMBER (XEXP (XVECEXP (table, 0, idx), 0));
+      int value = CODE_LABEL_NUMBER (label_ref_label (XVECEXP (table, 0, idx)));
 
       if (AVR_HAVE_JMP_CALL)
 	fprintf (stream, "\t.word gs(.L%d)\n", value);
@@ -15167,7 +15177,7 @@ avr_emit_skip_pixop (rtx_code pix, rtx dest, rtx op0, rtx op1,
   emit_move_insn (dest, op0);
 
   // Skip if bits.bitno <eqne> bitno.
-  rtx xlabel = gen_label_rtx ();
+  rtx_code_label *xlabel = gen_label_rtx ();
   rtx zerox = gen_rtx_ZERO_EXTRACT (QImode, bits, const1_rtx, GEN_INT (bitno));
   rtx cond = gen_rtx_fmt_ee (eqne, VOIDmode, zerox, const0_rtx);
   emit (gen_sbrx_branchqi_split (cond, bits, const0_rtx, xlabel));
@@ -15212,7 +15222,7 @@ avr_emit_skip_clear (rtx dest, rtx src, rtx_code eqne, rtx bits, int bitno)
   emit_move_insn (dest, src);
 
   // Skip if bits.bitno <eqne> bitno.
-  rtx xlabel = gen_label_rtx ();
+  rtx_code_label *xlabel = gen_label_rtx ();
   rtx zerox = gen_rtx_ZERO_EXTRACT (QImode, bits, const1_rtx, GEN_INT (bitno));
   rtx cond = gen_rtx_fmt_ee (eqne, VOIDmode, zerox, const0_rtx);
   emit (gen_sbrx_branchqi_split (cond, bits, const0_rtx, xlabel));
@@ -15685,7 +15695,7 @@ avr_move_fixed_operands (rtx *op, rtx *hreg, unsigned mask)
    move the contents of respective pseudos to their hard regs.  */
 
 bool
-avr_emit3_fix_outputs (rtx (*gen)(rtx,rtx,rtx), rtx *op,
+avr_emit3_fix_outputs (rtx_insn *(*gen)(rtx,rtx,rtx), rtx *op,
 		       unsigned opmask, unsigned rmask)
 {
   const int n = 3;
@@ -16513,7 +16523,7 @@ avr_ftype_strlen (addr_space_t as)
 {
   tree const_AS_char_node
     = build_qualified_type (char_type_node,
-			    TYPE_QUAL_CONST | ENCODE_QUAL_ADDR_SPACE (as));
+			    qualifier_set {TYPE_QUAL_CONST, as});
   tree const_AS_ptr_type_node
     = build_pointer_type_for_mode (const_AS_char_node,
 				   avr_addr_space_pointer_mode (as), false);
@@ -16570,8 +16580,7 @@ avr_init_builtins (void)
 
   tree const_memx_void_node
     = build_qualified_type (void_type_node,
-			    TYPE_QUAL_CONST
-			    | ENCODE_QUAL_ADDR_SPACE (ADDR_SPACE_MEMX));
+			    qualifier_set {TYPE_QUAL_CONST, ADDR_SPACE_MEMX});
 
   tree const_memx_ptr_type_node
     = build_pointer_type_for_mode (const_memx_void_node, PSImode, false);

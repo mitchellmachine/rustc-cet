@@ -316,7 +316,7 @@ struct insn_link {
 static struct insn_link **uid_log_links;
 
 static inline int
-insn_uid_check (const_rtx insn)
+insn_uid_check (const rtx_insn *insn)
 {
   int uid = INSN_UID (insn);
   gcc_checking_assert (uid <= max_uid_known);
@@ -2315,7 +2315,13 @@ likely_spilled_retval_p (rtx_insn *insn)
   unsigned mask;
   struct likely_spilled_retval_info info;
 
-  if (!NONJUMP_INSN_P (use) || GET_CODE (PATTERN (use)) != USE || insn == use)
+  /* With -g, BB_END may be a DEBUG_INSN.  Ignore trailing debug
+     instructions without changing how notes are handled.  */
+  if (DEBUG_INSN_P (use))
+    use = prev_nondebug_insn (use);
+  if (!NONJUMP_INSN_P (use)
+      || GET_CODE (PATTERN (use)) != USE
+      || insn == use)
     return false;
   reg = XEXP (PATTERN (use), 0);
   if (!REG_P (reg) || !targetm.calls.function_value_regno_p (REGNO (reg)))
@@ -2907,7 +2913,7 @@ try_combine (rtx_insn *i3, rtx_insn *i2, rtx_insn *i1, rtx_insn *i0,
 	 as I2 will not cause a problem.  */
 
       i1 = gen_rtx_INSN (VOIDmode, NULL, i2, BLOCK_FOR_INSN (i2),
-			 XVECEXP (PATTERN (i2), 0, 1), INSN_LOCATION (i2),
+			 XVECEXP (PATTERN (i2), 0, 1), i2->location (),
 			 -1, NULL_RTX);
       INSN_UID (i1) = INSN_UID (i2);
 
@@ -2939,7 +2945,7 @@ try_combine (rtx_insn *i3, rtx_insn *i2, rtx_insn *i1, rtx_insn *i0,
 	 as I2 will not cause a problem.  */
 
       i1 = gen_rtx_INSN (VOIDmode, NULL, i2, BLOCK_FOR_INSN (i2),
-			 XVECEXP (PATTERN (i2), 0, 0), INSN_LOCATION (i2),
+			 XVECEXP (PATTERN (i2), 0, 0), i2->location (),
 			 -1, NULL_RTX);
       INSN_UID (i1) = INSN_UID (i2);
 
@@ -4402,9 +4408,10 @@ try_combine (rtx_insn *i3, rtx_insn *i2, rtx_insn *i1, rtx_insn *i0,
     INSN_CODE (i3) = insn_code_number;
     PATTERN (i3) = newpat;
 
-    if (CALL_P (i3) && CALL_INSN_FUNCTION_USAGE (i3))
+    auto call = dyn_cast<rtx_call_insn *> (i3);
+    if (call && CALL_INSN_FUNCTION_USAGE (call))
       {
-	for (rtx link = CALL_INSN_FUNCTION_USAGE (i3); link;
+	for (rtx link = CALL_INSN_FUNCTION_USAGE (call); link;
 	     link = XEXP (link, 1))
 	  {
 	    if (substed_i2)
@@ -6120,9 +6127,11 @@ combine_simplify_rtx (rtx x, machine_mode op0_mode, bool in_dest, bool in_cond)
 	  && is_a <scalar_int_mode> (mode, &int_mode)
 	  && CONST_INT_P (XEXP (x, 1))
 	  && CONST_INT_P (XEXP (XEXP (x, 0), 1))
-	  && INTVAL (XEXP (x, 1)) == -INTVAL (XEXP (XEXP (x, 0), 1))
-	  && ((i = exact_log2 (UINTVAL (XEXP (XEXP (x, 0), 1)))) >= 0
-	      || (i = exact_log2 (UINTVAL (XEXP (x, 1)))) >= 0)
+	  && UINTVAL (XEXP (x, 1)) == -UINTVAL (XEXP (XEXP (x, 0), 1))
+	  && ((INTVAL (XEXP (XEXP (x, 0), 1)) > 0
+	       && (i = exact_log2 (UINTVAL (XEXP (XEXP (x, 0), 1)))) >= 0)
+	      || (INTVAL (XEXP (x, 1)) > 0
+		  && (i = exact_log2 (UINTVAL (XEXP (x, 1)))) >= 0))
 	  && HWI_COMPUTABLE_MODE_P (int_mode)
 	  && ((GET_CODE (XEXP (XEXP (x, 0), 0)) == AND
 	       && CONST_INT_P (XEXP (XEXP (XEXP (x, 0), 0), 1))
@@ -6231,6 +6240,7 @@ combine_simplify_rtx (rtx x, machine_mode op0_mode, bool in_dest, bool in_cond)
 	 its first operand is a shift.  */
       if (is_a <scalar_int_mode> (mode, &int_mode)
 	  && CONST_INT_P (XEXP (x, 1))
+	  && INTVAL (XEXP (x, 1)) > 0
 	  && (i = exact_log2 (UINTVAL (XEXP (x, 1)))) >= 0
 	  && (GET_CODE (XEXP (x, 0)) == ASHIFT
 	      || GET_CODE (XEXP (x, 0)) == LSHIFTRT
@@ -6916,15 +6926,16 @@ simplify_set (rtx x)
 	{
 	  rtx pat = PATTERN (other_insn);
 	  undobuf.other_insn = other_insn;
-	  SUBST (*cc_use, tmp);
 
-	  /* Attempt to simplify CC user.  */
-	  if (GET_CODE (pat) == SET)
-	    {
-	      rtx new_rtx = simplify_rtx (SET_SRC (pat));
-	      if (new_rtx != NULL_RTX)
-		SUBST (SET_SRC (pat), new_rtx);
-	    }
+	  /* Substitute the constant into the CC user and simplify it.  Use
+	     subst, since the comparison may be the operand of a ZERO_EXTEND,
+	     which must not be given a CONST_INT.  Preserve n_occurrences,
+	     which the caller of the outer subst may be counting.  */
+	  int saved_n_occurrences = n_occurrences;
+	  rtx new_pat = subst (pat, *cc_use, tmp, false, false, false);
+	  n_occurrences = saved_n_occurrences;
+	  if (new_pat != pat)
+	    SUBST (PATTERN (other_insn), new_pat);
 
 	  /* Convert X into a no-op move.  */
 	  SUBST (SET_DEST (x), pc_rtx);
@@ -8661,7 +8672,11 @@ canon_reg_for_combine (rtx x, rtx reg)
 
 /* Return X converted to MODE.  If the value is already truncated to
    MODE we can just return a subreg even though in the general case we
-   would need an explicit truncation.  */
+   would need an explicit truncation.
+
+   If an explicit truncation is needed but either mode has no
+   equivalent integer mode (e.g. a wide vector mode), return
+   (clobber (const_int 0)) so that the combination fails.  */
 
 static rtx
 gen_lowpart_or_truncate (machine_mode mode, rtx x)
@@ -8671,11 +8686,15 @@ gen_lowpart_or_truncate (machine_mode mode, rtx x)
       && !TRULY_NOOP_TRUNCATION_MODES_P (mode, GET_MODE (x))
       && !(REG_P (x) && reg_truncated_to_mode (mode, x)))
     {
+      scalar_int_mode imode, omode;
+      if (!int_mode_for_mode (GET_MODE (x)).exists (&imode)
+	  || !int_mode_for_mode (mode).exists (&omode))
+	return gen_rtx_CLOBBER (mode, const0_rtx);
+
       /* Bit-cast X into an integer mode.  */
       if (!SCALAR_INT_MODE_P (GET_MODE (x)))
-	x = gen_lowpart (int_mode_for_mode (GET_MODE (x)).require (), x);
-      x = simplify_gen_unary (TRUNCATE, int_mode_for_mode (mode).require (),
-			      x, GET_MODE (x));
+	x = gen_lowpart (imode, x);
+      x = simplify_gen_unary (TRUNCATE, omode, x, GET_MODE (x));
     }
 
   return gen_lowpart (mode, x);
@@ -9825,7 +9844,9 @@ make_field_assignment (rtx x)
       && is_a <scalar_int_mode> (GET_MODE (SUBREG_REG (src)), &src_mode))
     src = SUBREG_REG (src);
 
-  if (GET_CODE (src) != IOR && GET_CODE (src) != XOR)
+  if (GET_CODE (src) != IOR
+      && GET_CODE (src) != XOR
+      && GET_CODE (src) != PLUS)
     return x;
 
   rhs = expand_compound_operation (XEXP (src, 0));
@@ -10070,7 +10091,11 @@ distribute_and_simplify_rtx (rtx x, int n)
 
   /* Special case (and (xor B C) (not A)), which is equivalent to
      (xor (ior A B) (ior A C))  */
-  if (outer_code == AND && inner_code == XOR && GET_CODE (distributed) == NOT)
+  if (outer_code == AND && inner_code == XOR && GET_CODE (distributed) == NOT
+      /* But not when A is a paradoxical subreg since the masking effect
+	 of the outer AND is lost and the duplicated use can result in
+	 undefined bits to be exposed when spilling.  */
+      && !contains_paradoxical_subreg_p (XEXP (distributed, 0)))
     {
       distributed = XEXP (distributed, 0);
       outer_code = IOR;
@@ -10781,6 +10806,7 @@ simplify_shift_const_1 (enum rtx_code code, machine_mode result_mode,
 	     is cheaper.  But it is still better on those machines to
 	     merge two shifts into one.  */
 	  if (CONST_INT_P (XEXP (varop, 1))
+	      && INTVAL (XEXP (varop, 1)) > 0
 	      && (log2 = exact_log2 (UINTVAL (XEXP (varop, 1)))) >= 0)
 	    {
 	      rtx log2_rtx = gen_int_shift_amount (GET_MODE (varop), log2);
@@ -10793,6 +10819,7 @@ simplify_shift_const_1 (enum rtx_code code, machine_mode result_mode,
 	case UDIV:
 	  /* Similar, for when divides are cheaper.  */
 	  if (CONST_INT_P (XEXP (varop, 1))
+	      && INTVAL (XEXP (varop, 1)) > 0
 	      && (log2 = exact_log2 (UINTVAL (XEXP (varop, 1)))) >= 0)
 	    {
 	      rtx log2_rtx = gen_int_shift_amount (GET_MODE (varop), log2);
@@ -13580,10 +13607,10 @@ record_dead_and_set_regs (rtx_insn *insn)
 	record_value_for_reg (XEXP (link, 0), insn, NULL_RTX);
     }
 
-  if (CALL_P (insn))
+  if (auto call = dyn_cast<rtx_call_insn *> (insn))
     {
       HARD_REG_SET callee_clobbers
-	= insn_callee_abi (insn).full_and_partial_reg_clobbers ();
+	= insn_callee_abi (call).full_and_partial_reg_clobbers ();
       hard_reg_set_iterator hrsi;
       EXECUTE_IF_SET_IN_HARD_REG_SET (callee_clobbers, 0, i, hrsi)
 	{
@@ -13599,7 +13626,7 @@ record_dead_and_set_regs (rtx_insn *insn)
 	     situation before RA.  */
 	  rsp = &reg_stat[i];
 	  rsp->last_set_invalid = true;
-	  rsp->last_set = insn;
+	  rsp->last_set = call;
 	  rsp->last_set_value = 0;
 	  rsp->last_set_mode = VOIDmode;
 	  rsp->last_set_nonzero_bits = 0;
@@ -13608,13 +13635,13 @@ record_dead_and_set_regs (rtx_insn *insn)
 	  rsp->truncated_to_mode = VOIDmode;
 	}
 
-      last_call_luid = mem_last_set = DF_INSN_LUID (insn);
+      last_call_luid = mem_last_set = DF_INSN_LUID (call);
 
       /* We can't combine into a call pattern.  Remember, though, that
 	 the return value register is set at this LUID.  We could
 	 still replace a register with the return value from the
 	 wrong subroutine call!  */
-      note_stores (insn, record_dead_and_set_regs_1, NULL_RTX);
+      note_stores (call, record_dead_and_set_regs_1, NULL_RTX);
     }
   else
     note_stores (insn, record_dead_and_set_regs_1, insn);

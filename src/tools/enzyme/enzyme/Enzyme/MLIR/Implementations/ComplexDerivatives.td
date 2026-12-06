@@ -7,6 +7,19 @@ def : MLIRDerivative<"complex", "AddOp", (Op $x, $y),
                     ]
                   >;
 
+def : MLIRDerivative<"complex", "SubOp", (Op $x, $y),
+                    [
+                      (DiffeRet),
+                      (ComplexNeg(DiffeRet)),
+                    ]
+                  >;
+
+def : MLIRDerivative<"complex", "NegOp", (Op $x),
+                    [
+                      (ComplexNeg (DiffeRet))
+                    ]
+                  >;
+
 def : MLIRDerivative<"complex", "MulOp", (Op $x, $y),
                     [
                       (CheckedComplexMul (DiffeRet), $y),
@@ -155,4 +168,77 @@ def : MLIRDerivative<"complex", "SqrtOp", (Op $x),
                         )
                       )
                     ]
+                  >;
+
+def : MLIRDerivative<"complex", "PowOp", (Op $x, $y),
+                    [
+                      (CheckedComplexMul
+                        (DiffeRet),
+                        (ComplexMul
+                          $y,
+                          (ComplexPow $x, (ComplexSub $y, (ComplexConstant<"1.0"> $y)))
+                        )
+                      ),
+                      (CheckedComplexMul
+                        (DiffeRet),
+                        (Arith_Select
+                          (ComplexEq $x, (ComplexConstant<"0"> $x):$pzero),
+                          $pzero,
+                          (ComplexMul (ComplexPow $x, $y), (ComplexLog $x))
+                        )
+                      )
+                    ]
+                  >;
+
+def : MLIRDerivative<"complex", "PowiOp", (Op $x, $y),
+                    [
+                      (Arith_Select
+                        (CmpI (Arith_EQ), $y, (ConstantInt<"0", "arith", "ConstantOp"> $y)),
+                        (ComplexConstant<"0"> $x),
+                        (CheckedComplexMul
+                          (DiffeRet),
+                          (ComplexMul
+                            (ComplexCreate
+                              (TypeOf $x),
+                              (SItoF (ComplexElementType), $y):$n,
+                              (ConstantFP<"0", "arith", "ConstantOp"> $n)
+                            ),
+                            (ComplexPowi
+                              $x,
+                              (SubI $y, (ConstantInt<"1", "arith", "ConstantOp"> $y)),
+                              (NoFastMathAttr)
+                            )
+                          )
+                        )
+                      ),
+                      (InactiveArg)
+                    ]
+                  >;
+
+def : MLIRDerivative<"complex", "LogOp", (Op $x), 
+                    [
+                      (CheckedComplexDiv (DiffeRet), $x)
+                    ]
+                  >;
+
+def : MLIRDerivative<"complex", "Log1pOp", (Op $x),
+                    [
+                      (CheckedComplexDiv
+                        (DiffeRet),
+                        (ComplexAdd $x, (ComplexConstant<"1"> $x)))
+                    ]
+                  >;
+
+def : MLIRDerivative<"complex", "AbsOp", (Op $x),
+                    [
+                      (ComplexCreate
+                        (TypeOf $x),
+                        (MulF (DiffeRet), (ComplexRe (ComplexSign $x):$s)),
+                        (NegF (MulF (DiffeRet), (ComplexIm $s)))
+                      )
+                    ],
+                    (AddF
+                      (MulF (ComplexRe (Shadow $x)), (ComplexRe (ComplexSign $x):$s)),
+                      (MulF (ComplexIm (Shadow $x)), (ComplexIm $s))
+                    )
                   >;

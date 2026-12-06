@@ -365,7 +365,7 @@ static const StringSet<> KnownInactiveFunctions = {
     "MPI_Get_processor_name",
     "MPI_Finalize",
     "MPI_Test",
-    "MPI_Probe", // double check potential syncronization
+    "MPI_Probe", // double check potential synchronization
     "MPI_Barrier",
     "MPI_Abort",
     "MPI_Get_count",
@@ -481,6 +481,9 @@ static const std::set<Intrinsic::ID> KnownInactiveIntrinsics = {
     Intrinsic::dbg_declare,
     Intrinsic::dbg_value,
     Intrinsic::dbg_label,
+#if LLVM_VERSION_MAJOR >= 20
+    Intrinsic::fake_use,
+#endif
     Intrinsic::invariant_start,
     Intrinsic::invariant_end,
     Intrinsic::var_annotation,
@@ -704,7 +707,9 @@ static const StringSet<> KnownInactiveFunctionInsts = {
     "_ZSt18_Rb_tree_decrementPSt18_Rb_tree_node_base",
     "_ZSt18_Rb_tree_incrementPSt18_Rb_tree_node_base",
     "jl_ptr_to_array",
-    "jl_ptr_to_array_1d"};
+    "jl_ptr_to_array_1d",
+    "ijl_ptr_to_array",
+    "ijl_ptr_to_array_1d"};
   // clang-format on
   if (isInactiveCall(CB)) {
     return true;
@@ -1275,7 +1280,7 @@ bool ActivityAnalyzer::isConstantInstruction(TypeResults const &TR,
   // Otherwise we must fall back and assume this instruction to be active.
   ActiveInstructions.insert(I);
   if (EnzymePrintActivity)
-    llvm::errs() << "couldnt decide fallback as nonconstant instruction("
+    llvm::errs() << "couldn't decide fallback as nonconstant instruction("
                  << (int)directions << "):" << *I << "\n";
   if (noActiveWrite && directions == 3 && EnzymeEnableRecursiveHypotheses)
     ReEvaluateInstIfInactiveValue[I].insert(I);
@@ -1564,25 +1569,25 @@ bool ActivityAnalyzer::isConstantValue(TypeResults const &TR, Value *Val) {
               if (LoadReval && EnzymeEnableRecursiveHypotheses) {
                 if (EnzymePrintActivity)
                   llvm::errs() << " global activity of " << *Val
-                               << " dependant on " << *LoadReval << "\n";
+                               << " dependent on " << *LoadReval << "\n";
                 ReEvaluateValueIfInactiveInst[LoadReval].insert(Val);
               }
               if (StoreReval && EnzymeEnableRecursiveHypotheses) {
                 if (EnzymePrintActivity)
                   llvm::errs() << " global activity of " << *Val
-                               << " dependant on " << *StoreReval << "\n";
+                               << " dependent on " << *StoreReval << "\n";
                 ReEvaluateValueIfInactiveInst[StoreReval].insert(Val);
               }
               if (ValLoadReval && EnzymeEnableRecursiveHypotheses) {
                 if (EnzymePrintActivity)
                   llvm::errs() << " global activity of " << *Val
-                               << " dependant on " << *ValLoadReval << "\n";
+                               << " dependent on " << *ValLoadReval << "\n";
                 ReEvaluateValueIfInactiveValue[ValLoadReval].insert(Val);
               }
               if (ValStoreReval && EnzymeEnableRecursiveHypotheses) {
                 if (EnzymePrintActivity)
                   llvm::errs() << " global activity of " << *Val
-                               << " dependant on " << *ValStoreReval << "\n";
+                               << " dependent on " << *ValStoreReval << "\n";
                 ReEvaluateValueIfInactiveValue[ValStoreReval].insert(Val);
               }
             }
@@ -1799,7 +1804,7 @@ bool ActivityAnalyzer::isConstantValue(TypeResults const &TR, Value *Val) {
       // If our origin is a load of a known inactive (say inactive argument), we
       // are also inactive
       if (auto PN = dyn_cast<PHINode>(TmpOrig)) {
-        // Not taking fast path incase phi is recursive.
+        // Not taking fast path in case phi is recursive.
         Value *active = nullptr;
         for (auto &V : PN->incoming_values()) {
           if (!UpHypothesis->isConstantValue(TR, V.get())) {
@@ -1925,6 +1930,34 @@ bool ActivityAnalyzer::isConstantValue(TypeResults const &TR, Value *Val) {
           InsertConstantValue(TR, Val);
           insertConstantsFrom(TR, *UpHypothesis);
           return true;
+        }
+
+        // jl_eqtable_get(table, key, default) is semantically a load from the
+        // table (returning default if the key is absent). Like a LoadInst
+        // whose pointer operand is inactive, its result is inactive if both
+        // the table and the default are inactive.
+        if ((funcName == "jl_eqtable_get" || funcName == "ijl_eqtable_get") &&
+            op->arg_size() == 3) {
+          Value *active = nullptr;
+          for (Value *dep : {op->getArgOperand(0), op->getArgOperand(2)}) {
+            bool depConst = (directions == UP)
+                                ? isConstantValue(TR, dep)
+                                : UpHypothesis->isConstantValue(TR, dep);
+            if (!depConst) {
+              active = dep;
+              break;
+            }
+          }
+          if (!active) {
+            InsertConstantValue(TR, Val);
+            if (directions != UP)
+              insertConstantsFrom(TR, *UpHypothesis);
+            return true;
+          } else if (EnzymeEnableRecursiveHypotheses) {
+            ReEvaluateValueIfInactiveValue[active].insert(Val);
+            if (TmpOrig != Val)
+              ReEvaluateValueIfInactiveValue[active].insert(TmpOrig);
+          }
         }
 
         // If requesting empty unknown functions to be considered inactive,
@@ -2292,8 +2325,9 @@ bool ActivityAnalyzer::isConstantValue(TypeResults const &TR, Value *Val) {
                           : (mayWrite ? ModRefInfo::Mod : ModRefInfo::NoModRef);
         }
       } else {
-        AARes = AA.getModRefInfo(
-            I, MemoryLocation(memval, LocationSize::beforeOrAfterPointer()));
+        AARes = getModRefInfo(
+            AA, I,
+            MemoryLocation(memval, LocationSize::beforeOrAfterPointer()));
       }
 
       if (auto CB = dyn_cast<CallInst>(I)) {
@@ -2329,7 +2363,7 @@ bool ActivityAnalyzer::isConstantValue(TypeResults const &TR, Value *Val) {
 
       // TODO this aliasing information is too conservative, the question
       // isn't merely aliasing but whether there is a path for THIS value to
-      // eventually be loaded by it not simply because there isnt aliasing
+      // eventually be loaded by it not simply because there isn't aliasing
 
       // If we haven't already shown a potentially active load
       // check if this loads the given value and is active
@@ -2630,7 +2664,7 @@ bool ActivityAnalyzer::isConstantValue(TypeResults const &TR, Value *Val) {
       // investigate more]
       ActiveMemory |= ActiveDown;
 
-      // If we go to an active return and only load it, however, that doesnt
+      // If we go to an active return and only load it, however, that doesn't
       // transfer derivatives and we can say this memory is inactive
 
       if (EnzymePrintActivity)
@@ -3463,8 +3497,7 @@ bool ActivityAnalyzer::isValueInactiveFromUsers(TypeResults const &TR,
       }
 
       if (F) {
-        if (F->getName() == "julia.write_barrier" ||
-            F->getName() == "julia.write_barrier_binding")
+        if (isJuliaWriteBarrier(F->getName()))
           continue;
         if (F->getIntrinsicID() == Intrinsic::memset &&
             UA != UseActivity::AllStores) {

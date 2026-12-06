@@ -95,6 +95,12 @@ along with GCC; see the file COPYING3.  If not see
   (if (types_match (type, @0, @1))))
  (match (unsigned_integer_sat_add @0 @1)
   /* SUM = ADD_OVERFLOW (X, Y)
+     SAT_U_ADD = REALPART (SUM) | -IMAGPART (SUM)   */
+  (bit_ior:c (realpart (IFN_ADD_OVERFLOW@2 @0 @1))
+	     (negate (convert (imagpart @2))))
+  (if (types_match (type, @0, @1))))
+ (match (unsigned_integer_sat_add @0 @1)
+  /* SUM = ADD_OVERFLOW (X, Y)
      SAT_U_ADD = IMAGPART (SUM) == 0 ? REALPART (SUM) : -1   */
   (cond^ (eq (imagpart (IFN_ADD_OVERFLOW@2 @0 @1)) integer_zerop)
 	 (realpart @2) integer_minus_onep)
@@ -111,16 +117,20 @@ along with GCC; see the file COPYING3.  If not see
   (cond^ (ne (imagpart (IFN_ADD_OVERFLOW@2 @0 INTEGER_CST@1)) integer_zerop)
 	 integer_minus_onep (realpart @2))
   (if (types_match (type, @0) && int_fits_type_p (@1, type))))
+ /* The overflow flag of SUM describes X + Y only when the parts of SUM have
+    the type of X + Y.  */
  (match (unsigned_integer_sat_add @0 @1)
   /* SUM = ADD_OVERFLOW (X, Y)
      SAT_U_ADD = IMAGPART (SUM) == 0 ? X + Y : -1.  */
-  (cond^ (eq (imagpart (IFN_ADD_OVERFLOW @0 @1)) integer_zerop)
-	 (plus @0 @1) integer_minus_onep))
+  (cond^ (eq (imagpart (IFN_ADD_OVERFLOW@2 @0 @1)) integer_zerop)
+	 (plus @0 @1) integer_minus_onep)
+  (if (types_match (type, TREE_TYPE (TREE_TYPE (@2))))))
  (match (unsigned_integer_sat_add @0 @1)
   /* SUM = ADD_OVERFLOW (X, Y)
      SAT_U_ADD = IMAGPART (SUM) != 0 ? -1 : X + Y.  */
-  (cond^ (ne (imagpart (IFN_ADD_OVERFLOW @0 @1)) integer_zerop)
-	 integer_minus_onep (plus @0 @1)))
+  (cond^ (ne (imagpart (IFN_ADD_OVERFLOW@2 @0 @1)) integer_zerop)
+	 integer_minus_onep (plus @0 @1))
+  (if (types_match (type, TREE_TYPE (TREE_TYPE (@2))))))
  /* A source that tests for overflow against the complement of an operand,
     such as a > MAX - b ? MAX : a + b, reaches the recognisers as a compare
     with ~Y, since ~Y is MAX - Y.  The strict and non-strict forms are both
@@ -408,6 +418,20 @@ along with GCC; see the file COPYING3.  If not see
 	&& (wi::to_wide (@1)
 	    == TYPE_PRECISION (TREE_TYPE (@0)) - 1)))))
 
+/* (T)((UT)X + IMM), IMM >= 0.  */
+(match (signed_integer_add_nonnegative_imm @0 @1)
+ (nop_convert@2 (plus (nop_convert @0) INTEGER_CST@1))
+ (if (!TYPE_UNSIGNED (TREE_TYPE (@0)) && types_match (@0, @2)
+      && TYPE_UNSIGNED (TREE_TYPE (@1))
+      && TYPE_PRECISION (TREE_TYPE (@1)) == TYPE_PRECISION (TREE_TYPE (@0))
+      && !tree_int_cst_sign_bit (@1))))
+
+/* SUM = (T)((UT)X + (UT)IMM), IMM >= 0
+   Overflow = (X >= 0) & (SUM < 0).  */
+(match (signed_integer_sat_add_nonnegative_imm_overflow @0 @1 @2)
+ (bit_and:c (ge @0 integer_zerop)
+	    (lt (signed_integer_add_nonnegative_imm@2 @0 @1) integer_zerop)))
+
 /* Saturation add for signed integer.  */
 (if (INTEGRAL_TYPE_P (type) && !TYPE_UNSIGNED (type))
  (match (signed_integer_sat_add @0 @1)
@@ -448,11 +472,39 @@ along with GCC; see the file COPYING3.  If not see
 	 @2)
   (if (wi::eq_p (wi::to_wide (@1), wi::to_wide (@3)))))
  (match (signed_integer_sat_add @0 @1)
+  /* T SUM = (T)((UT)X + (UT)IMM), IMM >= 0
+    Overflow = (X >= 0) & (SUM < 0)
+    SAT_S_ADD = Overflow ? MAX : SUM.  */
+  (cond^ (signed_integer_sat_add_nonnegative_imm_overflow @0 @1 @2)
+	  max_value @2)
+  (if (types_match (type, @0))))
+ (match (signed_integer_sat_add @0 @1)
+  /* T SUM = (T)((UT)X + (UT)IMM), IMM >= 0
+    Overflow = (X >= 0) & (SUM < 0)
+    SAT_S_ADD = Overflow != 0 ? MAX : SUM.  */
+  (cond^ (ne (signed_integer_sat_add_nonnegative_imm_overflow @0 @1 @2)
+	      integer_zerop)
+	 max_value @2)
+  (if (types_match (type, @0))))
+ (match (signed_integer_sat_add @0 @1)
+  /* T SUM = (T)((UT)X + (UT)IMM), IMM >= 0
+    SAT_S_ADD = (~X & SUM) < 0 ? MAX : SUM.  */
+  (cond^ (lt (bit_and:c (bit_not @0)
+		       (signed_integer_add_nonnegative_imm@2 @0 @1))
+	     integer_zerop)
+	 max_value @2)
+  (if (types_match (type, @0))))
+ (match (signed_integer_sat_add @0 @1)
    /* SUM = .ADD_OVERFLOW (X, Y)
       SAT_S_ADD = IMAGPART_EXPR (SUM) != 0 ? (-(T)(X < 0) ^ MAX) : SUM  */
   (cond^ (ne (imagpart (IFN_ADD_OVERFLOW:c@2 @0 @1)) integer_zerop)
 	 (signed_integer_sat_val @0)
-	 (realpart @2)))
+	 (realpart @2))
+  /* The overflow flag describes X + Y in T only when X and Y are values
+     of T.  The callers convert a constant Y to T.  */
+  (if (types_match (type, @0)
+       && (types_match (type, @1)
+	   || (TREE_CODE (@1) == INTEGER_CST && int_fits_type_p (@1, type))))))
  (match (signed_integer_sat_add @0 @1)
   /* T SUM = (T)((UT)X + (UT)Y)
      SAT_S_ADD = (X ^ SUM) < 0 & ~((X ^ Y) < 0) ? (-(T)(X < 0) ^ MAX) : SUM  */
@@ -471,7 +523,9 @@ along with GCC; see the file COPYING3.  If not see
 			(bit_xor:c @0 INTEGER_CST@3)) integer_zerop)
 	 (signed_integer_sat_val @0)
 	 @2)
-  (if (wi::bit_and (wi::to_wide (@1), wi::to_wide (@3)) == 0)))
+  /* (X ^ C3) < 0 has to test that X has the sign of IMM, so C3 and IMM
+     need opposite signs.  The source form above has C3 == ~IMM.  */
+  (if (tree_int_cst_sign_bit (@1) != tree_int_cst_sign_bit (@3))))
 
 (match (signed_integer_sat_add @0 @1)
   /* T SUM = (T)((UT)X + (UT)-1);
@@ -488,7 +542,9 @@ along with GCC; see the file COPYING3.  If not see
      wide_int c2 = wi::to_wide (@2);
      wide_int sum = wi::add (c1, c2);
     }
-    (if (wi::eq_p (sum, wi::max_value (precision, SIGNED))))))
+    /* The outer conversion must not change the type of X.  */
+    (if (types_match (type, @0)
+	 && wi::eq_p (sum, wi::max_value (precision, SIGNED))))))
 
 (match (signed_integer_sat_add @0 @1)
   /* T SUM = (T)((UT)X + (UT)IMM)

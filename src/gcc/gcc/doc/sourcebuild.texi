@@ -2360,21 +2360,11 @@ ARM target supports the @code{-mfloat-abi=hard} option.
 @anchor{arm_mve}
 ARM target supports generating MVE instructions.
 
-@item arm_v8_1_lob_ok
-@anchor{arm_v8_1_lob_ok}
+@item arm_v8_1m_lob_hw
+@anchor{arm_v8_1m_lob_hw}
 ARM Target supports executing the Armv8.1-M Mainline Low Overhead Loop
 instructions @code{DLS} and @code{LE}.
 Some multilibs may be incompatible with these options.
-
-@item arm_thumb2_no_arm_v8_1_lob
-ARM target where Thumb-2 is used without options but does not support
-executing the Armv8.1-M Mainline Low Overhead Loop instructions
-@code{DLS} and @code{LE}.
-
-@item arm_thumb2_ok_no_arm_v8_1_lob
-ARM target generates Thumb-2 code for @code{-mthumb} but does not
-support executing the Armv8.1-M Mainline Low Overhead Loop
-instructions @code{DLS} and @code{LE}.
 
 @item mbranch_protection_ok
 ARM target supporting @code{-mbranch-protection=standard}.
@@ -2414,6 +2404,8 @@ for AArch64 small memory model.
 AArch64 target that generates instructions for SME.
 @item aarch64_sme2
 AArch64 target that generates instructions for SME2.
+@item aarch64_lut_hw
+AArch64 target that is able to generate and execute LUT instructions.
 @item aarch64_sve_hw
 AArch64 target that is able to generate and execute SVE code (regardless of
 whether it does so by default).
@@ -2649,6 +2641,9 @@ Test target architecture has support for the zbkc extension.
 @item riscv_zbkc_ok
 Test target architecture can execute code with zbkc extension enabled.
 
+@item riscv_zicboz_64b_ok
+The target enables Zicboz and Zic64b and can execute @code{cbo.zero}.
+
 @item riscv_ztso
 Test target architecture has support for the ztso extension.
 
@@ -2718,6 +2713,9 @@ Target supports the execution of @code{avx} instructions.
 @item avx10v2aux
 Target supports the execution of @code{avx10v2aux} instructions.
 
+@item avx10v1aux
+Target supports the execution of @code{avx10v1aux} instructions.
+
 @item avx10.1
 Target supports the execution of @code{avx10.1} instructions.
 
@@ -2774,6 +2772,11 @@ Target supports a clz optab on long.
 @item clzll
 Target supports a clz optab on long long.
 
+@item clzsi
+Target has a @code{clzsi2} pattern, which can be an expander, so a
+@code{.CLZ} internal function call on a 32-bit unsigned integer can be
+expanded.
+
 @item ctz
 Target supports a ctz optab on int.
 
@@ -2782,6 +2785,11 @@ Target supports a ctz optab on long.
 
 @item ctzll
 Target supports a ctz optab on long long.
+
+@item ctzsi
+Target has a @code{ctzsi2} pattern, which can be an expander, so a
+@code{.CTZ} internal function call on a 32-bit unsigned integer can be
+expanded.
 
 @item cmpccxadd
 Target supports the execution of @code{cmpccxadd} instructions.
@@ -3064,6 +3072,9 @@ Target supports automatic stack alignment.
 @item branch_cost
 Target supports @option{-branch-cost=N}.
 
+@item checking
+Compiler has been configured with internal checking enabled.
+
 @item const_volatile_readonly_section
 Target places const volatile variables in readonly sections.
 
@@ -3219,6 +3230,11 @@ and @code{double}.  These optabs are: @code{fma_optab}, @code{fms_optab},
 
 @item section_anchors
 Target supports section anchors.
+
+@item shared_jump_tables
+Target makes the copies of a loop switch dispatch that
+@option{-fduplicate-switch-dispatch} creates share one jump table, with the
+current multilib and test options.  Use it only in test directives.
 
 @item shf_gnu_retain
 Target supports @code{SHF_GNU_RETAIN}.

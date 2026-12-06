@@ -728,14 +728,6 @@ struct format_result
     return *this += 1;
   }
 
-  /* Postincrement the number of output characters by 1.  */
-  format_result operator++ (int)
-  {
-    format_result prev (*this);
-    *this += 1;
-    return prev;
-  }
-
   /* Increment the number of output characters by N.  */
   format_result& operator+= (unsigned HOST_WIDE_INT);
 
@@ -1420,8 +1412,7 @@ format_integer (const directive &dir, tree arg, pointer_query &ptr_qry)
 	     argument to int.  Try to determine the type of the actual
 	     argument before promotion and narrow down its range that
 	     way.  */
-	  gimple *def = SSA_NAME_DEF_STMT (arg);
-	  if (is_gimple_assign (def))
+	  if (auto *def = dyn_cast<gassign *> (SSA_NAME_DEF_STMT (arg)))
 	    {
 	      tree_code code = gimple_assign_rhs_code (def);
 	      if (code == INTEGER_CST)
@@ -2182,8 +2173,10 @@ format_character (const directive &dir, tree arg, pointer_query &ptr_qry)
       /* A wide character can result in as few as zero bytes.  */
       res.range.min = 0;
 
+      /* A negative value is represented by -1.  It converts to a wide
+	 character outside the ASCII range.  */
       HOST_WIDE_INT min, max;
-      if (get_int_range (arg, dir.info->callstmt, &min, &max, false, 0,
+      if (get_int_range (arg, dir.info->callstmt, &min, &max, false, -1,
 			 ptr_qry.rvals))
 	{
 	  if (min == 0 && max == 0)
@@ -2196,7 +2189,7 @@ format_character (const directive &dir, tree arg, pointer_query &ptr_qry)
 	      res.range.max = 1;
 	      res.range.likely = res.range.unlikely = 1;
 	    }
-	  else if (min >= 0 && min < 128)
+	  else if (min >= 0 && max < 128)
 	    {
 	      /* Be conservative if the target execution character set
 		 is not a 1-to-1 mapping to the source character set or
@@ -2389,22 +2382,22 @@ get_origin_and_offset_r (tree x, HOST_WIDE_INT *fldoff, HOST_WIDE_INT *fldsize,
     case SSA_NAME:
       {
 	gimple *def = SSA_NAME_DEF_STMT (x);
-	if (is_gimple_assign (def))
+	if (auto assign = dyn_cast<gassign *> (def))
 	  {
-	    tree_code code = gimple_assign_rhs_code (def);
+	    tree_code code = gimple_assign_rhs_code (assign);
 	    if (code == ADDR_EXPR)
 	      {
-		x = gimple_assign_rhs1 (def);
+		x = gimple_assign_rhs1 (assign);
 		return get_origin_and_offset_r (x, fldoff, fldsize, off);
 	      }
 
 	    if (code == POINTER_PLUS_EXPR)
 	      {
-		tree offset = gimple_assign_rhs2 (def);
+		tree offset = gimple_assign_rhs2 (assign);
 		if (off && tree_fits_uhwi_p (offset))
 		  *off = tree_to_uhwi (offset);
 
-		x = gimple_assign_rhs1 (def);
+		x = gimple_assign_rhs1 (assign);
 		x = get_origin_and_offset_r (x, fldoff, fldsize, off);
 		if (off && !tree_fits_uhwi_p (offset))
 		  *off = HOST_WIDE_INT_MAX;
@@ -2417,7 +2410,7 @@ get_origin_and_offset_r (tree x, HOST_WIDE_INT *fldoff, HOST_WIDE_INT *fldsize,
 	      }
 	    else if (code == VAR_DECL)
 	      {
-		x = gimple_assign_rhs1 (def);
+		x = gimple_assign_rhs1 (assign);
 		return get_origin_and_offset_r (x, fldoff, fldsize, off);
 	      }
 	  }

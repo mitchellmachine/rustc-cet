@@ -51,6 +51,7 @@ along with GCC; see the file COPYING3.  If not see
 #include "langhooks.h"
 #include "attribs.h"
 #include "asan.h"
+#include "vr-values.h"
 
 tree do_valueize (tree, tree (*)(tree), bool &);
 tree do_valueize (tree (*)(tree), tree);
@@ -91,7 +92,7 @@ types_match (tree t1, tree t2, tree t3)
   return types_match (t1, t2) && types_match (t2, t3);
 }
 
-/* Return if T has a single use.  For GIMPLE, we also allow any
+/* Return if T has uses in a single stmt.  For GIMPLE, we also allow any
    non-SSA_NAME (ie constants) and zero uses to cope with uses
    that aren't linked up yet.  */
 
@@ -107,14 +108,14 @@ single_use (const_tree t)
   /* Inline return has_zero_uses (t) || has_single_use (t);  */
   const ssa_use_operand_t *const head = &(SSA_NAME_IMM_USE_NODE (t));
   const ssa_use_operand_t *ptr;
-  bool single = false;
+  gimple *single = NULL;
 
   for (ptr = head->next; ptr != head; ptr = ptr->next)
-    if (USE_STMT(ptr) && !is_gimple_debug (USE_STMT (ptr)))
+    if (USE_STMT (ptr) && !is_gimple_debug (USE_STMT (ptr)))
       {
-        if (single)
+	if (single && single != USE_STMT (ptr))
           return false;
-	single = true;
+	single = USE_STMT (ptr);
       }
   return true;
 }
@@ -180,9 +181,10 @@ optimize_pow_to_exp (tree arg0, tree arg1)
   enum tree_code code = ERROR_MARK;
   if (!phi)
     {
-      if (!is_gimple_assign (def))
+      gassign *assign = dyn_cast<gassign *> (def);
+      if (!assign)
 	return true;
-      code = gimple_assign_rhs_code (def);
+      code = gimple_assign_rhs_code (assign);
       switch (code)
 	{
 	case PLUS_EXPR:
@@ -191,13 +193,13 @@ optimize_pow_to_exp (tree arg0, tree arg1)
 	default:
 	  return true;
 	}
-      if (TREE_CODE (gimple_assign_rhs1 (def)) != SSA_NAME
-	  || TREE_CODE (gimple_assign_rhs2 (def)) != REAL_CST)
+      if (TREE_CODE (gimple_assign_rhs1 (assign)) != SSA_NAME
+	  || TREE_CODE (gimple_assign_rhs2 (assign)) != REAL_CST)
 	return true;
 
-      cst1 = gimple_assign_rhs2 (def);
+      cst1 = gimple_assign_rhs2 (assign);
 
-      phi = dyn_cast <gphi *> (SSA_NAME_DEF_STMT (gimple_assign_rhs1 (def)));
+      phi = dyn_cast <gphi *> (SSA_NAME_DEF_STMT (gimple_assign_rhs1 (assign)));
       if (!phi)
 	return true;
     }

@@ -270,6 +270,12 @@ apply_pragma_weak (tree decl, tree value)
 	     "results in unspecified behavior", decl);
 
   declare_weak (decl);
+
+  /* With VALUE, DECL is now an alias defined in this translation unit,
+     which binds no less locally than the declaration its TLS model was
+     chosen for, but decl_default_tls_model cannot see that yet.  */
+  if (!value)
+    weak_decl_tls_model (decl);
 }
 
 void
@@ -1069,11 +1075,8 @@ handle_pragma_suppress_coverage (cpp_reader*)
 	GCC_BAD ("no matching begin for %<#pragma GCC suppress_coverage end%>");
     }
   else
-    {
-      if (!suppress_coverage_begin (input_location))
-	GCC_BAD ("%<#pragma GCC suppress_coverage begin%> "
-		 "was already in effect, ignored");
-    }
+    suppress_coverage_begin (input_location);
+
   if (pragma_lex (&x, &loc) != CPP_EOF)
     GCC_BAD_AT (loc, "junk at end of %<#pragma GCC suppress_coverage%>");
 }
